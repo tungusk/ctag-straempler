@@ -1,6 +1,7 @@
 # WiFi antenna band + TX power retest (2026-07-26)
 
-Status: **BLOCKED on parts arrival.** Arlo realised while sourcing completion
+Status: **PAUSED 2026-08-28 — connector mismatch found; test build ready but
+unflashed. See the session log at the bottom.** Originally: Arlo realised while sourcing completion
 parts that the antenna on unit 1 may be an **868/915 MHz LoRa whip, not a
 2.4 GHz WiFi one**. If so, it may be part of why the module boot-loops with
 the antenna attached — the bug we "fixed" by capping PHY TX power at 10 dBm.
@@ -94,3 +95,35 @@ the step-2 build rather than spending a separate flash on it later.
 - Runtime `txpwr` (CONFIG.JSN / `POST /settings`, 8..84 quarter-dBm) can lower
   power below the PHY cap but can never exceed it — so it is not a substitute
   for the sdkconfig change in step 2.
+
+## Session log 2026-08-28 — first attempt, paused on a connector mismatch
+
+- **Step 0 result: the old whip is confirmed LoRa** (Arlo, by eye, from the
+  element length). The band suspicion was right.
+- **NEW BLOCKER: SMA vs RP-SMA.** The old antenna has a center PIN (standard
+  SMA male); the new ones have none (RP-SMA male). Both thread onto the
+  unit's jack, but with the new antenna the center conductors are
+  **socket-facing-socket: no contact**. Evidence: after the swap the bench
+  link went from a stable ~100 ms RTT to 300–2000 ms with drops — capacitive
+  coupling only. Every "new antenna" measurement so far is invalid, and the
+  step-2 cold-boot test through a non-mating connector would be too.
+  Ping log archived: `tools/bench/ant_ab_20260828.log` (swap ~16:42,
+  degradation from ~16:50, back to ~100 ms by 18:40 — end-state antenna
+  unknown, presumably the old one refitted).
+- **Unblock next time:** (1) inspect the module jack's center — socket/hole =
+  SMA female, pin = RP-SMA female; (2) the same Ali order's **u.FL pigtail
+  5-set** likely has RP-SMA female bulkheads — swapping the pigtail is
+  probably how the new RP-SMA antennas were meant to mate; (3) otherwise an
+  SMA-male 2.4 GHz antenna or an adapter.
+- **The step-2 test build EXISTS and is ready:** built on `13a6fec` with both
+  PHY caps at 20 (`sdkconfig` + `sdkconfig.defaults`) and RSSI added to
+  `/status` (`"rssi"` dBm, 0 = not associated; new `wifiGetRSSI()` in
+  `components/wifi`, wired in `rest-api.c`). **The source changes are
+  UNCOMMITTED in the working tree.** An OTA attempt over the degraded link
+  was REJECTED — nothing flashed; the device still runs
+  `keys-multisample-v1-20260728` (so the reverb-pop trap from `13a6fec` is
+  ALSO still unarmed).
+- **⚠ While the 20 dBm cap sits uncommitted in the tree, any future build +
+  OTA inherits it** — after which a cold power-cycle with an antenna attached
+  IS the boot-loop experiment, whether or not anyone means to run it. Flash
+  deliberately.

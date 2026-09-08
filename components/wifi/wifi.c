@@ -138,6 +138,15 @@ void wifiGetIPString(char *out, int len){
     snprintf(out, len, "no IP");
 }
 
+// STA link RSSI in dBm (negative), 0 when not associated (AP mode or
+// disconnected) — 0 is not a real RSSI so it reads as "n/a"
+int wifiGetRSSI(void){
+    wifi_ap_record_t ap;
+    if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK)
+        return ap.rssi;
+    return 0;
+}
+
 // returns true
 int isWiFiConnected(){
     EventBits_t bits;
