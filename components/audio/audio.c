@@ -612,6 +612,10 @@ static volatile bool s_mute_req = false;
 static float s_out_mute_g = 1.0f;
 void audio_output_mute(bool on) { s_mute_req = on; }
 
+// DIAGNOSTIC (2026-12-10): smoothed x256 cost of the loop outside process():
+// [0] top..i2s_read  [1] i2s_read call  [2] read..process  [3] process..i2s_write  [4] i2s_write call
+volatile uint32_t g_audio_ovh[5];
+#define OVH(i, d) g_audio_ovh[i] += ((int32_t)((uint32_t)(d) * 256u) - (int32_t)g_audio_ovh[i]) / 256
 static void audio_task(void *pvParams)
 {
     int32_t out[BUF_SZ], in[BUF_SZ];
@@ -621,6 +625,7 @@ static void audio_task(void *pvParams)
 
     for (;;)
     {
+        int64_t ov0 = esp_timer_get_time();
         // get control data
         xQueueReceive(control_queue, &ctrlData, 0);
 
@@ -655,7 +660,9 @@ static void audio_task(void *pvParams)
         portEXIT_CRITICAL(&_status_mux);
 
         // always read I2S to drain the RX buffer; route to machine or recording
+        int64_t ov1 = esp_timer_get_time();
         i2s_read(I2S_NUM_0, in, 256, &nb, portMAX_DELAY);
+        int64_t ov2 = esp_timer_get_time();
         const machine_t *m = machine_active();
         // a machine that feeds the recorder itself (Tape's card takes) gets no
         // second copy of the block from here — see machine_t.feeds_recorder
@@ -697,6 +704,7 @@ static void audio_task(void *pvParams)
             int64_t pt0 = esp_timer_get_time();
             m->process(out, in, &io);                    // includes the machine's FX chain
             uint32_t pus = (uint32_t)(esp_timer_get_time() - pt0);
+            OVH(2, pt0 - ov2); ov2 = pt0 + pus;
             s_proc_us = s_proc_us ? (s_proc_us * 7 + pus) / 8 : pus;   // EMA; 1450us = 100%
             if (pus > s_proc_pk) s_proc_pk = pus;                       // peak-hold (see above)
         }
@@ -758,7 +766,9 @@ static void audio_task(void *pvParams)
                 out[i + 1] = ((int32_t)((float)(int16_t)(out[i + 1] >> 16) * s_out_mute_g)) << 16;
             }
         }
+        int64_t ov3 = esp_timer_get_time();
         i2s_write(I2S_NUM_0, out, BUF_SZ * 4, &nb, portMAX_DELAY);
+        OVH(0, ov1 - ov0); OVH(1, ov2 > ov1 ? 0 : 0); OVH(3, ov3 - ov2); OVH(4, esp_timer_get_time() - ov3);
     }
 }
 

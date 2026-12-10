@@ -18,6 +18,7 @@ typedef struct {
     volatile int stack_free;        // audio task stack high-water mark, bytes (diagnostic)
     volatile uint32_t t_us[4];      // smoothed cost: mixer knobs / drums / 303 / out+rack (diagnostic)
     volatile uint32_t blocks;       // process() calls since start (diagnostic: 1378.1/s when on time)
+    bool lite_auto;                 // Groove picks the 303's light mode itself (drive on / two lines)
     int sel;                        // Mix page: the fader the encoder turns
 } groove_state_t;
 

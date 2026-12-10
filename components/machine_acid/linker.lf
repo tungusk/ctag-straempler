@@ -1,0 +1,17 @@
+# The 303's per-sample path runs from IRAM (2026-12-10). In flash it shares the
+# 32 KB instruction cache with whatever else the audio task runs; beside the drum
+# engine (Groove) the two evict each other every block. ~8 KB; the rest of
+# bass303 (init, set, drive) stays in flash.
+[mapping:machine_acid]
+archive: libmachine_acid.a
+entries:
+    bass303:bass303_render (noflash_text)
+    bass303:run (noflash_text)
+    bass303:run_osc_sqr (noflash_text)
+    bass303:run_osc_saw (noflash_text)
+    bass303:run_control (noflash_text)
+    bass303:run_amp (noflash_text)
+    bass303:run_ladder (noflash_text)
+    bass303:drive_soft (noflash_text)
+    bass303:drive_rat (noflash_text)
+    bass303:rat_glide (noflash_text)

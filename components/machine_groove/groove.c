@@ -44,6 +44,7 @@ static esp_err_t groove_start(void)
     ac.mute[1] = true;                         // one line; B is still there in Acid Setup
     bt.long_target = M_ACID_LIVE;
     ac.long_target = M_GROOVE_MIX;
+    gv.lite_auto = true;
     ac.lite = true;                            // the 303 without oversampling: both engines at full rate run the
                                                // audio task late (heard as scratchiness, 2026-12-09)
     gv.level[GVM_DRUMS] = 100;
@@ -107,6 +108,9 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     bt_engine_block(l, r, io, true, gv.focus == GV_F_DRUMS);   // TR1 = run/stop, taken by the drums...
     int64_t t2 = GV_T();
     ac.run = bt.run;                                           // ...and the line follows
+    // the 303 oversamples unless that would run the loop late: drive on, or both
+    // lines playing (measured 12-10: full + drive 613 us = late, lite + drive 540)
+    if (gv.lite_auto) ac.lite = ac.pot[0][8] > 0 || ac.pot[1][8] > 0 || !ac.mute[1];
     ac.swing = bt.swing;
     ac_engine_block(mix, io, false, gv.focus == GV_F_ACID);
     int64_t t3 = GV_T();
@@ -135,9 +139,12 @@ static cJSON *groove_preset_save(void)
     cJSON_AddNumberToObject(o, "dlvl", gv.level[GVM_DRUMS]);
     cJSON_AddNumberToObject(o, "alvl", gv.level[GVM_ACID]);
     cJSON_AddNumberToObject(o, "mlvl", gv.level[GVM_MASTER]);
-    cJSON_AddBoolToObject(o, "lite", ac.lite);
+    cJSON_AddBoolToObject(o, "liten", ac.lite);                // what it is running now (read-only)
     cJSON_AddNumberToObject(o, "stk", gv.stack_free);
     cJSON_AddNumberToObject(o, "blk", (double)gv.blocks);
+#ifdef ESP_PLATFORM
+    { extern volatile uint32_t g_audio_ovh[5]; int t[5]; for (int i = 0; i < 5; i++) t[i] = (int)(g_audio_ovh[i] / 256u); cJSON_AddItemToObject(o, "ovh", cJSON_CreateIntArray(t, 5)); }
+#endif
 #ifdef ESP_PLATFORM
     cJSON_AddNumberToObject(o, "tms", (double)(esp_timer_get_time() / 1000));
 #endif
@@ -155,7 +162,8 @@ static void groove_preset_load(const cJSON *node)
     for (int d = 0; d < GVM_N; d++)
         if ((j = cJSON_GetObjectItemCaseSensitive(node, k[d])) && cJSON_IsNumber(j))
             gv.level[d] = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 127 ? 127 : j->valueint);
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "lite")) && cJSON_IsBool(j)) ac.lite = cJSON_IsTrue(j);
+    // "litepin": true/false pins the mode (bench), anything else returns it to automatic
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "litepin"))) { gv.lite_auto = !cJSON_IsBool(j); if (cJSON_IsBool(j)) ac.lite = cJSON_IsTrue(j); }
     cvmtx_rearm(&gv.mtx);
 }
 
