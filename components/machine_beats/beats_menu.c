@@ -149,11 +149,12 @@ static int beats_live_handler(int it_id, int event, void *ev_data)
 // ---- Setup: one track's pots at a time --------------------------------------
 #define BT_ROW_KIT  0
 #define BT_ROW_LVL  1
-#define BT_ROW_TRK  2
-#define BT_ROW_POT0 3
+#define BT_ROW_SWG  2
+#define BT_ROW_TRK  3
+#define BT_ROW_POT0 4
 #define BT_NPOT     11
 static const setup_item_t bt_setup_items[] = {
-    {"Kit", ST_TOGGLE}, {"Level", ST_RANGE}, {"Track", ST_TOGGLE},
+    {"Kit", ST_TOGGLE}, {"Level", ST_RANGE}, {"Swing", ST_RANGE}, {"Track", ST_TOGGLE},
     {"Pot 1", ST_RANGE}, {"Pot 2", ST_RANGE}, {"Pot 3", ST_RANGE}, {"Pot 4", ST_RANGE}, {"Pot 5", ST_RANGE},
     {"Pot 6", ST_RANGE}, {"Pot 7", ST_RANGE}, {"Pot 8", ST_RANGE}, {"Pot 9", ST_RANGE}, {"Pot 10", ST_RANGE}, {"Pot 11", ST_RANGE},
     {"Run", ST_TOGGLE}, {"Clock Src", ST_TOGGLE}, {"Clear Track", ST_TOGGLE},
@@ -168,6 +169,7 @@ static void bt_setup_val(int i, char *v, size_t n)
     const int kit = bt.kit;
     if (i == BT_ROW_KIT) { snprintf(v, n, "%s", bt_kit_name(kit)); return; }
     if (i == BT_ROW_LVL) { snprintf(v, n, "%d", bt.level[kit]); return; }
+    if (i == BT_ROW_SWG) { snprintf(v, n, "%d%%", 50 + bt.swing / 4); return; }
     if (i == BT_ROW_TRK) { snprintf(v, n, "%s", bt_track_name(kit, t)); return; }
     if (i >= BT_ROW_POT0 && i < BT_ROW_POT0 + BT_NPOT) {
         const x0x_param_t *p = bt_param(kit, t, i - BT_ROW_POT0);
@@ -187,6 +189,7 @@ static void bt_adj(int i, int dir)
     const int kit = bt.kit;
     if (i == BT_ROW_KIT) { bt.kit = kit ? BT_808 : BT_909; return; }
     if (i == BT_ROW_LVL) { int l = bt.level[kit] + dir * 2; bt.level[kit] = (uint8_t)(l < 0 ? 0 : l > 127 ? 127 : l); return; }
+    if (i == BT_ROW_SWG) { int w = bt.swing + dir * 4; bt.swing = (uint8_t)(w < 0 ? 0 : w > 100 ? 100 : w); return; }
     if (i == BT_ROW_TRK) { bt.edit_track = (t + dir + BT_TRACKS + 1) % (BT_TRACKS + 1); return; }
     if (i >= BT_ROW_POT0 && i < BT_ROW_POT0 + BT_NPOT) {
         const x0x_param_t *p = bt_param(kit, t, i - BT_ROW_POT0);

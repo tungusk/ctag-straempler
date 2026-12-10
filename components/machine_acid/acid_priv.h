@@ -21,6 +21,7 @@ typedef struct {
     uint8_t pot[AC_VOICES][AC_POTS];      // base pot values (what Setup shows, what a preset stores)
     uint8_t applied[AC_VOICES][AC_POTS];  // what the voice was last given (audio task)
     bool    mute[AC_VOICES];
+    uint8_t swing;                  // 0..100, as Beats
     volatile bool run;
     volatile int  step;             // step last played (-1 = none)
     volatile uint8_t regen;         // bit v: write a new line for voice v (audio task does it between blocks)

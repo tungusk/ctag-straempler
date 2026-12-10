@@ -149,8 +149,11 @@ static void acid_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_BL
     if (ac.run && ac_clock_16(&pos, &inc)) {
         ac.step_frames = (int)(1.0 / inc);
         if (!ac.have_idx) { ac.last_idx = (int64_t)floor(pos) - (pos - floor(pos) < 0.02 ? 1 : 0); ac.have_idx = true; }
+        const double sw = (double)ac.swing * 0.005;      // an off 16th waits `sw` of a step
         for (int f = 0; f < N; f++) {
-            int64_t idx = (int64_t)floor(pos + inc * (double)f);
+            double q = pos + inc * (double)f, fl = floor(q);
+            int64_t idx = (int64_t)fl;
+            if ((idx & 1) && q - fl < sw) idx--;
             if (idx == ac.last_idx) continue;
             if (idx < ac.last_idx && ac.last_idx - idx < 8) continue;
             ac.last_idx = idx;
@@ -209,6 +212,7 @@ static cJSON *acid_preset_save(void)
         cJSON_AddBoolToObject(l, "mute", ac.mute[v]);
         cJSON_AddItemToArray(ls, l);
     }
+    cJSON_AddNumberToObject(o, "swing", ac.swing);
     cJSON_AddBoolToObject(o, "run", ac.run);
     cvmtx_save(&ac.mtx, o);
     return o;
@@ -249,6 +253,7 @@ static void acid_preset_load(const cJSON *node)
         tb3po_generate(&ac.line[v]);
         v++;
     }
+    ac.swing = (uint8_t)ac_num(node, "swing", ac.swing, 0, 100);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "run")) && cJSON_IsBool(j)) ac.run = cJSON_IsTrue(j);
     cvmtx_load(&ac.mtx, node);
     cvmtx_rearm(&ac.mtx);

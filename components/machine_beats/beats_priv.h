@@ -23,6 +23,7 @@ typedef struct {
     uint16_t on[BT_KITS][BT_TRACKS];  // step bits, bit 0 = step 1
     uint16_t acc[BT_KITS][BT_TRACKS]; // accented steps (a subset of on)
     uint8_t level[BT_KITS];         // output level per kit, 100 = unity (square law, as X0X's mixer)
+    uint8_t swing;                  // 0..100: 0 = straight, 100 = the off 16ths half a step late (X0X's scale)
     volatile bool run;              // sequencer running (TR1 toggles)
     volatile int  step;             // the step last played, for the screen (-1 = none yet)
     int64_t  last_idx;              // the 16th-note index last fired

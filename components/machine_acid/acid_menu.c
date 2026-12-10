@@ -138,7 +138,7 @@ static int acid_live_handler(int it_id, int event, void *ev_data)
 
 // ---- Setup ------------------------------------------------------------------
 enum { R_LINE = 0, R_ON, R_NEW, R_DENS, R_ACC, R_SLD, R_ROOT, R_SCALE, R_BASE, R_OCT, R_POT0,
-       R_RUN = R_POT0 + AC_POTS, R_CLK, R_MATRIX, R_N };
+       R_SWING = R_POT0 + AC_POTS, R_RUN, R_CLK, R_MATRIX, R_N };
 static const setup_item_t ac_setup_items[R_N] = {
     {"Line", ST_TOGGLE}, {"Playing", ST_TOGGLE}, {"New Line", ST_TOGGLE},
     {"Density", ST_RANGE}, {"Accents", ST_RANGE}, {"Slides", ST_RANGE},
@@ -146,7 +146,7 @@ static const setup_item_t ac_setup_items[R_N] = {
     {"Pot 1", ST_RANGE}, {"Pot 2", ST_RANGE}, {"Pot 3", ST_RANGE}, {"Pot 4", ST_RANGE},
     {"Pot 5", ST_RANGE}, {"Pot 6", ST_RANGE}, {"Pot 7", ST_RANGE}, {"Pot 8", ST_RANGE},
     {"Pot 9", ST_RANGE}, {"Pot 10", ST_RANGE}, {"Pot 11", ST_RANGE}, {"Pot 12", ST_RANGE},
-    {"Run", ST_TOGGLE}, {"Clock Src", ST_TOGGLE}, {"CV Matrix", ST_ACTION},
+    {"Swing", ST_RANGE}, {"Run", ST_TOGGLE}, {"Clock Src", ST_TOGGLE}, {"CV Matrix", ST_ACTION},
 };
 
 static void ac_setup_val(int i, char *v, size_t n)
@@ -164,6 +164,7 @@ static void ac_setup_val(int i, char *v, size_t n)
         case R_SCALE: snprintf(v, n, "%s", TB3PO_SCALE_NAMES[g->scale % TB3PO_NSCALES]); return;
         case R_BASE:  snprintf(v, n, "%d", g->base_oct); return;
         case R_OCT:   snprintf(v, n, "%d oct", g->oct_range); return;
+        case R_SWING: snprintf(v, n, "%d%%", 50 + ac.swing / 4); return;
         case R_RUN:   snprintf(v, n, "%s", ac.run ? "ON" : "OFF"); return;
         case R_CLK:   snprintf(v, n, "%s", clock_source_name(clock_core_src())); return;
         case R_MATRIX: snprintf(v, n, "..."); return;
@@ -193,6 +194,7 @@ static void ac_adj(int i, int dir)
         case R_SCALE: g->scale = (uint8_t)((g->scale + dir + TB3PO_NSCALES) % TB3PO_NSCALES); break;
         case R_BASE:  g->base_oct = (uint8_t)clampi(g->base_oct + dir, 0, 4); break;
         case R_OCT:   g->oct_range = (uint8_t)clampi(g->oct_range + dir, 1, 3); break;
+        case R_SWING: ac.swing = (uint8_t)clampi(ac.swing + dir * 4, 0, 100); return;
         case R_RUN:   ac.run = !ac.run; return;
         case R_CLK:   clock_ui_cycle_src(dir); return;
         default: regen = false; break;

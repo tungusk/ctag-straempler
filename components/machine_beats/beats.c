@@ -190,9 +190,13 @@ static void beats_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_B
     double pos, inc;
     int done = 0;
     if (bt.run && bt_clock_16(&pos, &inc)) {
+        // swing: an off 16th (odd step) is due only once the clock is `sw` of a step past it
+        const double sw = (double)bt.swing * 0.005;
         if (!bt.have_idx) { bt.last_idx = (int64_t)floor(pos) - (pos - floor(pos) < 0.02 ? 1 : 0); bt.have_idx = true; }
         for (int f = 0; f < N; f++) {
-            int64_t idx = (int64_t)floor(pos + inc * (double)f);
+            double q = pos + inc * (double)f, fl = floor(q);
+            int64_t idx = (int64_t)fl;
+            if ((idx & 1) && q - fl < sw) idx--;
             if (idx == bt.last_idx) continue;
             if (idx < bt.last_idx && bt.last_idx - idx < 8) continue;     // clock jitter: never replay a step
             bt.last_idx = idx;
@@ -239,6 +243,7 @@ static cJSON *beats_preset_save(void)
         cJSON_AddNumberToObject(ko, "lvl", bt.level[k]);
         cJSON_AddItemToArray(ks, ko);
     }
+    cJSON_AddNumberToObject(o, "swing", bt.swing);
     cJSON_AddBoolToObject(o, "run", bt.run);
     return o;
 }
@@ -272,6 +277,8 @@ static void beats_preset_load(const cJSON *node)
             bt.level[k] = (uint8_t)(a->valueint < 0 ? 0 : a->valueint > 127 ? 127 : a->valueint);
         k++;
     }
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "swing")) && cJSON_IsNumber(j))
+        bt.swing = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 100 ? 100 : j->valueint);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "run")) && cJSON_IsBool(j)) bt.run = cJSON_IsTrue(j);
 }
 
