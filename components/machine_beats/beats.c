@@ -9,6 +9,7 @@
 #include "audio.h"
 #include "clock.h"
 #include "fxchain.h"
+#include "cvsmooth.h"
 #include "beats_priv.h"
 
 static const char *TAG = "beats";
@@ -18,6 +19,8 @@ static const char *const k_names[BT_KITS][BT_TRACKS] = {
     { "BD", "SD", "LT", "MT", "HT", "RS", "CP", "CH", "OH", "CR", "RD" },      // drum909.h order
 };
 static const char *const k_kit_names[BT_KITS] = { "808", "909" };
+static const char *const k_knob_labels[4] = { "Knob 1", "Knob 2", "Knob 3", "Knob 4" };
+static const int8_t k_knob_defaults[4] = { 4, 5, 6, 7 };        // K5..K8
 // an unaccented hit: the 808's 4 V trigger floor; the 909 sits ~3 dB under an accent (X0X's 88/127)
 static const float k_vel_normal[BT_KITS] = { D8_VEL_NORMAL, 88.0f / 127.0f };
 // what a pot reads (the UI's truth, and what a preset stores)
@@ -103,6 +106,11 @@ static esp_err_t beats_start(void)
     bt.level[BT_909] = 50;                        // 9W9's kit is hot: it was built to drive its own bus compressor
     bt.run = true;
     bt.step = -1;
+    bt.cur_step = -1;
+    bt.knob_key = -1;
+    cvmtx_init(&bt.mtx, k_knob_labels, 4, k_knob_defaults);
+    for (int d = 0; d < 4; d++) cvmtx_set_takeover(&bt.mtx, d, CVM_TK_CATCH);
+    bt.mtx.nodirty = 0;
     audio_status_set_voices("beats", "");
     ESP_LOGI(TAG, "kits %u + %u bytes", (unsigned)sizeof(drum808_t), (unsigned)sizeof(drum909_t));
     return ESP_OK;
@@ -171,6 +179,32 @@ static void beats_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_B
                         budget--;
                     }
                 }
+    }
+
+    // the four knobs on the cursor track's first four pots
+    {
+        static cvmed_t s_med[8];
+        int cvm[8];
+        for (int k = 0; k < 8; k++) cvm[k] = cvmed_step(&s_med[k], io->cv[k]);
+        int trk = bt.cur_track < 0 ? 0 : bt.cur_track >= BT_TRACKS ? BT_TRACKS - 1 : bt.cur_track;
+        int key = kit * 16 + trk;
+        if (key != bt.knob_key) { bt.knob_key = key; cvmtx_rearm(&bt.mtx); }     // new target: pick up afresh
+        { int cs = clock_core_src(); bt.mtx.skip_src = (cs >= 0 && cs <= 7) ? (int8_t)cs : -1; }
+        for (int d = 0; d < 4; d++) {
+            const x0x_param_t *p = bt_param(kit, trk, d);
+            cvmtx_hold(&bt.mtx, d, p == NULL);
+            if (p) cvmtx_set_base(&bt.mtx, d, (float)s_pots[kit][trk][d] / (float)p->max);
+        }
+        cvmtx_track(&bt.mtx, cvm);
+        for (int d = 0; d < 4; d++) {
+            const x0x_param_t *p = bt_param(kit, trk, d);
+            float k;
+            if (!p || !cvmtx_abs(&bt.mtx, d, &k)) continue;
+            int v = (int)(k * (float)p->max + 0.5f);
+            if (v == s_pots[kit][trk][d]) continue;
+            s_pots[kit][trk][d] = (uint8_t)v;
+            if (kit) drum909_set(bt.k909, trk, d, v); else drum808_set(bt.k808, trk, d, v);
+        }
     }
 
     // TR1 (active low, falling edge) = run / stop

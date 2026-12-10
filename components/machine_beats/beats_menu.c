@@ -3,6 +3,7 @@
 // grid a step at a time and wraps on to the next track; press cycles a step
 // off > on > accent.
 #include <stdio.h>
+#include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "menusys.h"
@@ -16,12 +17,14 @@
 #include "menu_config.h"
 #include "setup_menu.h"
 #include "clock_ui.h"
+#include "knobstrip.h"
 #include "beats_priv.h"
 
 #define GX 28
-#define GY 22
+#define GY 20
 #define CW 18
-#define RH 18
+#define RH 16
+#define STRIP_Y (240 - KSTRIP_H)
 
 static const color_t k_track_col[BT_TRACKS] = {
     {235, 90, 60}, {240, 150, 50}, {230, 200, 60}, {200, 215, 70}, {150, 220, 90},
@@ -29,6 +32,7 @@ static const color_t k_track_col[BT_TRACKS] = {
 };
 static int s_head = -2;
 static int s_kit = -1;
+static kstrip_t s_strip;
 static unsigned s_hdr_sig = ~0u;
 
 static void draw_cell(int t, int s)
@@ -51,7 +55,9 @@ static void draw_label(int t)
 {
     TFT_setFont(DEF_SMALL_FONT, NULL);
     _bg = TFT_BLACK;
-    _fg = (t == bt.cur_track) ? TFT_WHITE : k_track_col[t];
+    bool here = (t == bt.cur_track), pick = here && bt.cur_step < 0;
+    _bg = pick ? k_track_col[t] : TFT_BLACK;
+    _fg = pick ? TFT_BLACK : here ? TFT_WHITE : k_track_col[t];
     TFT_fillRect(0, GY + t * RH, GX - 2, RH, _bg);
     TFT_print((char *)bt_track_name(bt.kit, t), 4, GY + t * RH + (RH - TFT_getfontheight()) / 2);
     TFT_setFont(DEFAULT_FONT, NULL);
@@ -85,6 +91,25 @@ static void draw_header(bool force)
     TFT_setFont(DEFAULT_FONT, NULL);
 }
 
+static void draw_strip(void)
+{
+    kstrip_cell_t c[KSTRIP_N];
+    int kit = bt.kit, t = bt.cur_track;
+    for (int d = 0; d < KSTRIP_N; d++) {
+        const x0x_param_t *p = bt_param(kit, t, d);
+        memset(&c[d], 0, sizeof(c[d]));
+        if (!p) continue;
+        int v = bt_get(kit, t, d);
+        snprintf(c[d].label, sizeof(c[d].label), "%s", p->name);
+        if (p->names) snprintf(c[d].val, sizeof(c[d].val), "%s", p->names[v]);
+        else snprintf(c[d].val, sizeof(c[d].val), "%d", v);
+        c[d].v01 = (float)v / (float)p->max;
+        c[d].knob01 = bt.mtx.pos01[d];
+        c[d].live = bt.mtx.live[d];
+    }
+    kstrip_draw(&s_strip, STRIP_Y, c, k_track_col[t]);
+}
+
 static void live_full_redraw(void)
 {
     TFT_resetclipwin();
@@ -97,25 +122,32 @@ static void live_full_redraw(void)
         draw_label(t);
         for (int s = 0; s < BT_STEPS; s++) draw_cell(t, s);
     }
-    TFT_setFont(DEF_SMALL_FONT, NULL);
-    _fg = (color_t){90, 90, 90}; _bg = TFT_BLACK;
-    TFT_print("turn:step  press:on/accent  hold:setup  TR1:run", 4, _height - TFT_getfontheight() - 1);
-    TFT_setFont(DEFAULT_FONT, NULL);
+    _bg = TFT_BLACK;
+    kstrip_reset(&s_strip);
+    draw_strip();
     s_head = -2;
     s_kit = bt.kit;
     draw_head();
     draw_header(true);
 }
 
+// The cursor is either on a track's NAME (turn = change track, press = go into
+// its steps) or on a step (turn = along the row, press = off > on > accent;
+// stepping off either end of the row comes back out to the name).
 static void move_cursor(int dir)
 {
     int ot = bt.cur_track, os = bt.cur_step;
-    int p = ot * BT_STEPS + os + dir, n = BT_TRACKS * BT_STEPS;
-    p = ((p % n) + n) % n;
-    bt.cur_track = p / BT_STEPS; bt.cur_step = p % BT_STEPS;
+    if (os < 0) {
+        bt.cur_track = (ot + dir + BT_TRACKS) % BT_TRACKS;
+        bt.edit_track = bt.cur_track;
+        draw_label(ot); draw_label(bt.cur_track);
+        draw_strip();
+        return;
+    }
+    int ns = os + dir;
+    bt.cur_step = (ns < 0 || ns >= BT_STEPS) ? -1 : ns;
     draw_cell(ot, os);
-    draw_cell(bt.cur_track, bt.cur_step);
-    if (ot != bt.cur_track) { draw_label(ot); draw_label(bt.cur_track); bt.edit_track = bt.cur_track; }
+    if (bt.cur_step >= 0) draw_cell(ot, bt.cur_step); else draw_label(ot);
 }
 
 static int beats_live_handler(int it_id, int event, void *ev_data)
@@ -126,8 +158,9 @@ static int beats_live_handler(int it_id, int event, void *ev_data)
         case EV_FWD: move_cursor(+1); break;
         case EV_BWD: move_cursor(-1); break;
         case EV_SHORT_PRESS: {
-            uint16_t m = (uint16_t)(1u << bt.cur_step);
             int t = bt.cur_track;
+            if (bt.cur_step < 0) { bt.cur_step = 0; draw_label(t); draw_cell(t, 0); break; }
+            uint16_t m = (uint16_t)(1u << bt.cur_step);
             uint16_t *on = &bt.on[bt.kit][t], *acc = &bt.acc[bt.kit][t];
             if (*acc & m)     { *acc &= (uint16_t)~m; *on &= (uint16_t)~m; }
             else if (*on & m) { *acc |= m; }
@@ -135,10 +168,10 @@ static int beats_live_handler(int it_id, int event, void *ev_data)
             draw_cell(t, bt.cur_step);
             break;
         }
-        case EV_TIMER_REPEATING_FAST: draw_head(); break;
+        case EV_TIMER_REPEATING_FAST: draw_head(); draw_strip(); break;
         case EV_TIMER_REPEATING_SLOW:
             if (bt.kit != s_kit) live_full_redraw();      // the kit changed under the page (web, preset)
-            draw_head(); draw_header(false);
+            draw_head(); draw_header(false); draw_strip();
             break;
         case EV_LONG_PRESS: return M_BEATS_SETUP;
         default: break;

@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include "drum808.h"
 #include "drum909.h"
+#include "cvmtx.h"
 
 // "Beats" — a synthesized drum machine: X0X's TR-808 and TR-909 engines (x0x/)
 // under a 16-step sequencer that runs on the core clock. No SD. Each kit keeps
@@ -30,8 +31,12 @@ typedef struct {
     bool     have_idx;
     // UI -> audio: pots the UI changed (bit = pot index), applied a few per block
     volatile uint16_t pot_dirty[BT_KITS][BT_TRACKS + 1];
+    // K5..K8 = the first four pots of the track the cursor is on, through the
+    // shared matrix (CATCH takeover: a knob picks a pot up when it crosses it)
+    cvmtx_t mtx;
+    int knob_key;                   // kit/track the knobs were last armed for (audio task)
     // UI state
-    int cur_track, cur_step;        // grid cursor
+    int cur_track, cur_step;        // grid cursor; cur_step -1 = on the track's name (turn = change track)
     int edit_track;                 // Setup: the track whose pots the rows show
     float peak;                     // output peak before the clipper (diagnostic)
 } beats_state_t;

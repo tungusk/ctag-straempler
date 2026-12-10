@@ -1,0 +1,34 @@
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+#include "tft.h"
+
+// knobstrip — the four panel knobs (K5..K8, left to right) as four cells along
+// the bottom of a machine's Live page: what each knob is on right now, its
+// value, and a bar. A machine fills four cells and calls kstrip_draw() from
+// its page's timer events; only the cells that changed are repainted.
+//
+// The bar is the PARAMETER. While a knob has not picked its parameter up yet
+// (the cvmtx CATCH rule: it must cross the value first) a white tick shows
+// where the knob physically sits, so you can see which way to turn. A cell
+// whose value just moved lights up for a moment.
+#define KSTRIP_N 4
+#define KSTRIP_H 40
+
+typedef struct {
+    char  label[8];      // "" = this knob does nothing here (cell drawn empty)
+    char  val[10];
+    float v01;           // the parameter, 0..1
+    float knob01;        // the physical knob, 0..1
+    bool  live;          // the knob has picked the parameter up
+} kstrip_cell_t;
+
+typedef struct {
+    unsigned sig[KSTRIP_N];
+    float    lastv[KSTRIP_N];
+    int64_t  touch_us[KSTRIP_N];
+    bool     lit[KSTRIP_N];
+} kstrip_t;
+
+void kstrip_reset(kstrip_t *st);     // on page entry: everything repaints, nothing lit
+void kstrip_draw(kstrip_t *st, int y, const kstrip_cell_t cells[KSTRIP_N], color_t accent);
