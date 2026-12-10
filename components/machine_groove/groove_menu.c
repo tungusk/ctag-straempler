@@ -105,33 +105,40 @@ static const color_t k_ch_col[GVM_N] = { {235, 90, 60}, {120, 220, 60}, {225, 22
 static kstrip_t s_strip;
 static unsigned s_ch_sig[GVM_N];
 static int s_meter_w = -1; static int s_meter_hold = 0, s_hold_n = 0;
-#define MX_X 70
-#define MX_W 200
-#define MX_Y0 56
-#define MX_RH 35
-#define MT_Y 30
+// vertical faders, left to right as the knobs K5..K8, and the output meter on the right
+#define MX_TOP 36
+#define MX_H   124                  // fader travel, px
+#define MX_COL 62                   // column pitch
+#define MX_X0  10
+#define MX_FW  20                   // fader width
+#define MT_X   272                  // meter
+#define MT_W   14
 
 static void mix_fader(int d, bool force)
 {
     unsigned sig = gv.level[d] * 4u + (d == gv.sel ? 1u : 0u);
     if (!force && sig == s_ch_sig[d]) return;
     s_ch_sig[d] = sig;
-    int y = MX_Y0 + d * MX_RH;
-    bool sel = d == gv.sel;
-    TFT_fillRect(0, y, _width, MX_RH - 4, TFT_BLACK);
-    TFT_setFont(DEF_SMALL_FONT, NULL);
-    _bg = TFT_BLACK; _fg = sel ? TFT_WHITE : (color_t){150, 154, 165};
-    TFT_print((char *)k_ch[d], 8, y + 8);
-    char b[8]; snprintf(b, sizeof(b), "%d", gv.level[d]);
-    TFT_print(b, _width - 8 - TFT_getStringWidth(b), y + 8);
-    TFT_setFont(DEFAULT_FONT, NULL);
-    if (sel) TFT_fillRect(0, y + 2, 3, MX_RH - 10, k_ch_col[d]);
-    TFT_fillRect(MX_X, y + 6, MX_W, 14, (color_t){34, 35, 40});
-    int w = gv.level[d] * MX_W / 127;
+    const int x = MX_X0 + d * MX_COL, fx = x + (MX_COL - 8 - MX_FW) / 2;
+    const bool sel = d == gv.sel;
+    TFT_fillRect(x, 18, MX_COL - 4, 200 - 18 - 2, TFT_BLACK);
     color_t c = k_ch_col[d];
     if (!sel) c = (color_t){ (uint8_t)(c.r * 5 / 9), (uint8_t)(c.g * 5 / 9), (uint8_t)(c.b * 5 / 9) };
-    if (w > 0) TFT_fillRect(MX_X, y + 6, w, 14, c);
-    TFT_fillRect(MX_X + 100 * MX_W / 127, y + 3, 1, 20, (color_t){120, 122, 130});     // unity
+    // value above, name below
+    TFT_setFont(DEF_SMALL_FONT, NULL);
+    _bg = TFT_BLACK; _fg = sel ? TFT_WHITE : (color_t){150, 154, 165};
+    char b[8]; snprintf(b, sizeof(b), "%d", gv.level[d]);
+    TFT_print(b, fx + MX_FW / 2 - TFT_getStringWidth(b) / 2, 20);
+    TFT_print((char *)k_ch[d], fx + MX_FW / 2 - TFT_getStringWidth((char *)k_ch[d]) / 2, MX_TOP + MX_H + 8);
+    TFT_setFont(DEFAULT_FONT, NULL);
+    // the slot, the fill from the bottom, and a cap where the fader sits
+    TFT_fillRect(fx, MX_TOP, MX_FW, MX_H, (color_t){34, 35, 40});
+    int h = gv.level[d] * MX_H / 127;
+    if (h > 0) TFT_fillRect(fx, MX_TOP + MX_H - h, MX_FW, h, c);
+    TFT_fillRect(fx - 3, MX_TOP + MX_H - h - 2, MX_FW + 6, 4, sel ? TFT_WHITE : (color_t){170, 172, 180});
+    if (d != GVM_PUMP)                                           // unity
+        TFT_fillRect(fx - 6, MX_TOP + MX_H - 100 * MX_H / 127, 4, 1, (color_t){120, 122, 130});
+    if (sel) TFT_fillRect(x + 2, MX_TOP + MX_H + 24, MX_COL - 12, 2, k_ch_col[d]);
 }
 
 // peak since the last tick, before the limiter: the bar turns amber where the
@@ -139,19 +146,19 @@ static void mix_fader(int d, bool force)
 static void mix_meter(bool force)
 {
     float p = gv.peak; gv.peak = 0.0f;
-    int w = (int)(p * (float)(MX_W * 4 / 5));          // full scale at 80 % of the width
-    if (w > MX_W) w = MX_W;
+    int w = (int)(p * (float)(MX_H * 4 / 5));          // full scale at 80 % of the height
+    if (w > MX_H) w = MX_H;
     if (w >= s_meter_hold) { s_meter_hold = w; s_hold_n = 6; } else if (s_hold_n > 0 && --s_hold_n == 0) s_meter_hold = w;
     if (!force && w == s_meter_w) return;
     s_meter_w = w;
-    int fs = MX_W * 4 / 5, kn = fs * 7 / 10;
-    TFT_fillRect(MX_X, MT_Y, MX_W, 12, (color_t){34, 35, 40});
+    const int fs = MX_H * 4 / 5, kn = fs * 7 / 10, yb = MX_TOP + MX_H;
+    TFT_fillRect(MT_X, MX_TOP, MT_W, MX_H, (color_t){34, 35, 40});
     int g = w < kn ? w : kn;
-    if (g > 0) TFT_fillRect(MX_X, MT_Y, g, 12, (color_t){40, 200, 90});
-    if (w > kn) TFT_fillRect(MX_X + kn, MT_Y, (w < fs ? w : fs) - kn, 12, (color_t){230, 170, 40});
-    if (w > fs) TFT_fillRect(MX_X + fs, MT_Y, w - fs, 12, (color_t){235, 60, 50});
-    TFT_fillRect(MX_X + fs, MT_Y - 3, 1, 18, (color_t){200, 200, 205});
-    if (s_meter_hold > 2) TFT_fillRect(MX_X + s_meter_hold - 2, MT_Y, 2, 12, TFT_WHITE);
+    if (g > 0) TFT_fillRect(MT_X, yb - g, MT_W, g, (color_t){40, 200, 90});
+    if (w > kn) { int a = (w < fs ? w : fs) - kn; TFT_fillRect(MT_X, yb - kn - a, MT_W, a, (color_t){230, 170, 40}); }
+    if (w > fs) TFT_fillRect(MT_X, yb - w, MT_W, w - fs, (color_t){235, 60, 50});
+    TFT_fillRect(MT_X - 4, yb - fs, MT_W + 8, 1, (color_t){200, 200, 205});
+    if (s_meter_hold > 2) TFT_fillRect(MT_X, yb - s_meter_hold, MT_W, 2, TFT_WHITE);
 }
 
 static void mix_strip(void)
@@ -178,7 +185,7 @@ static int groove_mix_handler(int it_id, int event, void *ev_data)
             TFT_resetclipwin(); TFT_fillScreen(TFT_BLACK);
             TFT_setFont(DEF_SMALL_FONT, NULL); _bg = TFT_BLACK; _fg = TFT_WHITE;
             TFT_print("Groove mix", 4, 2);
-            _fg = (color_t){150, 154, 165}; TFT_print("out", 8, MT_Y);
+            _fg = (color_t){150, 154, 165}; TFT_print("out", MT_X + MT_W / 2 - TFT_getStringWidth("out") / 2, MX_TOP + MX_H + 8);
             TFT_setFont(DEFAULT_FONT, NULL);
             s_meter_hold = 0;
             for (int d = 0; d < GVM_N; d++) mix_fader(d, true);
