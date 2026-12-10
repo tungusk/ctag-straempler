@@ -15,6 +15,7 @@
 #include "machine_tape.h"
 #include "machine_editor.h"
 #include "machine_beats.h"
+#include "machine_acid.h"
 
 // NOTE: the legacy "Sampler2" fork (s2_machine_sampler, components/machine_sampler2)
 // was pulled from the build 2026-07-18 — sampler3 ("Sampler") has the hardware
@@ -45,6 +46,7 @@ const machine_t *const machine_registry[] = {
     &machine_tape,         // "Tape" — single-track tape recorder/editor (big-wave UI, FX-in-path)
     &machine_editor,       // "Editor" — offline file->file sample ops
     &machine_beats,        // "Beats" — synthesized drum machine (X0X 808 engine + step sequencer)
+    &machine_acid,         // "Acid" — two 303 voices + the TB-3PO line generator (X0X engines)
     &machine_stub,
     NULL,
 };

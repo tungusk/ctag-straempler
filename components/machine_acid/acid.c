@@ -1,0 +1,276 @@
+// "Acid" engine — see acid_priv.h
+#include <string.h>
+#include <math.h>
+#include "freertos/FreeRTOS.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "cJSON.h"
+#include "machine.h"
+#include "cvsmooth.h"
+#include "audio.h"
+#include "clock.h"
+#include "acid_priv.h"
+
+static const char *TAG = "acid";
+acid_state_t ac;
+const char *const ac_mtx_labels[ACM_N] = { "A Cutoff", "A Reso", "A EnvMod", "A Decay",
+                                           "B Cutoff", "B Reso", "B EnvMod", "B Decay" };
+// the four knobs play line A: K5 decay, K6 cutoff, K7 resonance, K8 env mod
+static const int8_t ac_mtx_defaults[ACM_N] = { 5, 6, 7, 4, -1, -1, -1, -1 };
+static const uint8_t k_dest_pot[ACM_PER] = { 0, 1, 2, 3 };      // bass303 pot index of each dest
+static uint32_t s_rng = 0x3A5C91u;
+
+void ac_new_line(int v) { if (v >= 0 && v < AC_VOICES) ac.regen |= (uint8_t)(1u << v); }
+
+static void ac_generate(int v, bool reseed)
+{
+    if (reseed) ac.line[v].gen.seed = tb3po_new_seed((uint32_t)esp_timer_get_time() ^ (s_rng += 0x9E3779B9u));
+    tb3po_generate(&ac.line[v]);
+}
+
+static esp_err_t acid_start(void)
+{
+    memset(&ac, 0, sizeof(ac));
+    for (int v = 0; v < AC_VOICES; v++) {
+        // 8BIT: a bare MALLOC_CAP_INTERNAL can hand back IRAM
+        ac.v[v] = heap_caps_malloc(sizeof(bass303_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (!ac.v[v]) ac.v[v] = heap_caps_malloc(sizeof(bass303_t), MALLOC_CAP_SPIRAM);
+        if (!ac.v[v]) { ESP_LOGE(TAG, "no RAM for voice %d", v); return ESP_ERR_NO_MEM; }
+        bass303_init(ac.v[v]);
+        for (int i = 0; i < AC_POTS && i < bass303_nparams(); i++)
+            ac.pot[v][i] = ac.applied[v][i] = (uint8_t)bass303_get(ac.v[v], i);
+        ac.line[v].len = AC_STEPS;
+        ac.line[v].transpose = 24;
+        tb3po_defaults(&ac.line[v].gen, v ? 0xACE1u : 0xBEEFu);
+        if (v) { ac.line[v].gen.base_oct = 2; ac.line[v].gen.density = 45; }   // B: a sparser line an octave up
+        ac_generate(v, false);
+    }
+    ac.mute[1] = true;                         // one line to start with; B is a Setup row away
+    ac.run = true;
+    ac.step = -1;
+    cvmtx_init(&ac.mtx, ac_mtx_labels, ACM_N, ac_mtx_defaults);
+    audio_status_set_voices("acid", "");
+    ESP_LOGI(TAG, "voice %u bytes x%d", (unsigned)sizeof(bass303_t), AC_VOICES);
+    return ESP_OK;
+}
+
+static void acid_stop(void)
+{
+    for (int v = 0; v < AC_VOICES; v++) { bass303_t *b = ac.v[v]; ac.v[v] = NULL; if (b) heap_caps_free(b); }
+}
+
+static bool ac_clock_16(double *pos, double *inc)
+{
+    const clockin_t *c = clock_core();
+    float pf = clock_core_pulse_frames(), ppb = clockin_ppb_eff(c);
+    if (clock_core_src() == CLK_SRC_OFF || !c->clk.locked || pf < 8.0f || ppb <= 0) return false;
+    float fr = (float)c->clk.since / pf;
+    if (fr > 1.0f) fr = 1.0f;
+    *pos = ((double)clock_core_pulses() + (double)fr) * 4.0 / (double)ppb;
+    *inc = 4.0 / ((double)pf * (double)ppb);
+    return true;
+}
+
+// one step of one line, the 303's way (after X0X's sequencer): a rest releases;
+// a note retriggers, or glides when the step before it carried a slide; a slide
+// or a following tie holds the gate through, anything else lets it fall half
+// way through the step.
+static void ac_fire(int v, int step)
+{
+    const bpart_t *bp = &ac.line[v];
+    const bstep_t *st = &bp->step[step];
+    int gate = bstep_gate(st);
+    if (ac.mute[v]) gate = G_REST;
+    if (gate == G_REST) {
+        if (ac.sounding[v]) bass303_note_off(ac.v[v]);
+        ac.sounding[v] = false; ac.prev_slide[v] = false; ac.off_in[v] = 0;
+        return;
+    }
+    if (gate == G_NOTE || !ac.sounding[v]) {
+        int note = (int)st->note + (int)bp->transpose - 24;
+        bass303_note_on(ac.v[v], note, (st->flags & BS_ACCENT) != 0, ac.sounding[v] && ac.prev_slide[v]);
+    }
+    ac.sounding[v] = true;
+    ac.prev_slide[v] = (st->flags & BS_SLIDE) != 0;
+    bool hold = (st->flags & BS_SLIDE) || bstep_gate(&bp->step[(step + 1) % bp->len]) == G_TIE;
+    ac.off_in[v] = hold ? 0 : (ac.step_frames > 2 ? ac.step_frames / 2 : 1);
+}
+
+static void acid_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_BLOCK], const machine_io_t *io)
+{
+    (void)in;
+    enum { N = MACHINE_BLOCK / 2 };
+    if (!ac.v[0] || !ac.v[1]) { memset(out, 0, MACHINE_BLOCK * sizeof(int32_t)); return; }
+
+    if (ac.regen) {                                  // a new line asked for by the UI
+        uint8_t r = ac.regen; ac.regen = 0;
+        for (int v = 0; v < AC_VOICES; v++) if (r & (1u << v)) ac_generate(v, true);
+        machine_state_dirty();
+    }
+
+    // knobs + CV through the shared matrix, then the pots that moved go to the voices
+    static cvmed_t s_med[8];
+    int cvm[8];
+    for (int k = 0; k < 8; k++) cvm[k] = cvmed_step(&s_med[k], io->cv[k]);
+    { int cs = clock_core_src(); ac.mtx.skip_src = (cs >= 0 && cs <= 7) ? (int8_t)cs : -1; }
+    cvmtx_track(&ac.mtx, cvm);
+    for (int v = 0; v < AC_VOICES; v++) {
+        int eff[AC_POTS];
+        for (int i = 0; i < AC_POTS; i++) eff[i] = ac.pot[v][i];
+        for (int d = 0; d < ACM_PER; d++) {
+            int md = v * ACM_PER + d, pi = k_dest_pot[d];
+            float k;
+            if (cvmtx_abs(&ac.mtx, md, &k)) { ac.pot[v][pi] = (uint8_t)(k * 127.0f + 0.5f); eff[pi] = ac.pot[v][pi]; }
+            else {
+                int e = eff[pi] + (int)(cvmtx_val(&ac.mtx, cvm, md) * 64.0f);
+                eff[pi] = e < 0 ? 0 : e > 127 ? 127 : e;
+            }
+        }
+        for (int i = 0; i < AC_POTS && i < bass303_nparams(); i++)
+            if (eff[i] != ac.applied[v][i]) { bass303_set(ac.v[v], i, eff[i]); ac.applied[v][i] = (uint8_t)eff[i]; }
+    }
+
+    // TR1 = run / stop, TR2 = a new line for the selected voice
+    static uint8_t prev_trig = 0x03;
+    uint8_t pressed = prev_trig & (~io->trig_level) & 0x03;
+    prev_trig = io->trig_level;
+    if (pressed & 1) {
+        ac.run = !ac.run; ac.have_idx = false;
+        if (!ac.run) { ac.step = -1; for (int v = 0; v < AC_VOICES; v++) { bass303_all_off(ac.v[v]); ac.sounding[v] = false; ac.off_in[v] = 0; } }
+    }
+    if (pressed & 2) ac.regen |= (uint8_t)(1u << (ac.sel & 1));
+
+    float mix[N], tmp[N];
+    memset(mix, 0, sizeof(mix));
+    int ev[N];                                       // step to fire at frame f, -1 = none
+    for (int f = 0; f < N; f++) ev[f] = -1;
+    double pos, inc;
+    if (ac.run && ac_clock_16(&pos, &inc)) {
+        ac.step_frames = (int)(1.0 / inc);
+        if (!ac.have_idx) { ac.last_idx = (int64_t)floor(pos) - (pos - floor(pos) < 0.02 ? 1 : 0); ac.have_idx = true; }
+        for (int f = 0; f < N; f++) {
+            int64_t idx = (int64_t)floor(pos + inc * (double)f);
+            if (idx == ac.last_idx) continue;
+            if (idx < ac.last_idx && ac.last_idx - idx < 8) continue;
+            ac.last_idx = idx;
+            ev[f] = (int)(((idx % AC_STEPS) + AC_STEPS) % AC_STEPS);
+        }
+    } else if (ac.have_idx) {                        // the clock went away: let go of held notes
+        ac.have_idx = false;
+        for (int v = 0; v < AC_VOICES; v++) { if (ac.sounding[v]) bass303_note_off(ac.v[v]); ac.sounding[v] = false; ac.off_in[v] = 0; }
+    }
+
+    for (int v = 0; v < AC_VOICES; v++) {
+        int done = 0;
+        for (int f = 0; f < N; f++) {
+            if (ev[f] >= 0) {
+                if (f > done) { bass303_render(ac.v[v], tmp + done, f - done); done = f; }
+                ac_fire(v, ev[f]);
+                if (v == 0) ac.step = ev[f];
+            } else if (ac.off_in[v] > 0 && --ac.off_in[v] == 0) {      // the gate falls after this frame
+                bass303_render(ac.v[v], tmp + done, f + 1 - done); done = f + 1;
+                bass303_note_off(ac.v[v]); ac.sounding[v] = false;
+            }
+        }
+        if (done < N) bass303_render(ac.v[v], tmp + done, N - done);
+        for (int f = 0; f < N; f++) mix[f] += tmp[f];
+    }
+
+    float pk = 0.0f;
+    for (int f = 0; f < N; f++) {
+        float a = mix[f] * 32767.0f, m = a < 0 ? -a : a;
+        if (m > pk) pk = m;
+        if (a > 32767.0f) a = 32767.0f; else if (a < -32768.0f) a = -32768.0f;
+        out[f * 2] = out[f * 2 + 1] = (int32_t)a * 65536;
+    }
+    ac.peak = pk * (1.0f / 32767.0f);
+}
+
+// ---- preset ---------------------------------------------------------------
+static cJSON *acid_preset_save(void)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON *ls = cJSON_AddArrayToObject(o, "lines");
+    for (int v = 0; v < AC_VOICES; v++) {
+        const tb3po_cfg_t *g = &ac.line[v].gen;
+        cJSON *l = cJSON_CreateObject();
+        int p[AC_POTS];
+        for (int i = 0; i < AC_POTS; i++) p[i] = ac.pot[v][i];
+        cJSON_AddItemToObject(l, "pots", cJSON_CreateIntArray(p, bass303_nparams() < AC_POTS ? bass303_nparams() : AC_POTS));
+        cJSON_AddNumberToObject(l, "seed", (double)g->seed);
+        cJSON_AddNumberToObject(l, "dens", g->density);
+        cJSON_AddNumberToObject(l, "acc", g->accent);
+        cJSON_AddNumberToObject(l, "sld", g->slide);
+        cJSON_AddNumberToObject(l, "oct", g->oct_range);
+        cJSON_AddNumberToObject(l, "root", g->root);
+        cJSON_AddNumberToObject(l, "scale", g->scale);
+        cJSON_AddNumberToObject(l, "base", g->base_oct);
+        cJSON_AddBoolToObject(l, "mute", ac.mute[v]);
+        cJSON_AddItemToArray(ls, l);
+    }
+    cJSON_AddBoolToObject(o, "run", ac.run);
+    cvmtx_save(&ac.mtx, o);
+    return o;
+}
+
+static int ac_num(const cJSON *o, const char *k, int cur, int lo, int hi)
+{
+    const cJSON *j = cJSON_GetObjectItemCaseSensitive(o, k);
+    if (!cJSON_IsNumber(j)) return cur;
+    return j->valueint < lo ? lo : j->valueint > hi ? hi : j->valueint;
+}
+
+static void acid_preset_load(const cJSON *node)
+{
+    if (!node) return;
+    const cJSON *ls = cJSON_GetObjectItemCaseSensitive(node, "lines"), *l, *j;
+    int v = 0;
+    if (cJSON_IsArray(ls)) cJSON_ArrayForEach(l, ls) {
+        if (v >= AC_VOICES) break;
+        tb3po_cfg_t *g = &ac.line[v].gen;
+        if ((j = cJSON_GetObjectItemCaseSensitive(l, "pots")) && cJSON_IsArray(j)) {
+            int i = 0; const cJSON *e;
+            cJSON_ArrayForEach(e, j) {
+                const x0x_param_t *p = bass303_param(i);
+                if (p && i < AC_POTS && cJSON_IsNumber(e)) ac.pot[v][i] = (uint8_t)(e->valueint < 0 ? 0 : e->valueint > p->max ? p->max : e->valueint);
+                i++;
+            }
+        }
+        if ((j = cJSON_GetObjectItemCaseSensitive(l, "seed")) && cJSON_IsNumber(j)) g->seed = (uint32_t)j->valuedouble;
+        g->density = (uint8_t)ac_num(l, "dens", g->density, 0, 100);
+        g->accent = (uint8_t)ac_num(l, "acc", g->accent, 0, 100);
+        g->slide = (uint8_t)ac_num(l, "sld", g->slide, 0, 100);
+        g->oct_range = (uint8_t)ac_num(l, "oct", g->oct_range, 1, 3);
+        g->root = (uint8_t)ac_num(l, "root", g->root, 0, 11);
+        g->scale = (uint8_t)ac_num(l, "scale", g->scale, 0, TB3PO_NSCALES - 1);
+        g->base_oct = (uint8_t)ac_num(l, "base", g->base_oct, 0, 4);
+        if ((j = cJSON_GetObjectItemCaseSensitive(l, "mute")) && cJSON_IsBool(j)) ac.mute[v] = cJSON_IsTrue(j);
+        tb3po_generate(&ac.line[v]);
+        v++;
+    }
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "run")) && cJSON_IsBool(j)) ac.run = cJSON_IsTrue(j);
+    cvmtx_load(&ac.mtx, node);
+    cvmtx_rearm(&ac.mtx);
+}
+
+extern const machine_ui_t acid_menu_ui;
+
+static int ac_inputs(machine_input_t *o, int max)
+{
+    int n = 0;
+    MI_ADD(mi("run / stop", 8));
+    MI_ADD(mi("new line", 9));
+    return n;
+}
+
+const machine_t machine_acid = {
+    .name = "Acid",
+    .start = acid_start,
+    .stop = acid_stop,
+    .process = acid_process,
+    .preset_save = acid_preset_save,
+    .preset_load = acid_preset_load,
+    .inputs = ac_inputs,
+    .ui = &acid_menu_ui,
+};

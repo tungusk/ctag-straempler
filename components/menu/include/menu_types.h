@@ -85,6 +85,9 @@ typedef enum{
     M_EDITOR_LOAD,     // Editor: shared sample browser
     M_BEATS_LIVE,
     M_BEATS_SETUP,
+    M_ACID_LIVE,
+    M_ACID_SETUP,
+    M_ACID_MATRIX,
     M_STUB_HOME,
     M_SETTINGS,
     M_SETTINGS_INPUT,
