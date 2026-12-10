@@ -4,6 +4,12 @@
 #include "drum808.h"
 #include "drum909.h"
 #include "cvmtx.h"
+#include "reverb.h"
+#include "fxdelay.h"
+#include "overdrive.h"
+#include "flanger.h"
+#include "tremolo.h"
+#include "fxrack.h"
 
 // "Beats" — a synthesized drum machine: X0X's TR-808 and TR-909 engines (x0x/)
 // under a 16-step sequencer that runs on the core clock. No SD. Each kit keeps
@@ -36,6 +42,10 @@ typedef struct {
     cvmtx_t mtx;
     int knob_settle;                // blocks left before a knob may pick anything up
     int knob_key;                   // kit/track the knobs were last armed for (audio task)
+    // the shared FX rack on the kit's output (FX1, FX2, FX3 = reverb)
+    reverb_t rv; fxdelay_t dly; overdrive_t od; flanger_t flg; tremolo_t trem;
+    fxfilter_t filt, band;
+    int8_t fx_slot[FX_NSLOT_GEN];
     // UI state
     int cur_track, cur_step;        // grid cursor; cur_step -1 = on the track's name (turn = change track)
     int edit_track;                 // Setup: the track whose pots the rows show
@@ -43,6 +53,7 @@ typedef struct {
 } beats_state_t;
 
 extern beats_state_t bt;
+extern fxrack_t bt_rk;
 const char *bt_kit_name(int kit);
 const char *bt_track_name(int kit, int track);
 const x0x_param_t *bt_param(int kit, int track, int idx);

@@ -190,9 +190,11 @@ static const setup_item_t bt_setup_items[] = {
     {"Kit", ST_TOGGLE}, {"Level", ST_RANGE}, {"Swing", ST_RANGE}, {"Track", ST_TOGGLE},
     {"Pot 1", ST_RANGE}, {"Pot 2", ST_RANGE}, {"Pot 3", ST_RANGE}, {"Pot 4", ST_RANGE}, {"Pot 5", ST_RANGE},
     {"Pot 6", ST_RANGE}, {"Pot 7", ST_RANGE}, {"Pot 8", ST_RANGE}, {"Pot 9", ST_RANGE}, {"Pot 10", ST_RANGE}, {"Pot 11", ST_RANGE},
+    {"FX1", ST_ACTION}, {"FX2", ST_ACTION}, {"FX3 Reverb", ST_ACTION},
     {"Run", ST_TOGGLE}, {"Clock Src", ST_TOGGLE}, {"Clear Track", ST_TOGGLE},
 };
-#define BT_ROW_RUN   (BT_ROW_POT0 + BT_NPOT)
+#define BT_ROW_FX    (BT_ROW_POT0 + BT_NPOT)
+#define BT_ROW_RUN   (BT_ROW_FX + 3)
 #define BT_ROW_CLK   (BT_ROW_RUN + 1)
 #define BT_ROW_CLEAR (BT_ROW_RUN + 2)
 
@@ -211,6 +213,7 @@ static void bt_setup_val(int i, char *v, size_t n)
         else snprintf(v, n, "%s %d", p->name, bt_get(kit, t, i - BT_ROW_POT0));
         return;
     }
+    if (i >= BT_ROW_FX && i < BT_ROW_FX + 3) { snprintf(v, n, "%s >", fxrack_slot_name(&bt_rk, i - BT_ROW_FX)); return; }
     if (i == BT_ROW_RUN)   snprintf(v, n, "%s", bt.run ? "ON" : "OFF");
     if (i == BT_ROW_CLK)   snprintf(v, n, "%s", clock_source_name(clock_core_src()));
     if (i == BT_ROW_CLEAR) snprintf(v, n, "%s", t == BT_TRACKS ? "all" : bt_track_name(kit, t));
@@ -241,13 +244,58 @@ static void bt_adj(int i, int dir)
     }
 }
 
+// ---- FX slot editor: one slot at a time, rows driven by the shared fxrack ----
+static int s_cur_slot = 0;
+static setup_menu_t bt_fx;
+static setup_item_t s_fx_items[FXRACK_MAXROWS];
+static int8_t s_fx_param[FXRACK_MAXROWS];
+static int s_fx_n;
+
+static void btfx_rebuild(void)
+{
+    s_fx_n = fxrack_menu_rows(&bt_rk, s_cur_slot, s_fx_items, s_fx_param);
+    bt_fx.n = s_fx_n;
+    bt_fx.title = s_cur_slot == 0 ? "Beats FX1" : s_cur_slot == 1 ? "Beats FX2" : "Beats FX3";
+    if (bt_fx.sel >= s_fx_n) bt_fx.sel = s_fx_n - 1;
+    if (bt_fx.sel < 0) bt_fx.sel = 0;
+}
+static void bt_fx_val(int i, char *v, size_t n)
+{
+    if (i < 0 || i >= s_fx_n) { v[0] = 0; return; }
+    fxrack_menu_val(&bt_rk, s_cur_slot, s_fx_param[i], v, n);
+}
+static void bt_fx_adj(int i, int dir)
+{
+    if (i < 0 || i >= s_fx_n) return;
+    int p = s_fx_param[i];
+    fxrack_menu_adj(&bt_rk, s_cur_slot, p, dir);
+    if (p < 0) btfx_rebuild();   // effect changed -> param rows changed
+}
+static setup_menu_t bt_fx = {
+    .items = s_fx_items, .n = 0, .title = "Beats FX",
+    .aff_label = "Setup", .aff_target = M_BEATS_SETUP,
+    .live_target = M_BEATS_SETUP,
+    .render = bt_fx_val, .adjust = bt_fx_adj, .action = NULL,
+};
+static int beats_fx_handler(int it_id, int event, void *ev_data)
+{
+    (void)it_id; (void)ev_data;
+    if (event == EV_ENTERED_MENU) btfx_rebuild();
+    return setup_menu_event(&bt_fx, event);
+}
+static int bt_setup_action(int i)
+{
+    if (i >= BT_ROW_FX && i < BT_ROW_FX + 3) { s_cur_slot = i - BT_ROW_FX; return M_BEATS_FX; }
+    return 0;
+}
+
 static setup_menu_t bt_setup = {
     .items = bt_setup_items,
     .n = (int)(sizeof(bt_setup_items) / sizeof(bt_setup_items[0])),
     .title = "Beats Setup",
     .aff_label = "Machine", .aff_target = M_MORE,
     .live_target = M_BEATS_LIVE,
-    .render = bt_setup_val, .adjust = bt_adj,
+    .render = bt_setup_val, .adjust = bt_adj, .action = bt_setup_action,
 };
 
 static int beats_setup_handler(int it_id, int event, void *ev_data)
@@ -261,6 +309,7 @@ static void beats_register_pages(void *menusys)
     menusys_t *_ms = (menusys_t *)menusys;
     menusys_new_item(_ms, M_BEATS_LIVE);  menusys_item_set_default_cb(_ms, M_BEATS_LIVE, beats_live_handler);
     menusys_new_item(_ms, M_BEATS_SETUP); menusys_item_set_default_cb(_ms, M_BEATS_SETUP, beats_setup_handler);
+    menusys_new_item(_ms, M_BEATS_FX);    menusys_item_set_default_cb(_ms, M_BEATS_FX, beats_fx_handler);
 }
 
 static int beats_main_event(int event, void *ev_data)
@@ -288,5 +337,5 @@ const machine_ui_t beats_menu_ui = {
     .main_event = beats_main_event,
     .boot_target = M_BEATS_LIVE,
     .setup = &bt_setup,
-    .caps = MC_CLOCK,
+    .caps = MC_CLOCK | MC_FX,
 };

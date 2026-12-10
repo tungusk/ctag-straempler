@@ -14,6 +14,7 @@
 
 static const char *TAG = "beats";
 beats_state_t bt;
+fxrack_t bt_rk;
 static const char *const k_names[BT_KITS][BT_TRACKS] = {
     { "BD", "SD", "LT", "MT", "HT", "RS", "CP", "CB", "CY", "OH", "CH" },      // drum808.h order
     { "BD", "SD", "LT", "MT", "HT", "RS", "CP", "CH", "OH", "CR", "RD" },      // drum909.h order
@@ -108,6 +109,11 @@ static esp_err_t beats_start(void)
     bt.step = -1;
     bt.cur_step = -1;
     bt.knob_key = -1;
+    fxfilter_init(&bt.filt);
+    fxfilter_init(&bt.band);
+    bt.fx_slot[0] = bt.fx_slot[1] = FXK_OFF;
+    bt_rk = (fxrack_t){ .od = &bt.od, .flg = &bt.flg, .trem = &bt.trem, .dly = &bt.dly,
+                        .filt = &bt.filt, .band = &bt.band, .rv = &bt.rv, .slot = bt.fx_slot };
     cvmtx_init(&bt.mtx, k_knob_labels, 4, k_knob_defaults);
     for (int d = 0; d < 4; d++) cvmtx_set_takeover(&bt.mtx, d, CVM_TK_CATCH);
     bt.mtx.nodirty = 0;
@@ -122,6 +128,9 @@ static void beats_stop(void)
     bt.k808 = NULL; bt.k909 = NULL;
     if (a) heap_caps_free(a);
     if (b) heap_caps_free(b);
+    reverb_free(&bt.rv);
+    fxdelay_free(&bt.dly);
+    flanger_free(&bt.flg);
 }
 
 // the clock's position in 16th notes, and how far one frame moves it
@@ -252,11 +261,18 @@ static void beats_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_B
         float a = l[f] * g, b = r[f] * g, m;
         m = a < 0 ? -a : a; if (m > pk) pk = m;
         m = b < 0 ? -b : b; if (m > pk) pk = m;
-        // the shared soft limiter: linear below ~-3 dBFS, bends instead of flat-topping
-        out[f * 2]     = (int32_t)fx_softclip1(a) * 65536;
-        out[f * 2 + 1] = (int32_t)fx_softclip1(b) * 65536;
+        // into the rack's format; its chain ends in the shared soft limiter. The
+        // clamp here only keeps the int16 hand-over from wrapping.
+        if (a > 32767.0f) a = 32767.0f; else if (a < -32768.0f) a = -32768.0f;
+        if (b > 32767.0f) b = 32767.0f; else if (b < -32768.0f) b = -32768.0f;
+        out[f * 2]     = (int32_t)a * 65536;
+        out[f * 2 + 1] = (int32_t)b * 65536;
     }
     bt.peak = pk * (1.0f / 32767.0f);
+    // FX1 > FX2 > reverb, synced effects on the clock's tempo
+    { const clockin_t *c = clock_core();
+      bt_rk.bpm = (c->clk.locked && clock_core_src() != CLK_SRC_OFF) ? clock_core_beat_bpm() : 0.0f; }
+    fxrack_process_i32(&bt_rk, out, N);
 }
 
 // ---- preset ---------------------------------------------------------------
@@ -283,6 +299,7 @@ static cJSON *beats_preset_save(void)
     }
     cJSON_AddNumberToObject(o, "swing", bt.swing);
     cJSON_AddBoolToObject(o, "run", bt.run);
+    fxrack_save(&bt_rk, o);
     return o;
 }
 
@@ -318,6 +335,7 @@ static void beats_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "swing")) && cJSON_IsNumber(j))
         bt.swing = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 100 ? 100 : j->valueint);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "run")) && cJSON_IsBool(j)) bt.run = cJSON_IsTrue(j);
+    fxrack_load(&bt_rk, node);
 }
 
 extern const machine_ui_t beats_menu_ui;
