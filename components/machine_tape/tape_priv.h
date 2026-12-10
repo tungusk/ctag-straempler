@@ -66,7 +66,9 @@ enum { TPF_OFF = 0, TPF_LP, TPF_BP, TPF_HP, TPF_N };
 enum { TPS_INPUT = 0, TPS_TAPE };     // record source
 enum { TPR_PUNCH = 0, TPR_MOMENTARY }; // TR2 record behaviour: edge-toggle vs gate-held
 enum { TPD_TAPE = 0, TPD_CARD };      // record destination: PSRAM loop tape / long WAV to card
-enum { TPQ_OFF = 0, TPQ_BEAT, TPQ_BAR }; // punch-out quantize: immediate / next beat / next bar
+// punch-out quantize: immediate / whole beats / whole bars / a PHRASE of 1, 2, 4, 8,
+// 16 or 32 bars (whichever is nearest; the take rolls on to reach it)
+enum { TPQ_OFF = 0, TPQ_BEAT, TPQ_BAR, TPQ_PHRASE, TPQ_N };
 
 typedef struct {
     // tape
@@ -193,6 +195,25 @@ typedef struct {
     // happened. Holds the dropped id; counts down on the SLOW menu tick.
     char     drop_note[16];
     int      drop_ticks;
+    // ---- CLOCK LOCK (2026-12-09) ---------------------------------------------
+    // A take recorded against a locked clock is STAMPED: how many tape frames a
+    // beat of the material takes, and the clock's beat phase when frame 0 was
+    // recorded. Playback then follows the clock by speed (the Deck's way): the
+    // base rate is material tempo -> clock tempo, and a gentle phase term keeps
+    // each tape position on the beat phase it was recorded at. tape_bf == 0 =
+    // no stamp (a loaded sample, a take made with no clock): plays straight,
+    // exactly as before. See tape_lock_test in the hostsim for what this fixes.
+    bool     sync;                    // Setup "Clock Lock" (preset "sync", default on)
+    float    tape_bf;                 // frames per BEAT of the material (0 = unknown)
+    float    tape_g0;                 // clock beat phase (0..4, i.e. within the bar) at tape frame 0
+    double   rec_b0;                  // running take: the clock's beat count at punch-in
+    bool     rec_b0_ok;               // ...and whether the clock was locked then
+    float    rec_target_b;            // running take: beats to reach before it finalizes (0 = none)
+    volatile bool play_cue;           // play pressed, waiting for the loop's bar line
+    float    cue_prev;                // bar phase last block (the cue fires when it wraps)
+    float    speed;                   // play speed this block (1 = straight)
+    float    lock_err;                // beat-phase error, beats (+ = tape behind) — diagnostic
+    uint32_t ovr_last;                // overdub at speed > 1: the last frame written (gap fill)
     // ui hints
     float    disp_bpm;                // effective grid bpm for the header
     bool     disp_clk;                // true = grid comes from the clock

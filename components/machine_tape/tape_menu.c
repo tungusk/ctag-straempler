@@ -786,6 +786,7 @@ static const setup_item_t tape_setup_items[] = {
     {"Rec Dest",   ST_TOGGLE}, {"Rec Quant",   ST_TOGGLE},
     {"CV Matrix",  ST_ACTION},   // appended: the index-keyed switches above stay stable
     {"FX Route",   ST_TOGGLE},   // 28: pre (printed to tape) vs post (output only)
+    {"Clock Lock", ST_TOGGLE},   // 29: a clock-stamped take follows the clock by speed
 };
 
 // (FX rack slot editor state s_cur_slot / s_setup_return declared up top)
@@ -846,7 +847,8 @@ static void tape_val(int i, char *v, size_t n)
         case 23: snprintf(v, n, "%s", tp.rec_mode == TPR_MOMENTARY ? "momentary" : "punch"); break;
         case 24: snprintf(v, n, "%s", tp.play_oneshot ? "one-shot" : "loop"); break;
         case 25: snprintf(v, n, "%s", tp.rec_dest == TPD_CARD ? "card (long)" : "tape (loop)"); break;
-        case 26: snprintf(v, n, "%s", tp.rec_quant == TPQ_BAR ? "bar" : tp.rec_quant == TPQ_BEAT ? "beat" : "off"); break;
+        case 26: snprintf(v, n, "%s", tp.rec_quant == TPQ_PHRASE ? "1/2/4/8 bars" : tp.rec_quant == TPQ_BAR ? "bar" : tp.rec_quant == TPQ_BEAT ? "beat" : "off"); break;
+        case 29: snprintf(v, n, "%s", !tp.sync ? "off" : tp.tape_bf > 0.0f ? "on" : "on (no grid)"); break;
         case 27: {
             int on = 0;
             for (int d = 0; d < tp.mtx.n; d++) if (tp.mtx.src[d] >= 0) on++;
@@ -882,7 +884,8 @@ static void tape_adj(int i, int dir)
         case 25: if (!tp.recording && !tp.playing)   // switch dest only when stopped
                      tp.rec_dest = tp.rec_dest == TPD_TAPE ? TPD_CARD : TPD_TAPE;
                  break;
-        case 26: tp.rec_quant = (tp.rec_quant + 1) % 3; break;   // off -> beat -> bar
+        case 26: tp.rec_quant = (tp.rec_quant + 1) % TPQ_N; break;   // off -> beat -> bar -> phrase
+        case 29: tp.sync = !tp.sync; break;
     }
 }
 
