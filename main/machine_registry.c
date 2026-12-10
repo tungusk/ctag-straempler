@@ -46,9 +46,11 @@ const machine_t *const machine_registry[] = {
     &machine_instsampler,  // "Keys" — tonal instrument sampler (pitched + sustain loop)
     &machine_tape,         // "Tape" — single-track tape recorder/editor (big-wave UI, FX-in-path)
     &machine_editor,       // "Editor" — offline file->file sample ops
-    &machine_beats,        // "Beats" — synthesized drum machine (X0X 808 engine + step sequencer)
-    &machine_acid,         // "Acid" — two 303 voices + the TB-3PO line generator (X0X engines)
-    &machine_groove,       // "Groove" — the Beats kit and the Acid line together
+    // Beats and Acid left the roster 2026-12-10: Groove hosts both engines and
+    // their pages, with a per-part on/off. Their components stay (Groove links
+    // them, and each is still a complete machine_t): to bring one back as its
+    // own machine, add `&machine_beats,` / `&machine_acid,` here.
+    &machine_groove,       // "Groove" — drum kit (808/909) + two 303 lines (X0X engines)
     &machine_stub,
     NULL,
 };

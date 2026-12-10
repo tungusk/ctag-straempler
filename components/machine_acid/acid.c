@@ -81,7 +81,7 @@ static void ac_fire(int v, int step)
     const bpart_t *bp = &ac.line[v];
     const bstep_t *st = &bp->step[step];
     int gate = bstep_gate(st);
-    if (ac.mute[v]) gate = G_REST;
+    if (ac.mute[v] || ac.silent) gate = G_REST;
     if (gate == G_REST) {
         if (ac.sounding[v]) bass303_note_off(ac.v[v]);
         ac.sounding[v] = false; ac.prev_slide[v] = false; ac.off_in[v] = 0;
@@ -129,9 +129,12 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
         for (int d = 0; d < ACM_PER; d++) {
             int md = v * ACM_PER + d, pi = k_dest_pot[d];
             float k;
-            if (cvmtx_abs(&ac.mtx, md, &k)) { ac.pot[v][pi] = (uint8_t)(k * 127.0f + 0.5f); eff[pi] = ac.pot[v][pi]; }
-            else {
-                int e = eff[pi] + (int)(cvmtx_val(&ac.mtx, cvm, md) * 64.0f);
+            if (cvmtx_abs(&ac.mtx, md, &k)) {
+                ac.pot[v][pi] = (uint8_t)(k * 127.0f + 0.5f);
+                int e = ac.pot[v][pi] + ac.ext_off[v][d];
+                eff[pi] = e < 0 ? 0 : e > 127 ? 127 : e;
+            } else {
+                int e = eff[pi] + (int)(cvmtx_val(&ac.mtx, cvm, md) * 64.0f) + ac.ext_off[v][d];
                 eff[pi] = e < 0 ? 0 : e > 127 ? 127 : e;
             }
         }
@@ -186,7 +189,7 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
     for (int v = 0; v < AC_VOICES; v++) {
         // a muted line costs nothing once its last note has rung out (~1 s)
         static int s_quiet[AC_VOICES];
-        if (ac.mute[v] && !ac.sounding[v]) { if (s_quiet[v] < 700) s_quiet[v]++; } else s_quiet[v] = 0;
+        if ((ac.mute[v] || ac.silent) && !ac.sounding[v]) { if (s_quiet[v] < 700) s_quiet[v]++; } else s_quiet[v] = 0;
         if (s_quiet[v] >= 700) {
             if (v == 0) for (int f = 0; f < N; f++) if (ev[f] >= 0) ac.step = ev[f];
             continue;

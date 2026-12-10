@@ -24,6 +24,7 @@
 #define BT_POTS   12
 enum { BT_808 = 0, BT_909 };
 
+#define BT_MODS 6
 typedef struct {
     drum808_t *k808;                // internal RAM (the audio task reads them per sample)
     drum909_t *k909;
@@ -51,12 +52,19 @@ typedef struct {
     int cur_track, cur_step;        // grid cursor; cur_step -1 = on the track's name (turn = change track)
     int edit_track;                 // Setup: the track whose pots the rows show
     float peak;                     // output peak before the clipper (diagnostic)
+    // --- for a host machine (Groove) ---
+    bool silent;                    // part switched off: no hits, and no render once the tails are out
+    int tail;                       // blocks rendered since `silent` (audio task)
+    struct { int8_t trk, pot; float off; } mod[BT_MODS];   // CV offsets onto pots: trk < 0 = unused, off -1..+1
+    int8_t swing_off;               // added to swing (CV), result clamped 0..100
     volatile uint32_t focus_seq;    // bumped when one of this machine's pages is entered (a host reads it)
     int long_target;                // menu id a long press on Live opens (0 = Setup); a host may repoint it
 } beats_state_t;
 
 extern beats_state_t bt;
 extern fxrack_t bt_rk;
+#define BT_SWING_EFF() ({ int _s = (int)bt.swing + bt.swing_off; _s < 0 ? 0 : _s > 100 ? 100 : _s; })
+bool bt_find_pot(int kit, const char *trk, const char *pot, int *t, int *i);
 void bt_engine_block(float *l, float *r, const machine_io_t *io, bool tr1, bool knobs);   // for a host machine
 void bt_out_block(const float *l, const float *r, int32_t out[MACHINE_BLOCK]);
 const char *bt_kit_name(int kit);

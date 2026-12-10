@@ -77,18 +77,46 @@ static void draw_lane(int v)
     if (ac.mute[v]) { _fg = (color_t){110, 112, 118}; TFT_print("off", 2, y0 + 22); }
     TFT_setFont(DEFAULT_FONT, NULL);
     if (v == ac.sel) TFT_fillRect(0, y0, 3, LANE_H, c);
+    // X0X look: the notes in the upper part, and under them the two rows a 303
+    // pattern sheet has — ACCENT (a lit LED on the step) and SLIDE (a bar running
+    // from the step into the next). In the roll an accented note is a taller,
+    // white-capped block and a slide is a ramp to the pitch it glides to.
+    enum { ROW_H = 7, FLAGS_H = 2 * ROW_H + 4, ROLL_H = LANE_H - FLAGS_H - 3 };
+    const int ya = y0 + ROLL_H + 2, ys = ya + ROW_H + 1;        // accent row, slide row
+    const color_t dim = {36, 37, 42}, beat = {70, 72, 78};
+    const color_t acc_c = ac.mute[v] ? (color_t){90, 60, 55} : (color_t){240, 70, 50};
+    const color_t sld_c = ac.mute[v] ? (color_t){85, 78, 50} : (color_t){240, 200, 60};
+    int ny[AC_STEPS];                                           // each step's block top, -1 = rest
+    for (int s = 0; s < AC_STEPS; s++) {
+        const bstep_t *st = &bp->step[s];
+        ny[s] = bstep_gate(st) == G_REST ? -1
+              : y0 + ROLL_H - 4 - 8 - (st->note - lo) * (ROLL_H - 20) / (hi - lo);
+    }
     for (int s = 0; s < AC_STEPS; s++) {
         int x = GX + s * CW;
-        TFT_fillRect(x + 1, y0 + LANE_H - 3, CW - 2, 2, (s & 3) == 0 ? (color_t){70, 72, 78} : (color_t){36, 37, 42});
         const bstep_t *st = &bp->step[s];
         int g = bstep_gate(st);
+        bool acc = g != G_REST && (st->flags & BS_ACCENT), sld = g != G_REST && (st->flags & BS_SLIDE);
+        // the two flag rows: sockets on every step, lit where set
+        TFT_fillRect(x + 5, ya, 6, ROW_H - 2, acc ? acc_c : ((s & 3) == 0 ? beat : dim));
+        if (sld) TFT_fillRect(x + 8, ys + 1, CW, ROW_H - 4, sld_c);            // runs into the next step
+        else     TFT_fillRect(x + 7, ys + 1, 2, ROW_H - 4, (s & 3) == 0 ? beat : dim);
         if (g == G_REST) continue;
-        int h = 10 + (st->note - lo) * (LANE_H - 22) / (hi - lo);
-        int y = y0 + LANE_H - 5 - h;
-        int w = ((st->flags & BS_SLIDE) || g == G_TIE) ? CW : CW - 5;      // a slide runs into the next step
-        TFT_fillRect(x + 1, y, w - 1, g == G_TIE ? 4 : 7, c);
-        if (st->flags & BS_ACCENT) TFT_fillRect(x + 1, y - 4, CW - 5, 3, TFT_WHITE);
+        int y = ny[s];
+        int w = (sld || g == G_TIE) ? CW : CW - 5;
+        if (g == G_TIE) TFT_fillRect(x + 1, y + 2, w - 1, 4, c);
+        else if (acc) { TFT_fillRect(x + 1, y - 3, w - 1, 11, c); TFT_fillRect(x + 1, y - 3, CW - 5, 3, TFT_WHITE); }
+        else TFT_fillRect(x + 1, y, w - 1, 8, c);
+        if (sld) {                                              // the glide: a ramp to the next note's pitch
+            int n = (s + 1) % AC_STEPS;
+            if (ny[n] >= 0 && ny[n] != y && s + 1 < AC_STEPS)
+                for (int k = 0; k < 3; k++) TFT_drawLine(x + CW - 6, y + 3 + k, x + CW + 1, ny[n] + 3 + k, sld_c);
+        }
     }
+    TFT_setFont(DEF_SMALL_FONT, NULL);
+    _bg = TFT_BLACK; _fg = acc_c; TFT_print("AC", 6, ya - 3);
+    _fg = sld_c; TFT_print("SL", 6, ys - 2);
+    TFT_setFont(DEFAULT_FONT, NULL);
     s_line_sig[v] = line_sig(v);
 }
 

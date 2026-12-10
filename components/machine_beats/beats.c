@@ -36,6 +36,21 @@ const x0x_param_t *bt_param(int kit, int t, int i)
     return kit == BT_909 ? drum909_param(t, i) : drum808_param(t, i);
 }
 
+static uint8_t s_eng[BT_KITS][BT_TRACKS + 1][BT_POTS];      // what each engine pot was last set to
+static void bt_eng_set(int k, int t, int i, int v);
+
+bool bt_find_pot(int kit, const char *trk, const char *pot, int *t, int *i)
+{
+    for (int a = 0; a < BT_TRACKS; a++) {
+        if (strcmp(bt_track_name(kit, a), trk)) continue;
+        for (int b = 0; b < BT_POTS; b++) {
+            const x0x_param_t *p = bt_param(kit, a, b);
+            if (p && p->max == 127 && !strcmp(p->name, pot)) { *t = a; *i = b; return true; }
+        }
+    }
+    return false;
+}
+
 static void bt_default_pattern(void)
 {
     memset(bt.on, 0, sizeof(bt.on)); memset(bt.acc, 0, sizeof(bt.acc));
@@ -83,6 +98,8 @@ static void *bt_alloc(size_t n)
 static esp_err_t beats_start(void)
 {
     memset(&bt, 0, sizeof(bt));
+    for (int m = 0; m < BT_MODS; m++) bt.mod[m].trk = -1;
+    memset(s_eng, 0xFF, sizeof(s_eng));
     bt.k808 = bt_alloc(sizeof(drum808_t));
     bt.k909 = bt_alloc(sizeof(drum909_t));
     if (!bt.k808 || !bt.k909) {
@@ -191,7 +208,7 @@ void bt_engine_block(float *l, float *r, const machine_io_t *io, bool tr1, bool 
                         bt.pot_dirty[k][t] &= (uint16_t)~(1u << i);
                         d &= (uint16_t)~(1u << i);
                         if (!p) continue;
-                        if (k) drum909_set(bt.k909, t, i, s_pots[k][t][i]); else drum808_set(bt.k808, t, i, s_pots[k][t][i]);
+                        bt_eng_set(k, t, i, s_pots[k][t][i]);
                         budget--;
                     }
                 }
@@ -224,9 +241,20 @@ void bt_engine_block(float *l, float *r, const machine_io_t *io, bool tr1, bool 
             int v = (int)(k * (float)p->max + 0.5f);
             if (v == s_pots[kit][trk][d]) continue;
             s_pots[kit][trk][d] = (uint8_t)v;
-            if (kit) drum909_set(bt.k909, trk, d, v); else drum808_set(bt.k808, trk, d, v);
+            bt_eng_set(kit, trk, d, v);
         }
     }
+
+    // a host's CV offsets: the pot the engine hears = the stored pot + the offset
+    if (ctl)
+        for (int m = 0; m < BT_MODS; m++) {
+            int t = bt.mod[m].trk, i = bt.mod[m].pot;
+            const x0x_param_t *p = t >= 0 ? bt_param(kit, t, i) : NULL;
+            if (!p || p->max != 127) continue;
+            int v = (int)s_pots[kit][t][i] + (int)(bt.mod[m].off * 127.0f);
+            v = v < 0 ? 0 : v > 127 ? 127 : v;
+            if (v != s_eng[kit][t][i]) bt_eng_set(kit, t, i, v);
+        }
 
     // TR1 (active low, falling edge) = run / stop
     static uint8_t prev_trig = 0x03;
@@ -246,7 +274,7 @@ void bt_engine_block(float *l, float *r, const machine_io_t *io, bool tr1, bool 
     int done = 0;
     if (bt.run && bt_clock_16(&pos, &inc)) {
         // swing: an off 16th (odd step) is due only once the clock is `sw` of a step past it
-        const double sw = (double)bt.swing * 0.005;
+        const double sw = (double)BT_SWING_EFF() * 0.005;
         if (!bt.have_idx) { bt.last_idx = (int64_t)floor(pos) - (pos - floor(pos) < 0.02 ? 1 : 0); bt.have_idx = true; }
         // doubles are SOFTWARE on this CPU: search frame by frame only in a block
         // whose last frame is on a new step (see acid.c)
@@ -262,12 +290,16 @@ void bt_engine_block(float *l, float *r, const machine_io_t *io, bool tr1, bool 
             if (idx == bt.last_idx) continue;
             if (idx < bt.last_idx && bt.last_idx - idx < 8) continue;     // clock jitter: never replay a step
             bt.last_idx = idx;
+            if (bt.silent) { bt.step = (int)(((idx % BT_STEPS) + BT_STEPS) % BT_STEPS); continue; }
             if (f > done) { bt_render(kit, l + done, r + done, rev + done, dly + done, f - done); done = f; }
             bt_fire(kit, (int)(((idx % BT_STEPS) + BT_STEPS) % BT_STEPS));
         }
     } else {
         bt.have_idx = false;
     }
+    // switched off: let what is ringing ring out (~1.5 s), then cost nothing
+    if (!bt.silent) bt.tail = 0; else if (bt.tail < 2000) bt.tail++;
+    if (bt.tail >= 2000) { bt.peak = 0.0f; return; }
     if (done < N) bt_render(kit, l + done, r + done, rev + done, dly + done, N - done);
 
     const float g = (float)bt.level[kit] * (float)bt.level[kit] * (32767.0f / 10000.0f);
@@ -301,6 +333,12 @@ void bt_out_block(const float *l, const float *r, int32_t out[MACHINE_BLOCK])
     { const clockin_t *c = clock_core();
       bt_rk.bpm = (c->clk.locked && clock_core_src() != CLK_SRC_OFF) ? clock_core_beat_bpm() : 0.0f; }
     fxrack_process_gen_i32(&bt_rk, out, N);
+}
+
+static void bt_eng_set(int k, int t, int i, int v)
+{
+    s_eng[k][t][i] = (uint8_t)v;
+    if (k) drum909_set(bt.k909, t, i, v); else drum808_set(bt.k808, t, i, v);
 }
 
 static void beats_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_BLOCK], const machine_io_t *io)

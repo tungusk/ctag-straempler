@@ -5,6 +5,10 @@
 
 enum { GV_F_DRUMS = 0, GV_F_ACID, GV_F_MIX };
 enum { GVM_DRUMS = 0, GVM_ACID, GVM_MASTER, GVM_N };       // the mixer's three faders
+// the CV matrix's destinations: offsets, live on every page
+enum { GC_A_CUT = 0, GC_A_RES, GC_A_ENV, GC_A_DEC, GC_B_CUT,
+       GC_BD_DEC, GC_BD_TUNE, GC_SD_TONE, GC_HAT_DEC,
+       GC_SWING, GC_DRUM_LVL, GC_ACID_LVL, GC_N };
 
 typedef struct {
     volatile bool up;               // both engines started
@@ -19,6 +23,10 @@ typedef struct {
     volatile uint32_t t_us[4];      // smoothed cost: mixer knobs / drums / 303 / out+rack (diagnostic)
     volatile uint32_t blocks;       // process() calls since start (diagnostic: 1378.1/s when on time)
     bool lite_auto;                 // Groove picks the 303's light mode itself (drive on / two lines)
+    bool part_on[2];                // drums / 303: off = the engine stops, not just a closed fader
+    cvmtx_t cmtx;                   // the CV matrix (GC_*)
+    float lvl_off[2];               // CV onto the drum / 303 fader, in fader units
+    int8_t mod_kit;                 // the kit the drum destinations were resolved for (-1 = redo)
     int sel;                        // Mix page: the fader the encoder turns
 } groove_state_t;
 

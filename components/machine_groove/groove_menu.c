@@ -23,16 +23,18 @@
 #include "knobstrip.h"
 #include "groove_priv.h"
 
-enum { H_DRUMS = 0, H_LINE, H_MIX, H_DSETUP, H_ASETUP, H_KIT, H_SWING, H_RUN, H_CLK, H_N };
+enum { H_DRUMS = 0, H_LINE, H_MIX, H_MATRIX, H_DSETUP, H_ASETUP, H_DON, H_AON, H_KIT, H_SWING, H_RUN, H_CLK, H_N };
 static const setup_item_t gv_items[H_N] = {
-    {"Drum Grid", ST_ACTION}, {"Acid Line", ST_ACTION}, {"Mixer", ST_ACTION}, {"Drum Setup", ST_ACTION}, {"Acid Setup", ST_ACTION},
-    {"Kit", ST_TOGGLE}, {"Swing", ST_RANGE}, {"Run", ST_TOGGLE}, {"Clock Src", ST_TOGGLE},
+    {"Drum Grid", ST_ACTION}, {"Acid Line", ST_ACTION}, {"Mixer", ST_ACTION}, {"CV Matrix", ST_ACTION}, {"Drum Setup", ST_ACTION}, {"Acid Setup", ST_ACTION},
+    {"Drums", ST_TOGGLE}, {"303", ST_TOGGLE}, {"Kit", ST_TOGGLE}, {"Swing", ST_RANGE}, {"Run", ST_TOGGLE}, {"Clock Src", ST_TOGGLE},
 };
 
 static void gv_val(int i, char *v, size_t n)
 {
     switch (i) {
-        case H_DRUMS: case H_LINE: case H_MIX: case H_DSETUP: case H_ASETUP: snprintf(v, n, ">"); break;
+        case H_DRUMS: case H_LINE: case H_MIX: case H_MATRIX: case H_DSETUP: case H_ASETUP: snprintf(v, n, ">"); break;
+        case H_DON:   snprintf(v, n, "%s", gv.part_on[0] ? "ON" : "OFF"); break;
+        case H_AON:   snprintf(v, n, "%s", gv.part_on[1] ? "ON" : "OFF"); break;
         case H_KIT:   snprintf(v, n, "%s", bt_kit_name(bt.kit)); break;
         case H_SWING: snprintf(v, n, "%d%%", 50 + bt.swing / 4); break;
         case H_RUN:   snprintf(v, n, "%s", bt.run ? "ON" : "OFF"); break;
@@ -44,6 +46,8 @@ static void gv_adj(int i, int dir)
 {
     int v;
     switch (i) {
+        case H_DON:   gv.part_on[0] = !gv.part_on[0]; break;
+        case H_AON:   gv.part_on[1] = !gv.part_on[1]; break;
         case H_KIT:   bt.kit = bt.kit ? BT_808 : BT_909; break;
         case H_SWING: v = bt.swing + dir * 4; bt.swing = (uint8_t)(v < 0 ? 0 : v > 100 ? 100 : v); break;
         case H_RUN:   bt.run = !bt.run; break;
@@ -57,6 +61,7 @@ static int gv_action(int i)
         case H_DRUMS:  return M_BEATS_LIVE;
         case H_LINE:   return M_ACID_LIVE;
         case H_MIX:    return M_GROOVE_MIX;
+        case H_MATRIX: return M_GROOVE_MATRIX;
         case H_DSETUP: return M_BEATS_SETUP;
         case H_ASETUP: return M_ACID_SETUP;
     }
@@ -185,12 +190,19 @@ static int groove_mix_handler(int it_id, int event, void *ev_data)
     return 0;
 }
 
+static int groove_matrix_handler(int it_id, int event, void *ev_data)
+{
+    (void)it_id; (void)ev_data;
+    return cvmtx_menu_event(&gv.cmtx, event, "Groove CV Matrix", M_GROOVE_HUB, M_BEATS_LIVE);
+}
+
 static void groove_register_pages(void *menusys)
 {
     menusys_t *_ms = (menusys_t *)menusys;
     machine_beats.ui->register_pages(menusys);      // the grid, its Setup and FX pages
     machine_acid.ui->register_pages(menusys);       // the line, its Setup and matrix
     menusys_new_item(_ms, M_GROOVE_HUB); menusys_item_set_default_cb(_ms, M_GROOVE_HUB, groove_hub_handler);
+    menusys_new_item(_ms, M_GROOVE_MATRIX); menusys_item_set_default_cb(_ms, M_GROOVE_MATRIX, groove_matrix_handler);
     menusys_new_item(_ms, M_GROOVE_MIX); menusys_item_set_default_cb(_ms, M_GROOVE_MIX, groove_mix_handler);
 }
 
@@ -219,5 +231,5 @@ const machine_ui_t groove_menu_ui = {
     .main_event = groove_main_event,
     .boot_target = M_BEATS_LIVE,
     .setup = &gv_setup,
-    .caps = MC_CLOCK | MC_FX,
+    .caps = MC_CLOCK | MC_FX | MC_MATRIX,
 };

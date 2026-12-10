@@ -33,6 +33,16 @@
 groove_state_t gv;
 static const char *const k_mix_labels[GVM_N] = { "Drums", "303", "Master" };
 static const int8_t k_mix_defaults[GVM_N] = { 4, 5, 6 };       // K5, K6, K7
+static const char *const k_cv_labels[GC_N] = {
+    "A Cutoff", "A Reso", "A EnvMod", "A Decay", "B Cutoff",
+    "BD Decay", "BD Tune", "SD Tone", "Hat Decay",
+    "Swing", "Drum Lvl", "303 Lvl",
+};
+// drum destinations by NAME, so they follow the kit: {matrix dest, track, pot}
+static const struct { uint8_t d; const char *trk, *pot; } k_drum_dest[BT_MODS] = {
+    { GC_BD_DEC, "BD", "Decay" }, { GC_BD_TUNE, "BD", "Tune" }, { GC_SD_TONE, "SD", "Tone" },
+    { GC_HAT_DEC, "CH", "Decay" }, { GC_HAT_DEC, "OH", "Decay" }, { GC_HAT_DEC, "", "" },
+};
 
 static esp_err_t groove_start(void)
 {
@@ -53,6 +63,9 @@ static esp_err_t groove_start(void)
     cvmtx_init(&gv.mtx, k_mix_labels, GVM_N, k_mix_defaults);
     for (int d = 0; d < GVM_N; d++) cvmtx_set_takeover(&gv.mtx, d, CVM_TK_CATCH);
     gv.settle = 90;
+    cvmtx_init(&gv.cmtx, k_cv_labels, GC_N, NULL);
+    gv.part_on[0] = gv.part_on[1] = true;
+    gv.mod_kit = -1;
     gv.up = true;
     {   // where the engines' state landed: I = internal RAM, P = PSRAM (slow for per-sample DSP)
         static char w[24];
@@ -98,11 +111,34 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         }
         cvmtx_track(&gv.mtx, cvm);
         for (int d = 0; d < GVM_N; d++) { float k; if (cvmtx_abs(&gv.mtx, d, &k)) gv.level[d] = (uint8_t)(k * 127.0f + 0.5f); }
+
+        // the CV matrix: offsets onto both engines, whatever page is up
+        gv.cmtx.skip_src = gv.mtx.skip_src;
+        cvmtx_track(&gv.cmtx, cvm);
+        float cv[GC_N];
+        for (int d = 0; d < GC_N; d++) cv[d] = cvmtx_val(&gv.cmtx, cvm, d);
+        for (int d = 0; d < 4; d++) ac.ext_off[0][d] = (int8_t)(cv[GC_A_CUT + d] * 64.0f);
+        ac.ext_off[1][0] = (int8_t)(cv[GC_B_CUT] * 64.0f);
+        const int kit = bt.kit == BT_909;
+        if (kit != gv.mod_kit) {                         // drum destinations by name, per kit
+            gv.mod_kit = (int8_t)kit;
+            for (int m = 0; m < BT_MODS; m++) {
+                int t, i;
+                if (bt_find_pot(kit, k_drum_dest[m].trk, k_drum_dest[m].pot, &t, &i)) { bt.mod[m].trk = (int8_t)t; bt.mod[m].pot = (int8_t)i; }
+                else bt.mod[m].trk = -1;
+            }
+        }
+        for (int m = 0; m < BT_MODS; m++) bt.mod[m].off = cv[k_drum_dest[m].d] * 0.5f;
+        bt.swing_off = (int8_t)(cv[GC_SWING] * 50.0f);
+        gv.lvl_off[0] = cv[GC_DRUM_LVL] * 100.0f;
+        gv.lvl_off[1] = cv[GC_ACID_LVL] * 100.0f;
     }
 
 #ifdef ESP_PLATFORM
     { static int n; if (++n >= 64) { n = 0; gv.stack_free = (int)uxTaskGetStackHighWaterMark(NULL); } }
 #endif
+    bt.silent = !gv.part_on[0];
+    ac.silent = !gv.part_on[1];
     float l[N], r[N], mix[N];
     int64_t t1 = GV_T();
     bt_engine_block(l, r, io, true, gv.focus == GV_F_DRUMS);   // TR1 = run/stop, taken by the drums...
@@ -110,14 +146,18 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     ac.run = bt.run;                                           // ...and the line follows
     // the 303 oversamples unless that would run the loop late: drive on, or both
     // lines playing (measured 12-10: full + drive 613 us = late, lite + drive 540)
-    if (gv.lite_auto) ac.lite = ac.pot[0][8] > 0 || ac.pot[1][8] > 0 || !ac.mute[1];
-    ac.swing = bt.swing;
+    // (with the drums switched off there is room for everything at full quality)
+    if (gv.lite_auto) ac.lite = gv.part_on[0] && (ac.pot[0][8] > 0 || ac.pot[1][8] > 0 || !ac.mute[1]);
+    ac.swing = (uint8_t)BT_SWING_EFF();
     ac_engine_block(mix, io, false, gv.focus == GV_F_ACID);
     int64_t t3 = GV_T();
     const float sq = 1.0f / 10000.0f;
     const float gm = (float)gv.level[GVM_MASTER] * (float)gv.level[GVM_MASTER] * sq;
-    const float gd = (float)gv.level[GVM_DRUMS] * (float)gv.level[GVM_DRUMS] * sq * gm;
-    const float ga = (float)gv.level[GVM_ACID] * (float)gv.level[GVM_ACID] * sq * gm;
+    float ld = (float)gv.level[GVM_DRUMS] + gv.lvl_off[0], la = (float)gv.level[GVM_ACID] + gv.lvl_off[1];
+    ld = ld < 0.0f ? 0.0f : ld > 127.0f ? 127.0f : ld;
+    la = la < 0.0f ? 0.0f : la > 127.0f ? 127.0f : la;
+    const float gd = ld * ld * sq * gm;
+    const float ga = la * la * sq * gm;
     float pk = gv.peak * 32767.0f;
     for (int f = 0; f < N; f++) {
         float a = mix[f] * ga, x = l[f] * gd + a, y = r[f] * gd + a, m;
@@ -139,6 +179,9 @@ static cJSON *groove_preset_save(void)
     cJSON_AddNumberToObject(o, "dlvl", gv.level[GVM_DRUMS]);
     cJSON_AddNumberToObject(o, "alvl", gv.level[GVM_ACID]);
     cJSON_AddNumberToObject(o, "mlvl", gv.level[GVM_MASTER]);
+    cJSON_AddBoolToObject(o, "don", gv.part_on[0]);
+    cJSON_AddBoolToObject(o, "aon", gv.part_on[1]);
+    cvmtx_save(&gv.cmtx, o);
     cJSON_AddBoolToObject(o, "liten", ac.lite);                // what it is running now (read-only)
     cJSON_AddNumberToObject(o, "stk", gv.stack_free);
     cJSON_AddNumberToObject(o, "blk", (double)gv.blocks);
@@ -164,6 +207,10 @@ static void groove_preset_load(const cJSON *node)
             gv.level[d] = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 127 ? 127 : j->valueint);
     // "litepin": true/false pins the mode (bench), anything else returns it to automatic
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "litepin"))) { gv.lite_auto = !cJSON_IsBool(j); if (cJSON_IsBool(j)) ac.lite = cJSON_IsTrue(j); }
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "don")) && cJSON_IsBool(j)) gv.part_on[0] = cJSON_IsTrue(j);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "aon")) && cJSON_IsBool(j)) gv.part_on[1] = cJSON_IsTrue(j);
+    cvmtx_load(&gv.cmtx, node);
+    gv.mod_kit = -1;
     cvmtx_rearm(&gv.mtx);
 }
 
