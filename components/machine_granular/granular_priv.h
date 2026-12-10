@@ -17,7 +17,7 @@
 
 typedef struct {
     bool   active;
-    double pos;        // read position in the sample (mono samples)
+    uint32_t pi; float pf;   // read position = pi + pf (not a double: software on this CPU, x16 grains a sample)
     float  inc;        // pitch increment (samples per output sample)
     float  wphase;     // window phase 0..256 (indexes the Hann LUT)
     float  wstep;      // window advance per sample

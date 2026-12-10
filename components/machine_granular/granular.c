@@ -28,10 +28,8 @@ static inline float rng_uni(void)   // 0..1
 // aliased on pitch-shifted reads and gets worse the further `inc` moves from
 // 1.0 — i.e. exactly when the cloud is played chromatically, which is where
 // this machine is heading (tuned texture, V/oct from a window).
-static inline float gr_cubic(const int16_t *b, uint32_t n, double pos)
+static inline float gr_cubic(const int16_t *b, uint32_t n, long i1, float t)
 {
-    long i1 = (long)pos;
-    float t = (float)(pos - (double)i1);
     long i0 = i1 - 1, i2 = i1 + 1, i3 = i1 + 2;
     if (i0 < 0) i0 = 0;
     if (i1 >= (long)n) i1 = (long)n - 1;
@@ -86,7 +84,7 @@ static void spawn_grain(void)
     if (pan < 0.0f) pan = 0.0f;
     if (pan > 1.0f) pan = 1.0f;
 
-    g->pos = p;
+    g->pi = (uint32_t)p; g->pf = (float)(p - (double)g->pi);
     g->inc = inc;
     g->wphase = 0.0f;
     g->wstep = 256.0f / (float)glen;
@@ -179,14 +177,15 @@ static void granular_process(int32_t out[MACHINE_BLOCK],
         for (int i = 0; i < GR_GRAINS; i++) {
             grain_t *g = &gr.grains[i];
             if (!g->active) continue;
-            float s = gr_cubic(gr.buf, gr.len, g->pos);
+            float s = gr_cubic(gr.buf, gr.len, (long)g->pi, g->pf);
             float win = s_hann[(int)g->wphase & 0xFF];
             s *= win;
             l += s * g->panL;
             r += s * g->panR;
-            g->pos += g->inc;
+            g->pf += g->inc;                    // inc is 0.5..2
+            { int k = (int)g->pf; g->pi += (uint32_t)k; g->pf -= (float)k; }
             g->wphase += g->wstep;
-            if (g->wphase >= 256.0f || g->pos >= (double)gr.len) g->active = false;
+            if (g->wphase >= 256.0f || g->pi >= gr.len) g->active = false;
         }
 
         int32_t li = (int32_t)(l * gr.level) >> 8;

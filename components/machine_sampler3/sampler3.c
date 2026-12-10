@@ -955,6 +955,19 @@ static void s3_process(int32_t out[MACHINE_BLOCK],
         const uint32_t f_ce = v->seam_on ? v->seam_ce : ce_f;
         const uint32_t f_xf = v->seam_on ? v->seam_xf : xf;
 
+        // FAST PATH (2026-12-10 budget audit). The edge logic below is ~8 double
+        // operations a frame, one of them a divide, and doubles are software on
+        // this CPU — for a cursor that, on almost every block, is nowhere near an
+        // edge. When this whole block provably stays inside the window going
+        // forwards, skip the edge logic and carry the cursor as integer + float
+        // fraction; it is written back to v->pos after the loop. Any other block
+        // (near the end, reverse, stopped, start swept past) takes the old path.
+        const bool clear = v->playing && v->head_valid && rate > 0.0f && v->pos >= 0.0 &&
+            v->pos + (double)rate * (double)frames + 2.0 < (double)f_ce - 1.0 &&
+            v->pos >= (double)cs_f - (double)v->play_len / 100.0;
+        uint32_t c_ip = clear ? (uint32_t)v->pos : 0;
+        float c_fp = clear ? (float)(v->pos - (double)c_ip) : 0.0f;
+
         bool starved = false;
         for (int fno = 0; fno < frames; fno++) {
             // CROP edges first: forward end wraps (loop) or stops (one-shot);
@@ -962,7 +975,7 @@ static void s3_process(int32_t out[MACHINE_BLOCK],
             // KEY: a wrap/snap whose target is still in the ring (it holds ~4s
             // behind the stream head) is pure cursor math — NO seek, NO gap.
             // Crop windows within ring reach loop and slide seamlessly.
-            if (v->playing && v->head_valid) {
+            if (!clear && v->playing && v->head_valid) {
                 if (rate >= 0 && v->pos >= (double)f_ce - 1.0) {
                     if (v->playmode == S3_MODE_LOOP) {
                         if (v->play_len > v->head_frames &&
@@ -1027,7 +1040,7 @@ static void s3_process(int32_t out[MACHINE_BLOCK],
                     // playing what we have; the landing snaps us in
                 }
             }
-            uint32_t p = (uint32_t)(v->pos < 0 ? 0 : v->pos);
+            uint32_t p = clear ? c_ip : (uint32_t)(v->pos < 0 ? 0 : v->pos);
             bool have = s3_frame_ok(v, p, resident) && s3_frame_ok(v, p + 1, resident) &&
                         (p + 1) < f_ce;
             bool can_play = v->playing && !muted && v->head_valid &&
@@ -1047,7 +1060,7 @@ static void s3_process(int32_t out[MACHINE_BLOCK],
             float l0, r0, l1, r1;
             s3_fetch(v, p, &l0, &r0);
             s3_fetch(v, p + 1, &l1, &r1);
-            float fr = (float)(v->pos - (double)p);
+            float fr = clear ? c_fp : (float)(v->pos - (double)p);
             float lraw = l0 + (l1 - l0) * fr;
             float rraw = r0 + (r1 - r0) * fr;
             // loop-seam crossfade: inside the fade zone blend in the
@@ -1076,10 +1089,16 @@ static void s3_process(int32_t out[MACHINE_BLOCK],
             v->last_r = r;
             mix_l[fno] += l;
             mix_r[fno] += r;
+            if (clear) {
+                c_fp += rate;
+                int k = (int)c_fp; c_ip += (uint32_t)k; c_fp -= (float)k;
+                continue;
+            }
             v->pos += rate;
             if (rate < 0 && v->pos < (double)cs_f) v->pos = (double)cs_f;
             if (v->pos < 0) v->pos = 0;
         }
+        if (clear) v->pos = (double)c_ip + (double)c_fp;
         if (starved) v->dbg_starve++;
         // self-heal a teleported cursor. Sampler2 kept the playhead inside
         // the crop zone by snapping it back; here the STREAM must follow the
