@@ -2,6 +2,7 @@
 // white cap = accent, tail = slide) with the playhead; Setup = the selected
 // line's generator settings and 303 pots.
 #include <stdio.h>
+#include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "menusys.h"
@@ -15,17 +16,41 @@
 #include "menu_config.h"
 #include "setup_menu.h"
 #include "clock_ui.h"
+#include "knobstrip.h"
 #include "acid_priv.h"
 
 #define GX 28
 #define CW 18
-#define LANE_Y0 24
-#define LANE_H  88
-#define LANE_GAP 8
+#define LANE_Y0 22
+#define LANE_H  82
+#define LANE_GAP 6
+#define STRIP_Y (240 - KSTRIP_H)
 
 static const color_t k_col[AC_VOICES] = { {120, 220, 60}, {240, 150, 50} };
 static const char *const k_notes[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
 static int s_head = -2;
+static kstrip_t s_strip;
+
+// the four knobs, left to right (K5..K8), on the selected line
+static void draw_strip(void)
+{
+    static const uint8_t dest[KSTRIP_N] = { ACM_DEC, ACM_CUT, ACM_RES, ACM_ENV };
+    kstrip_cell_t c[KSTRIP_N];
+    int l = ac.sel;
+    for (int i = 0; i < KSTRIP_N; i++) {
+        int d = dest[i], md = l * ACM_PER + d;
+        const x0x_param_t *p = bass303_param(d);
+        memset(&c[i], 0, sizeof(c[i]));
+        if (!p) continue;
+        snprintf(c[i].label, sizeof(c[i].label), "%s", p->name);
+        snprintf(c[i].val, sizeof(c[i].val), "%d", ac.pot[l][d]);
+        c[i].v01 = (float)ac.pot[l][d] / 127.0f;
+        bool knob = cvmtx_src(&ac.mtx, md) >= 0 && ac.mtx.mode[md] == CVM_ABS;
+        c[i].knob01 = ac.mtx.pos01[md];
+        c[i].live = !knob || ac.mtx.live[md];      // no knob on it: no tick to show
+    }
+    kstrip_draw(&s_strip, STRIP_Y, c, k_col[l]);
+}
 static unsigned s_hdr_sig = ~0u, s_line_sig[AC_VOICES];
 
 static unsigned line_sig(int v)
@@ -105,10 +130,8 @@ static void live_full_redraw(void)
     TFT_fillScreen(TFT_BLACK);
     for (int s = 0; s < AC_STEPS; s++) TFT_fillRect(GX + s * CW + 1, LANE_Y0 - 6, CW - 2, 3, (color_t){30, 31, 35});
     for (int v = 0; v < AC_VOICES; v++) draw_lane(v);
-    TFT_setFont(DEF_SMALL_FONT, NULL);
-    _fg = (color_t){90, 90, 90}; _bg = TFT_BLACK;
-    TFT_print("turn:A/B  press:new line  hold:setup  K5-8:A", 4, _height - TFT_getfontheight() - 1);
-    TFT_setFont(DEFAULT_FONT, NULL);
+    kstrip_reset(&s_strip);
+    draw_strip();
     s_head = -2;
     draw_head();
     draw_header(true);
@@ -121,13 +144,14 @@ static int acid_live_handler(int it_id, int event, void *ev_data)
         case EV_ENTERED_MENU: live_full_redraw(); break;
         case EV_FWD: case EV_BWD:
             ac.sel ^= 1;
-            draw_lane(0); draw_lane(1); draw_header(true);
+            draw_lane(0); draw_lane(1); draw_header(true); draw_strip();
             break;
         case EV_SHORT_PRESS: ac_new_line(ac.sel); break;      // the lane repaints when the line changes
         case EV_TIMER_REPEATING_FAST:
         case EV_TIMER_REPEATING_SLOW:
             for (int v = 0; v < AC_VOICES; v++) if (line_sig(v) != s_line_sig[v]) draw_lane(v);
             draw_head();
+            draw_strip();
             if (event == EV_TIMER_REPEATING_SLOW) draw_header(false);
             break;
         case EV_LONG_PRESS: return M_ACID_SETUP;
