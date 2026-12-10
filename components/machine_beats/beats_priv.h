@@ -34,6 +34,7 @@ typedef struct {
     // K5..K8 = the first four pots of the track the cursor is on, through the
     // shared matrix (CATCH takeover: a knob picks a pot up when it crosses it)
     cvmtx_t mtx;
+    int knob_settle;                // blocks left before a knob may pick anything up
     int knob_key;                   // kit/track the knobs were last armed for (audio task)
     // UI state
     int cur_track, cur_step;        // grid cursor; cur_step -1 = on the track's name (turn = change track)

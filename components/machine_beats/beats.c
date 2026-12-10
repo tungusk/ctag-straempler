@@ -188,7 +188,11 @@ static void beats_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_B
         for (int k = 0; k < 8; k++) cvm[k] = cvmed_step(&s_med[k], io->cv[k]);
         int trk = bt.cur_track < 0 ? 0 : bt.cur_track >= BT_TRACKS ? BT_TRACKS - 1 : bt.cur_track;
         int key = kit * 16 + trk;
-        if (key != bt.knob_key) { bt.knob_key = key; cvmtx_rearm(&bt.mtx); }     // new target: pick up afresh
+        // a new target: pick up afresh. And not at once — at start the conditioned
+        // knob readings climb from zero to where the knobs sit, crossing every
+        // value on the way, which CATCH would take for a pick-up
+        if (key != bt.knob_key) { if (bt.knob_key < 0) bt.knob_settle = 350; bt.knob_key = key; cvmtx_rearm(&bt.mtx); }
+        if (bt.knob_settle > 0) { bt.knob_settle--; cvmtx_rearm(&bt.mtx); }
         { int cs = clock_core_src(); bt.mtx.skip_src = (cs >= 0 && cs <= 7) ? (int8_t)cs : -1; }
         for (int d = 0; d < 4; d++) {
             const x0x_param_t *p = bt_param(kit, trk, d);
