@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>
+#include "machine.h"
 #include "drum808.h"
 #include "drum909.h"
 #include "cvmtx.h"
@@ -50,10 +51,14 @@ typedef struct {
     int cur_track, cur_step;        // grid cursor; cur_step -1 = on the track's name (turn = change track)
     int edit_track;                 // Setup: the track whose pots the rows show
     float peak;                     // output peak before the clipper (diagnostic)
+    volatile uint32_t focus_seq;    // bumped when one of this machine's pages is entered (a host reads it)
+    int long_target;                // menu id a long press on Live opens (0 = Setup); a host may repoint it
 } beats_state_t;
 
 extern beats_state_t bt;
 extern fxrack_t bt_rk;
+void bt_engine_block(float *l, float *r, const machine_io_t *io, bool tr1, bool knobs);   // for a host machine
+void bt_out_block(const float *l, const float *r, int32_t out[MACHINE_BLOCK]);
 const char *bt_kit_name(int kit);
 const char *bt_track_name(int kit, int track);
 const x0x_param_t *bt_param(int kit, int track, int idx);

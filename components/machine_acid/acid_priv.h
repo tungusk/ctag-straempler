@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>
+#include "machine.h"
 #include "cvmtx.h"
 #include "bass303.h"
 #include "tb3po.h"
@@ -32,8 +33,11 @@ typedef struct {
     cvmtx_t mtx;
     int sel;                        // UI: selected voice
     float peak;
+    volatile uint32_t focus_seq;    // bumped when one of this machine's pages is entered (a host reads it)
+    int long_target;                // menu id a long press on Live opens (0 = Setup); a host may repoint it
 } acid_state_t;
 
 extern acid_state_t ac;
 extern const char *const ac_mtx_labels[ACM_N];
+void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs);   // for a host machine
 void ac_new_line(int v);            // new seed -> new line (UI side: queued for the audio task)

@@ -162,11 +162,14 @@ static inline void bt_render(int kit, float *l, float *r, float *rev, float *dly
     if (kit) drum909_render_st(bt.k909, l, r, rev, dly, n); else drum808_render_st(bt.k808, l, r, rev, dly, n);
 }
 
-static void beats_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_BLOCK], const machine_io_t *io)
+// One block of the drum machine into l/r (float, int16 scale, before any FX).
+// tr1: TR1 is this engine's run/stop. knobs: K5..K8 belong to it this block (a
+// host that shares the panel between engines passes false while another has it).
+void bt_engine_block(float *l, float *r, const machine_io_t *io, bool tr1, bool knobs)
 {
-    (void)in;
     enum { N = MACHINE_BLOCK / 2 };
-    if (!bt.k808 || !bt.k909) { memset(out, 0, MACHINE_BLOCK * sizeof(int32_t)); return; }
+    memset(l, 0, N * sizeof(float)); memset(r, 0, N * sizeof(float));
+    if (!bt.k808 || !bt.k909) return;
     const int kit = bt.kit == BT_909;
 
     // pot changes from the UI: at most 8 a block (a preset load is ~90 a kit),
@@ -191,7 +194,8 @@ static void beats_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_B
     }
 
     // the four knobs on the cursor track's first four pots
-    {
+    if (!knobs) bt.knob_key = -2;                 // away: pick up afresh on return
+    else {
         static cvmed_t s_med[8];
         int cvm[8];
         for (int k = 0; k < 8; k++) cvm[k] = cvmed_step(&s_med[k], io->cv[k]);
@@ -200,7 +204,7 @@ static void beats_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_B
         // a new target: pick up afresh. And not at once — at start the conditioned
         // knob readings climb from zero to where the knobs sit, crossing every
         // value on the way, which CATCH would take for a pick-up
-        if (key != bt.knob_key) { if (bt.knob_key < 0) bt.knob_settle = 350; bt.knob_key = key; cvmtx_rearm(&bt.mtx); }
+        if (key != bt.knob_key) { if (bt.knob_key == -1) bt.knob_settle = 350; bt.knob_key = key; cvmtx_rearm(&bt.mtx); }
         if (bt.knob_settle > 0) { bt.knob_settle--; cvmtx_rearm(&bt.mtx); }
         { int cs = clock_core_src(); bt.mtx.skip_src = (cs >= 0 && cs <= 7) ? (int8_t)cs : -1; }
         for (int d = 0; d < 4; d++) {
@@ -224,10 +228,10 @@ static void beats_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_B
     static uint8_t prev_trig = 0x03;
     uint8_t pressed = prev_trig & (~io->trig_level) & 0x03;
     prev_trig = io->trig_level;
-    if (pressed & 1) { bt.run = !bt.run; bt.have_idx = false; if (!bt.run) bt.step = -1; }
+    if (tr1 && (pressed & 1)) bt.run = !bt.run;
+    if (!bt.run) { bt.have_idx = false; bt.step = -1; }
 
-    float l[N], r[N], rev[N], dly[N];
-    memset(l, 0, sizeof(l)); memset(r, 0, sizeof(r));
+    float rev[N], dly[N];
     memset(rev, 0, sizeof(rev)); memset(dly, 0, sizeof(dly));
 
     // Steps fall where the clock's 16th-note count crosses a whole number, to
@@ -261,14 +265,24 @@ static void beats_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_B
         float a = l[f] * g, b = r[f] * g, m;
         m = a < 0 ? -a : a; if (m > pk) pk = m;
         m = b < 0 ? -b : b; if (m > pk) pk = m;
-        // into the rack's format; its chain ends in the shared soft limiter. The
-        // clamp here only keeps the int16 hand-over from wrapping.
+        l[f] = a; r[f] = b;
+    }
+    bt.peak = pk * (1.0f / 32767.0f);
+}
+
+// float l/r (int16 scale) -> the machine buffer, through the rack
+void bt_out_block(const float *l, const float *r, int32_t out[MACHINE_BLOCK])
+{
+    enum { N = MACHINE_BLOCK / 2 };
+    for (int f = 0; f < N; f++) {
+        float a = l[f], b = r[f];
+        // the rack's chain ends in the shared soft limiter; the clamp here only
+        // keeps the int16 hand-over from wrapping
         if (a > 32767.0f) a = 32767.0f; else if (a < -32768.0f) a = -32768.0f;
         if (b > 32767.0f) b = 32767.0f; else if (b < -32768.0f) b = -32768.0f;
         out[f * 2]     = (int32_t)a * 65536;
         out[f * 2 + 1] = (int32_t)b * 65536;
     }
-    bt.peak = pk * (1.0f / 32767.0f);
     // FX1 > FX2, synced effects on the clock's tempo. NO reverb here (Arlo,
     // 2026-12-09): the shared reverb costs ~500 us a block, a third of the
     // budget, and Beats with it sat at the edge. The rack still holds a reverb
@@ -276,6 +290,14 @@ static void beats_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_B
     { const clockin_t *c = clock_core();
       bt_rk.bpm = (c->clk.locked && clock_core_src() != CLK_SRC_OFF) ? clock_core_beat_bpm() : 0.0f; }
     fxrack_process_gen_i32(&bt_rk, out, N);
+}
+
+static void beats_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_BLOCK], const machine_io_t *io)
+{
+    (void)in;
+    float l[MACHINE_BLOCK / 2], r[MACHINE_BLOCK / 2];
+    bt_engine_block(l, r, io, true, true);
+    bt_out_block(l, r, out);
 }
 
 // ---- preset ---------------------------------------------------------------

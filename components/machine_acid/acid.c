@@ -97,11 +97,13 @@ static void ac_fire(int v, int step)
     ac.off_in[v] = hold ? 0 : (ac.step_frames > 2 ? ac.step_frames / 2 : 1);
 }
 
-static void acid_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_BLOCK], const machine_io_t *io)
+// One block of both lines into mix (float, int16 scale, mono). tr1: TR1 is this
+// engine's run/stop. knobs: the panel knobs belong to it this block.
+void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
 {
-    (void)in;
     enum { N = MACHINE_BLOCK / 2 };
-    if (!ac.v[0] || !ac.v[1]) { memset(out, 0, MACHINE_BLOCK * sizeof(int32_t)); return; }
+    memset(mix, 0, N * sizeof(float));
+    if (!ac.v[0] || !ac.v[1]) return;
 
     if (ac.regen) {                                  // a new line asked for by the UI
         uint8_t r = ac.regen; ac.regen = 0;
@@ -114,6 +116,9 @@ static void acid_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_BL
     int cvm[8];
     for (int k = 0; k < 8; k++) cvm[k] = cvmed_step(&s_med[k], io->cv[k]);
     { int cs = clock_core_src(); ac.mtx.skip_src = (cs >= 0 && cs <= 7) ? (int8_t)cs : -1; }
+    // HELD while another engine has the panel: the capture follows the knob, so
+    // coming back arms each one where it sits
+    for (int d = 0; d < ACM_N; d++) cvmtx_hold(&ac.mtx, d, !knobs);
     cvmtx_track(&ac.mtx, cvm);
     for (int v = 0; v < AC_VOICES; v++) {
         int eff[AC_POTS];
@@ -135,14 +140,15 @@ static void acid_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_BL
     static uint8_t prev_trig = 0x03;
     uint8_t pressed = prev_trig & (~io->trig_level) & 0x03;
     prev_trig = io->trig_level;
-    if (pressed & 1) {
-        ac.run = !ac.run; ac.have_idx = false;
+    static bool was_run = true;
+    if (tr1 && (pressed & 1)) ac.run = !ac.run;
+    if (was_run != ac.run) {                         // TR1, a Setup row or a host
+        was_run = ac.run; ac.have_idx = false;
         if (!ac.run) { ac.step = -1; for (int v = 0; v < AC_VOICES; v++) { bass303_all_off(ac.v[v]); ac.sounding[v] = false; ac.off_in[v] = 0; } }
     }
     if (pressed & 2) ac.regen |= (uint8_t)(1u << (ac.sel & 1));
 
-    float mix[N], tmp[N];
-    memset(mix, 0, sizeof(mix));
+    float tmp[N];
     int ev[N];                                       // step to fire at frame f, -1 = none
     for (int f = 0; f < N; f++) ev[f] = -1;
     double pos, inc;
@@ -184,10 +190,22 @@ static void acid_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_BL
     for (int f = 0; f < N; f++) {
         float a = mix[f] * 32767.0f, m = a < 0 ? -a : a;
         if (m > pk) pk = m;
+        mix[f] = a;
+    }
+    ac.peak = pk * (1.0f / 32767.0f);
+}
+
+static void acid_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_BLOCK], const machine_io_t *io)
+{
+    (void)in;
+    enum { N = MACHINE_BLOCK / 2 };
+    float mix[N];
+    ac_engine_block(mix, io, true, true);
+    for (int f = 0; f < N; f++) {
+        float a = mix[f];
         if (a > 32767.0f) a = 32767.0f; else if (a < -32768.0f) a = -32768.0f;
         out[f * 2] = out[f * 2 + 1] = (int32_t)a * 65536;
     }
-    ac.peak = pk * (1.0f / 32767.0f);
 }
 
 // ---- preset ---------------------------------------------------------------

@@ -141,7 +141,7 @@ static int acid_live_handler(int it_id, int event, void *ev_data)
 {
     (void)it_id; (void)ev_data;
     switch (event) {
-        case EV_ENTERED_MENU: live_full_redraw(); break;
+        case EV_ENTERED_MENU: ac.focus_seq++; live_full_redraw(); break;
         case EV_FWD: case EV_BWD:
             ac.sel ^= 1;
             draw_lane(0); draw_lane(1); draw_header(true); draw_strip();
@@ -154,7 +154,7 @@ static int acid_live_handler(int it_id, int event, void *ev_data)
             draw_strip();
             if (event == EV_TIMER_REPEATING_SLOW) draw_header(false);
             break;
-        case EV_LONG_PRESS: return M_ACID_SETUP;
+        case EV_LONG_PRESS: return ac.long_target ? ac.long_target : M_ACID_SETUP;
         default: break;
     }
     return 0;
@@ -247,6 +247,7 @@ static setup_menu_t ac_setup = {
 static int acid_setup_handler(int it_id, int event, void *ev_data)
 {
     (void)it_id; (void)ev_data;
+    if (event == EV_ENTERED_MENU) ac.focus_seq++;
     return setup_menu_event(&ac_setup, event);
 }
 static int acid_matrix_handler(int it_id, int event, void *ev_data)

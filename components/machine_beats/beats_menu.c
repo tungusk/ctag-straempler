@@ -154,7 +154,7 @@ static int beats_live_handler(int it_id, int event, void *ev_data)
 {
     (void)it_id; (void)ev_data;
     switch (event) {
-        case EV_ENTERED_MENU: live_full_redraw(); break;
+        case EV_ENTERED_MENU: bt.focus_seq++; live_full_redraw(); break;
         case EV_FWD: move_cursor(+1); break;
         case EV_BWD: move_cursor(-1); break;
         case EV_SHORT_PRESS: {
@@ -173,7 +173,7 @@ static int beats_live_handler(int it_id, int event, void *ev_data)
             if (bt.kit != s_kit) live_full_redraw();      // the kit changed under the page (web, preset)
             draw_head(); draw_header(false); draw_strip();
             break;
-        case EV_LONG_PRESS: return M_BEATS_SETUP;
+        case EV_LONG_PRESS: return bt.long_target ? bt.long_target : M_BEATS_SETUP;
         default: break;
     }
     return 0;
@@ -301,6 +301,7 @@ static setup_menu_t bt_setup = {
 static int beats_setup_handler(int it_id, int event, void *ev_data)
 {
     (void)it_id; (void)ev_data;
+    if (event == EV_ENTERED_MENU) bt.focus_seq++;
     return setup_menu_event(&bt_setup, event);
 }
 
