@@ -15,6 +15,7 @@
 #include "sample_ram.h"
 #include "sampfile.h"
 #include "sd_lock.h"
+#include "fileio.h"
 #include "fxchain.h"
 #include "menu_config.h"
 #include "recording.h"
@@ -274,7 +275,10 @@ static void tape_rec_stop_locked(float n, double e, float bf)
     if (outlen < 64.0 || over < 0.0) { tape_rec_stop(); return; }
     uint32_t ol = (uint32_t)(outlen + 0.5);
     tp.recording = false; tp.rec_extend = false; tp.rec_stop_target = 0; tp.rec_target_b = 0.0f;
-    if (tp.len < ol) tp.len = ol;
+    // the take IS the phrase: what was recorded past the boundary (a late press)
+    // is dropped, so the saved file — and the take reloaded from it — is a whole
+    // number of beats and loops in time by itself
+    tp.len = ol;
     tp.in_pt = 0; tp.out_pt = ol;
     tp.tape_bf = (float)(outlen / (double)n);
     tp.tape_g0 = (float)fmod(tp.rec_b0, 4.0);
@@ -577,6 +581,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         // rate is exact by construction, so there is no standing error for an
         // integrator to remove, and P alone cannot ring.
         tp.lock_err = 0.0f;
+        bool held = false;
         if (tp.playing && !tp.rec_extend && tp.sync && tp.tape_bf > 0.0f && clk && eout > ein) {
             double base = (double)tp.tape_bf / (double)cbf;
             float lb = (float)(eout - ein) / tp.tape_bf;
@@ -585,6 +590,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                 double d = cb - ((double)tp.tape_g0 + tp.pos / (double)tp.tape_bf);
                 float err = (float)(d - floor(d + 0.5));           // nearest beat: -0.5..0.5
                 tp.lock_err = err;
+                held = true;
                 corr = 0.5f * err;
                 if (corr > 0.06f) corr = 0.06f; else if (corr < -0.06f) corr = -0.06f;
             }
@@ -593,6 +599,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             if (fabs(spd - 1.0) < 1e-5) spd = 1.0;                // dead straight stays bit-exact
         }
         tp.speed = (float)spd;
+        tp.locked_now = held;
     }
     tape_eff_window(&ein, &eout);                    // a take finalized just above moved the window
     bool empty_rec = tp.rec_extend;                  // latched at punch-in (not per-block)
@@ -875,6 +882,28 @@ static int tape_load_inner(const char *name)
 
     tp.len = done;
     tp.in_pt = 0; tp.out_pt = done; tp.pos = 0;
+    // the take's clock stamp, if it has one: Tape's own keys, else the Deck's
+    // (a Deck-analysed track or a Sampler take locks here too)
+    {
+        char jp[64];
+        sample_resolve_aux(name, ".JSN", jp, sizeof(jp));
+        cJSON *root = readJSONFileAsCJSON(jp);
+        if (root) {
+            cJSON *jb = cJSON_GetObjectItemCaseSensitive(root, "tbf");
+            cJSON *jg = cJSON_GetObjectItemCaseSensitive(root, "tg0");
+            cJSON *jd = cJSON_GetObjectItemCaseSensitive(root, "bpm");
+            cJSON *jr = cJSON_GetObjectItemCaseSensitive(root, "grid");
+            if (cJSON_IsNumber(jb) && jb->valuedouble >= 2000.0 && jb->valuedouble <= 200000.0) {
+                tp.tape_bf = (float)jb->valuedouble;
+                tp.tape_g0 = cJSON_IsNumber(jg) ? (float)fmod(fabs(jg->valuedouble), 4.0) : 0.0f;
+            } else if (cJSON_IsNumber(jd) && jd->valuedouble >= 20.0 && jd->valuedouble <= 1000.0) {
+                tp.tape_bf = (float)((double)TP_RATE * 60.0 / jd->valuedouble);
+                double g = cJSON_IsNumber(jr) ? jr->valuedouble / (double)tp.tape_bf : 0.0;   // downbeat, in beats
+                tp.tape_g0 = (float)fmod(4.0 - fmod(g, 4.0), 4.0);
+            }
+            cJSON_Delete(root);
+        }
+    }
     tp.take_dirty = false; tp.cropped = false;     // loaded content isn't an unsaved recording
     snprintf(tp.restore_id, sizeof(tp.restore_id), "%s", name);   // reload this on return
     tp_persist_last();                                            // survive a reboot, not just a clean leave
@@ -1057,8 +1086,21 @@ static void save_task(void *pv)
     char jp[48];
     snprintf(jp, sizeof(jp), "/sdcard/usr/TAPE/%s.JSN", tp.save_id);
     FILE *jf = fopen(jp, "w");
-    if (jf) { fputs(tp.save_crop ? "{\"src\":\"tape\",\"crop\":true}"
-                                 : "{\"src\":\"tape\",\"crop\":false}", jf); fclose(jf); }
+    if (jf) {
+        fprintf(jf, "{\"src\":\"tape\",\"crop\":%s", tp.save_crop ? "true" : "false");
+        if (tp.save_bf > 0.0f) {
+            // CLOCK STAMP. tbf/tg0 are Tape's own (exact frames per beat, bar phase
+            // at frame 0); bpm/grid/dver/conf are the Deck's convention for the
+            // same fact (grid = the first downbeat, in frames), so a Tape take
+            // arrives in the Deck already analysed.
+            float grid = tp.save_g0 > 0.0005f ? (4.0f - tp.save_g0) * tp.save_bf : 0.0f;
+            fprintf(jf, ",\"tbf\":%.4f,\"tg0\":%.5f,\"bpm\":%.4f,\"grid\":%u,\"dver\":2,\"conf\":1.0",
+                    (double)tp.save_bf, (double)tp.save_g0,
+                    (double)((float)TP_RATE * 60.0f / tp.save_bf), (unsigned)(grid + 0.5f));
+        }
+        fputs("}", jf);
+        fclose(jf);
+    }
     sd_lock_give();
     heap_caps_free(chunk);
     if (!ok)
@@ -1105,6 +1147,9 @@ static int tape_spawn_save_ex(uint32_t a, uint32_t b, bool crop, bool adopt, boo
     snprintf(tp.save_id, sizeof(tp.save_id), "%s%04d", pfx, idx);
     if (adopt) { snprintf(tp.restore_id, sizeof(tp.restore_id), "%s", tp.save_id); tp_persist_last(); }
     tp.save_a = a; tp.save_b = b; tp.save_crop = crop;
+    // the stamp travels with the take: frame `a` of the tape is frame 0 of the file
+    tp.save_bf = tp.tape_bf;
+    tp.save_g0 = tp.tape_bf > 0.0f ? (float)fmod((double)tp.tape_g0 + (double)a / (double)tp.tape_bf, 4.0) : 0.0f;
     tp.save_adopt = adopt; tp.save_keep_dirty = keep_dirty; tp.save_gen = tp.dirty_gen;
     tp.drop_spoiled = false;          // arm the overwrite detector for THIS write
     tp.save_ok = false;

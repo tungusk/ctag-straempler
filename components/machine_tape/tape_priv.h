@@ -213,6 +213,8 @@ typedef struct {
     float    cue_prev;                // bar phase last block (the cue fires when it wraps)
     float    speed;                   // play speed this block (1 = straight)
     float    lock_err;                // beat-phase error, beats (+ = tape behind) — diagnostic
+    volatile bool locked_now;         // the loop is being held on the clock this block (header "LOCK")
+    float    save_bf, save_g0;        // the stamp of the range a save is writing (sidecar)
     uint32_t ovr_last;                // overdub at speed > 1: the last frame written (gap fill)
     // ui hints
     float    disp_bpm;                // effective grid bpm for the header

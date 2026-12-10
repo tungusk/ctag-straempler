@@ -132,7 +132,7 @@ static const char *header_name(char *buf, size_t n)
 static void status_fields_x(int *xs, int *xp, int *xb, int *sw, int *pw, int *bw)
 {
     // small font is current when called
-    *bw = TFT_getStringWidth("999 CLK");
+    *bw = TFT_getStringWidth("999 LOCK");
     *pw = TFT_getStringWidth(tp.rec_dest == TPD_CARD ? "0000.0s" : "00.0/00s");
     *sw = TFT_getStringWidth("STOP");
     const int gap = 10;
@@ -147,13 +147,16 @@ static void draw_status_fields(bool state_f, bool pos_f)
     status_fields_x(&xs, &xp, &xb, &sw, &pw, &bw);
     tape_beat_frames();
     _bg = TFT_BLACK;
-    _fg = tp.recording ? REC_COL : tp.playing ? (color_t){40, 200, 90} : (color_t){140, 145, 160};
+    _fg = tp.recording ? REC_COL : tp.playing ? (color_t){40, 200, 90}
+        : tp.play_cue ? (color_t){230, 170, 40} : (color_t){140, 145, 160};
     char b[24];
     if (state_f) {
-        const char *st = tp.recording ? "REC" : tp.playing ? "PLAY" : "STOP";
+        // CUE = play pressed, waiting for the loop's bar line; LOCK = the loop is
+        // being held on the clock (a stamped take with Clock Lock on)
+        const char *st = tp.recording ? "REC" : tp.playing ? "PLAY" : tp.play_cue ? "CUE" : "STOP";
         CLEAR_RECT(xs, 0, sw, HDR_A_H);
         TFT_print((char *)st, xs, 2);
-        snprintf(b, sizeof(b), "%.0f %s", tp.disp_bpm, tp.disp_clk ? "CLK" : "man");
+        snprintf(b, sizeof(b), "%.0f %s", tp.disp_bpm, tp.locked_now ? "LOCK" : tp.disp_clk ? "CLK" : "man");
         CLEAR_RECT(xb, 0, bw, HDR_A_H);
         TFT_print(b, _width - 6 - TFT_getStringWidth(b), 2);
     }
@@ -572,6 +575,7 @@ static void draw_hint(void)
 static unsigned head_sig(void)          // state word + bpm/clock fields (colour too)
 {
     return (tp.playing ? 1u : 0u) + (tp.recording ? 2u : 0u)
+         + (tp.play_cue ? 1u << 20 : 0u) + (tp.locked_now ? 1u << 21 : 0u)
          + (unsigned)tp.disp_bpm * 8u + (tp.disp_clk ? 4u : 0u) + ((unsigned)tp.rec_dest << 16);
 }
 // position at 0.1 s resolution so the readout visibly counts while rolling
