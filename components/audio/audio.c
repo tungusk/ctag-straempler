@@ -615,6 +615,10 @@ void audio_output_mute(bool on) { s_mute_req = on; }
 // DIAGNOSTIC (2026-12-10): smoothed x256 cost of the loop outside process():
 // [0] top..i2s_read  [1] i2s_read call  [2] read..process  [3] process..i2s_write  [4] i2s_write call
 volatile uint32_t g_audio_ovh[5];
+// blocks completed since boot. ON TIME = 44100 / 32 = 1378.1 a second; fewer means
+// the loop is running late and the I2S ring is replaying stale buffers (2026-12-10).
+static volatile uint32_t s_audio_blocks;
+uint32_t audio_blocks(void) { return s_audio_blocks; }
 #define OVH(i, d) g_audio_ovh[i] += ((int32_t)((uint32_t)(d) * 256u) - (int32_t)g_audio_ovh[i]) / 256
 static void audio_task(void *pvParams)
 {
@@ -626,6 +630,7 @@ static void audio_task(void *pvParams)
     for (;;)
     {
         int64_t ov0 = esp_timer_get_time();
+        s_audio_blocks++;
         // get control data
         xQueueReceive(control_queue, &ctrlData, 0);
 

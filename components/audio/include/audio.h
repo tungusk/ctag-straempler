@@ -142,3 +142,5 @@ bool audio_icepush_running(void);      // user intent (start..stop)
 bool audio_icepush_connected(void);    // handshake accepted, streaming now
 const char *audio_icepush_err(void);   // last error ("" if none)
 uint32_t audio_icepush_retries(void);
+// audio blocks completed since boot (on time = 1378.1 a second) — the only meter that shows an overrun
+uint32_t audio_blocks(void);
