@@ -69,14 +69,25 @@ static void draw_lane(int v)
         if (bstep_gate(&bp->step[s]) != G_REST) { int n = bp->step[s].note; if (n < lo) lo = n; if (n > hi) hi = n; }
     if (hi < lo) { lo = 36; hi = 48; }
     if (hi - lo < 12) hi = lo + 12;
-    color_t c = ac.mute[v] ? (color_t){70, 72, 78} : k_col[v];
-    TFT_fillRect(0, y0, _width, LANE_H, TFT_BLACK);
+    // THE SELECTED LINE (the one the knobs and a press act on) sits on a tinted
+    // panel with a frame and a filled name tag; the other is drawn at half
+    // brightness on black
+    const bool sel = v == ac.sel;
+    const color_t full = ac.mute[v] ? (color_t){70, 72, 78} : k_col[v];
+    const color_t c = sel ? full : (color_t){ (uint8_t)(full.r / 2), (uint8_t)(full.g / 2), (uint8_t)(full.b / 2) };
+    const color_t bgc = sel ? (color_t){ (uint8_t)(k_col[v].r / 22), (uint8_t)(k_col[v].g / 22), (uint8_t)(k_col[v].b / 22) } : TFT_BLACK;
+    TFT_fillRect(0, y0, _width, LANE_H, bgc);
+    if (sel) {
+        TFT_drawRect(0, y0, _width, LANE_H, k_col[v]);
+        TFT_fillRect(0, y0, 5, LANE_H, k_col[v]);
+        TFT_fillRect(5, y0, 19, 17, k_col[v]);                  // the name tag
+    }
     TFT_setFont(DEF_SMALL_FONT, NULL);
-    _bg = TFT_BLACK; _fg = (v == ac.sel) ? TFT_WHITE : c;
-    TFT_print(v ? "B" : "A", 8, y0 + 4);
-    if (ac.mute[v]) { _fg = (color_t){110, 112, 118}; TFT_print("off", 2, y0 + 22); }
+    if (sel) { _bg = k_col[v]; _fg = TFT_BLACK; } else { _bg = TFT_BLACK; _fg = c; }
+    TFT_print(v ? "B" : "A", 10, y0 + 4);
+    _bg = bgc;
+    if (ac.mute[v]) { _fg = (color_t){110, 112, 118}; TFT_print("off", 7, y0 + 22); }
     TFT_setFont(DEFAULT_FONT, NULL);
-    if (v == ac.sel) TFT_fillRect(0, y0, 3, LANE_H, c);
     // X0X look: the notes in the upper part, and under them the two rows a 303
     // pattern sheet has — ACCENT (a lit LED on the step) and SLIDE (a bar running
     // from the step into the next). In the roll an accented note is a taller,
@@ -84,8 +95,8 @@ static void draw_lane(int v)
     enum { ROW_H = 7, FLAGS_H = 2 * ROW_H + 4, ROLL_H = LANE_H - FLAGS_H - 3 };
     const int ya = y0 + ROLL_H + 2, ys = ya + ROW_H + 1;        // accent row, slide row
     const color_t dim = {36, 37, 42}, beat = {70, 72, 78};
-    const color_t acc_c = ac.mute[v] ? (color_t){90, 60, 55} : (color_t){240, 70, 50};
-    const color_t sld_c = ac.mute[v] ? (color_t){85, 78, 50} : (color_t){240, 200, 60};
+    const color_t acc_c = ac.mute[v] ? (color_t){90, 60, 55} : sel ? (color_t){240, 70, 50} : (color_t){130, 45, 35};
+    const color_t sld_c = ac.mute[v] ? (color_t){85, 78, 50} : sel ? (color_t){240, 200, 60} : (color_t){130, 108, 35};
     int ny[AC_STEPS];                                           // each step's block top, -1 = rest
     for (int s = 0; s < AC_STEPS; s++) {
         const bstep_t *st = &bp->step[s];
@@ -105,7 +116,7 @@ static void draw_lane(int v)
         int y = ny[s];
         int w = (sld || g == G_TIE) ? CW : CW - 5;
         if (g == G_TIE) TFT_fillRect(x + 1, y + 2, w - 1, 4, c);
-        else if (acc) { TFT_fillRect(x + 1, y - 3, w - 1, 11, c); TFT_fillRect(x + 1, y - 3, CW - 5, 3, TFT_WHITE); }
+        else if (acc) { TFT_fillRect(x + 1, y - 3, w - 1, 11, c); TFT_fillRect(x + 1, y - 3, CW - 5, 3, sel ? TFT_WHITE : (color_t){140, 140, 140}); }
         else TFT_fillRect(x + 1, y, w - 1, 8, c);
         if (sld) {                                              // the glide: a ramp to the next note's pitch
             int n = (s + 1) % AC_STEPS;
@@ -114,8 +125,8 @@ static void draw_lane(int v)
         }
     }
     TFT_setFont(DEF_SMALL_FONT, NULL);
-    _bg = TFT_BLACK; _fg = acc_c; TFT_print("AC", 6, ya - 3);
-    _fg = sld_c; TFT_print("SL", 6, ys - 2);
+    _bg = bgc; _fg = acc_c; TFT_print("AC", 8, ya - 3);
+    _fg = sld_c; TFT_print("SL", 8, ys - 2);
     TFT_setFont(DEFAULT_FONT, NULL);
     s_line_sig[v] = line_sig(v);
 }
