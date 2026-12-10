@@ -140,6 +140,7 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
     static uint8_t prev_trig = 0x03;
     uint8_t pressed = prev_trig & (~io->trig_level) & 0x03;
     prev_trig = io->trig_level;
+    for (int v = 0; v < AC_VOICES; v++) bass303_set_lite(ac.v[v], ac.lite);
     static bool was_run = true;
     if (tr1 && (pressed & 1)) ac.run = !ac.run;
     if (was_run != ac.run) {                         // TR1, a Setup row or a host

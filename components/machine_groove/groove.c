@@ -6,7 +6,13 @@
 // and the four knobs belong to whichever of the two you were last looking at.
 #include <string.h>
 #include <stdio.h>
+#ifdef ESP_PLATFORM
 #include "soc/soc_memory_layout.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#else
+#define esp_ptr_external_ram(p) 0
+#endif
 #include "freertos/FreeRTOS.h"
 #include "esp_log.h"
 #include "cJSON.h"
@@ -35,6 +41,8 @@ static esp_err_t groove_start(void)
     ac.mute[1] = true;                         // one line; B is still there in Acid Setup
     bt.long_target = M_ACID_LIVE;
     ac.long_target = M_GROOVE_MIX;
+    ac.lite = true;                            // the 303 without oversampling: both engines at full rate run the
+                                               // audio task late (heard as scratchiness, 2026-12-09)
     gv.level[GVM_DRUMS] = 100;
     gv.level[GVM_ACID] = 80;
     gv.level[GVM_MASTER] = 80;                 // headroom: the two parts' peaks can land together
@@ -85,6 +93,9 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         for (int d = 0; d < GVM_N; d++) { float k; if (cvmtx_abs(&gv.mtx, d, &k)) gv.level[d] = (uint8_t)(k * 127.0f + 0.5f); }
     }
 
+#ifdef ESP_PLATFORM
+    { static int n; if (++n >= 64) { n = 0; gv.stack_free = (int)uxTaskGetStackHighWaterMark(NULL); } }
+#endif
     float l[N], r[N], mix[N];
     bt_engine_block(l, r, io, true, gv.focus == GV_F_DRUMS);   // TR1 = run/stop, taken by the drums...
     ac.run = bt.run;                                           // ...and the line follows
@@ -113,6 +124,7 @@ static cJSON *groove_preset_save(void)
     cJSON_AddNumberToObject(o, "dlvl", gv.level[GVM_DRUMS]);
     cJSON_AddNumberToObject(o, "alvl", gv.level[GVM_ACID]);
     cJSON_AddNumberToObject(o, "mlvl", gv.level[GVM_MASTER]);
+    cJSON_AddNumberToObject(o, "stk", gv.stack_free);          // audio task stack never-used bytes (diagnostic)
     return o;
 }
 

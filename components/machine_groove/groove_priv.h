@@ -15,6 +15,7 @@ typedef struct {
     cvmtx_t mtx;                    // K5..K7 on the three faders while the Mix page has the knobs
     int settle;                     // blocks before a knob may pick a fader up
     volatile float peak;            // mix peak after the master, before the limiter (1.0 = full scale); UI clears
+    volatile int stack_free;        // audio task stack high-water mark, bytes (diagnostic)
     int sel;                        // Mix page: the fader the encoder turns
 } groove_state_t;
 

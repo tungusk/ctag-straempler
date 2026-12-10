@@ -23,6 +23,7 @@ typedef struct {
     uint8_t applied[AC_VOICES][AC_POTS];  // what the voice was last given (audio task)
     bool    mute[AC_VOICES];
     uint8_t swing;                  // 0..100, as Beats
+    bool lite;                      // the engine's light mode: no oversampling (a host short of CPU sets it)
     volatile bool run;
     volatile int  step;             // step last played (-1 = none)
     volatile uint8_t regen;         // bit v: write a new line for voice v (audio task does it between blocks)
