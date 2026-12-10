@@ -23,11 +23,12 @@
 #define CW 18
 #define RH 18
 
-static const color_t k_track_col[D8_NUM] = {
+static const color_t k_track_col[BT_TRACKS] = {
     {235, 90, 60}, {240, 150, 50}, {230, 200, 60}, {200, 215, 70}, {150, 220, 90},
     {90, 210, 150}, {70, 200, 210}, {80, 160, 235}, {120, 130, 240}, {170, 120, 235}, {215, 110, 215},
 };
 static int s_head = -2;
+static int s_kit = -1;
 static unsigned s_hdr_sig = ~0u;
 
 static void draw_cell(int t, int s)
@@ -35,12 +36,13 @@ static void draw_cell(int t, int s)
     int x = GX + s * CW, y = GY + t * RH;
     uint16_t m = (uint16_t)(1u << s);
     color_t c = k_track_col[t], f;
-    if (bt.acc[t] & m)      f = (color_t){255, 255, 255};
-    else if (bt.on[t] & m)  f = c;
+    const int kit = bt.kit;
+    if (bt.acc[kit][t] & m)      f = (color_t){255, 255, 255};
+    else if (bt.on[kit][t] & m)  f = c;
     else if ((s & 3) == 0)  f = (color_t){52, 54, 60};
     else                    f = (color_t){30, 31, 35};
     TFT_fillRect(x + 2, y + 2, CW - 4, RH - 4, f);
-    if (bt.acc[t] & m) TFT_fillRect(x + 5, y + 5, CW - 10, RH - 10, c);   // accent: white ring, track core
+    if (bt.acc[kit][t] & m) TFT_fillRect(x + 5, y + 5, CW - 10, RH - 10, c);   // accent: white ring, track core
     bool cur = (t == bt.cur_track && s == bt.cur_step);
     TFT_drawRect(x, y, CW, RH, cur ? TFT_WHITE : TFT_BLACK);
 }
@@ -51,7 +53,7 @@ static void draw_label(int t)
     _bg = TFT_BLACK;
     _fg = (t == bt.cur_track) ? TFT_WHITE : k_track_col[t];
     TFT_fillRect(0, GY + t * RH, GX - 2, RH, _bg);
-    TFT_print((char *)bt_track_names[t], 4, GY + t * RH + (RH - TFT_getfontheight()) / 2);
+    TFT_print((char *)bt_track_name(bt.kit, t), 4, GY + t * RH + (RH - TFT_getfontheight()) / 2);
     TFT_setFont(DEFAULT_FONT, NULL);
 }
 
@@ -89,9 +91,9 @@ static void live_full_redraw(void)
     TFT_fillScreen(TFT_BLACK);
     TFT_setFont(DEF_SMALL_FONT, NULL);
     _bg = TFT_BLACK; _fg = TFT_WHITE;
-    TFT_print("Beats 808", 4, 2);
+    { char h[16]; snprintf(h, sizeof(h), "Beats %s", bt_kit_name(bt.kit)); TFT_print(h, 4, 2); }
     for (int s = 0; s < BT_STEPS; s++) TFT_fillRect(GX + s * CW + 2, GY - 5, CW - 4, 3, (color_t){30, 31, 35});
-    for (int t = 0; t < D8_NUM; t++) {
+    for (int t = 0; t < BT_TRACKS; t++) {
         draw_label(t);
         for (int s = 0; s < BT_STEPS; s++) draw_cell(t, s);
     }
@@ -100,6 +102,7 @@ static void live_full_redraw(void)
     TFT_print("turn:step  press:on/accent  hold:setup  TR1:run", 4, _height - TFT_getfontheight() - 1);
     TFT_setFont(DEFAULT_FONT, NULL);
     s_head = -2;
+    s_kit = bt.kit;
     draw_head();
     draw_header(true);
 }
@@ -107,7 +110,7 @@ static void live_full_redraw(void)
 static void move_cursor(int dir)
 {
     int ot = bt.cur_track, os = bt.cur_step;
-    int p = ot * BT_STEPS + os + dir, n = D8_NUM * BT_STEPS;
+    int p = ot * BT_STEPS + os + dir, n = BT_TRACKS * BT_STEPS;
     p = ((p % n) + n) % n;
     bt.cur_track = p / BT_STEPS; bt.cur_step = p % BT_STEPS;
     draw_cell(ot, os);
@@ -125,14 +128,18 @@ static int beats_live_handler(int it_id, int event, void *ev_data)
         case EV_SHORT_PRESS: {
             uint16_t m = (uint16_t)(1u << bt.cur_step);
             int t = bt.cur_track;
-            if (bt.acc[t] & m)     { bt.acc[t] &= (uint16_t)~m; bt.on[t] &= (uint16_t)~m; }
-            else if (bt.on[t] & m) { bt.acc[t] |= m; }
-            else                   { bt.on[t] |= m; }
+            uint16_t *on = &bt.on[bt.kit][t], *acc = &bt.acc[bt.kit][t];
+            if (*acc & m)     { *acc &= (uint16_t)~m; *on &= (uint16_t)~m; }
+            else if (*on & m) { *acc |= m; }
+            else              { *on |= m; }
             draw_cell(t, bt.cur_step);
             break;
         }
         case EV_TIMER_REPEATING_FAST: draw_head(); break;
-        case EV_TIMER_REPEATING_SLOW: draw_head(); draw_header(false); break;
+        case EV_TIMER_REPEATING_SLOW:
+            if (bt.kit != s_kit) live_full_redraw();      // the kit changed under the page (web, preset)
+            draw_head(); draw_header(false);
+            break;
         case EV_LONG_PRESS: return M_BEATS_SETUP;
         default: break;
     }
@@ -140,52 +147,61 @@ static int beats_live_handler(int it_id, int event, void *ev_data)
 }
 
 // ---- Setup: one track's pots at a time --------------------------------------
-#define BT_ROW_POT0 1
-#define BT_POTS     10
+#define BT_ROW_KIT  0
+#define BT_ROW_LVL  1
+#define BT_ROW_TRK  2
+#define BT_ROW_POT0 3
+#define BT_NPOT     11
 static const setup_item_t bt_setup_items[] = {
-    {"Track", ST_TOGGLE},
+    {"Kit", ST_TOGGLE}, {"Level", ST_RANGE}, {"Track", ST_TOGGLE},
     {"Pot 1", ST_RANGE}, {"Pot 2", ST_RANGE}, {"Pot 3", ST_RANGE}, {"Pot 4", ST_RANGE}, {"Pot 5", ST_RANGE},
-    {"Pot 6", ST_RANGE}, {"Pot 7", ST_RANGE}, {"Pot 8", ST_RANGE}, {"Pot 9", ST_RANGE}, {"Pot 10", ST_RANGE},
+    {"Pot 6", ST_RANGE}, {"Pot 7", ST_RANGE}, {"Pot 8", ST_RANGE}, {"Pot 9", ST_RANGE}, {"Pot 10", ST_RANGE}, {"Pot 11", ST_RANGE},
     {"Run", ST_TOGGLE}, {"Clock Src", ST_TOGGLE}, {"Clear Track", ST_TOGGLE},
 };
-#define BT_ROW_RUN   (BT_ROW_POT0 + BT_POTS)
+#define BT_ROW_RUN   (BT_ROW_POT0 + BT_NPOT)
 #define BT_ROW_CLK   (BT_ROW_RUN + 1)
 #define BT_ROW_CLEAR (BT_ROW_RUN + 2)
 
 static void bt_setup_val(int i, char *v, size_t n)
 {
     int t = bt.edit_track;
-    if (i == 0) { snprintf(v, n, "%s", t == D8_KIT ? "Kit" : bt_track_names[t]); return; }
-    if (i >= BT_ROW_POT0 && i < BT_ROW_POT0 + BT_POTS) {
-        const x0x_param_t *p = drum808_param(t, i - BT_ROW_POT0);
+    const int kit = bt.kit;
+    if (i == BT_ROW_KIT) { snprintf(v, n, "%s", bt_kit_name(kit)); return; }
+    if (i == BT_ROW_LVL) { snprintf(v, n, "%d", bt.level[kit]); return; }
+    if (i == BT_ROW_TRK) { snprintf(v, n, "%s", bt_track_name(kit, t)); return; }
+    if (i >= BT_ROW_POT0 && i < BT_ROW_POT0 + BT_NPOT) {
+        const x0x_param_t *p = bt_param(kit, t, i - BT_ROW_POT0);
         if (!p) snprintf(v, n, "-");
-        else if (p->names) snprintf(v, n, "%s %s", p->name, p->names[bt_get(t, i - BT_ROW_POT0)]);
-        else snprintf(v, n, "%s %d", p->name, bt_get(t, i - BT_ROW_POT0));
+        else if (p->names) snprintf(v, n, "%s %s", p->name, p->names[bt_get(kit, t, i - BT_ROW_POT0)]);
+        else snprintf(v, n, "%s %d", p->name, bt_get(kit, t, i - BT_ROW_POT0));
         return;
     }
     if (i == BT_ROW_RUN)   snprintf(v, n, "%s", bt.run ? "ON" : "OFF");
     if (i == BT_ROW_CLK)   snprintf(v, n, "%s", clock_source_name(clock_core_src()));
-    if (i == BT_ROW_CLEAR) snprintf(v, n, "%s", t == D8_KIT ? "all" : bt_track_names[t]);
+    if (i == BT_ROW_CLEAR) snprintf(v, n, "%s", t == BT_TRACKS ? "all" : bt_track_name(kit, t));
 }
 
 static void bt_adj(int i, int dir)
 {
     int t = bt.edit_track;
-    if (i == 0) { bt.edit_track = (t + dir + D8_NUM + 1) % (D8_NUM + 1); return; }
-    if (i >= BT_ROW_POT0 && i < BT_ROW_POT0 + BT_POTS) {
-        const x0x_param_t *p = drum808_param(t, i - BT_ROW_POT0);
+    const int kit = bt.kit;
+    if (i == BT_ROW_KIT) { bt.kit = kit ? BT_808 : BT_909; return; }
+    if (i == BT_ROW_LVL) { int l = bt.level[kit] + dir * 2; bt.level[kit] = (uint8_t)(l < 0 ? 0 : l > 127 ? 127 : l); return; }
+    if (i == BT_ROW_TRK) { bt.edit_track = (t + dir + BT_TRACKS + 1) % (BT_TRACKS + 1); return; }
+    if (i >= BT_ROW_POT0 && i < BT_ROW_POT0 + BT_NPOT) {
+        const x0x_param_t *p = bt_param(kit, t, i - BT_ROW_POT0);
         if (!p) return;
-        int v = bt_get(t, i - BT_ROW_POT0);
+        int v = bt_get(kit, t, i - BT_ROW_POT0);
         if (p->max != 127) v = (v + dir + p->max + 1) % (p->max + 1);
         else v += dir * 3;
-        bt_set(t, i - BT_ROW_POT0, v);
+        bt_set(kit, t, i - BT_ROW_POT0, v);
         return;
     }
     if (i == BT_ROW_RUN) bt.run = !bt.run;
     if (i == BT_ROW_CLK) clock_ui_cycle_src(dir);
     if (i == BT_ROW_CLEAR) {
-        if (t == D8_KIT) for (int k = 0; k < D8_NUM; k++) { bt.on[k] = 0; bt.acc[k] = 0; }
-        else { bt.on[t] = 0; bt.acc[t] = 0; }
+        if (t == BT_TRACKS) for (int k = 0; k < BT_TRACKS; k++) { bt.on[kit][k] = 0; bt.acc[kit][k] = 0; }
+        else { bt.on[kit][t] = 0; bt.acc[kit][t] = 0; }
     }
 }
 
@@ -219,7 +235,7 @@ static int beats_main_event(int event, void *ev_data)
         _bg = TFT_BLACK; TFT_fillRect(0, fh + 12, _width, 24, _bg);
         _fg = bt.run ? (color_t){40, 200, 90} : (color_t){140, 145, 160};
         char s[40];
-        snprintf(s, sizeof(s), "Beats: %s", bt.run ? "running" : "stopped");
+        snprintf(s, sizeof(s), "Beats %s: %s", bt_kit_name(bt.kit), bt.run ? "running" : "stopped");
         TFT_print(s, 6, fh + 16);
     }
     return 0;

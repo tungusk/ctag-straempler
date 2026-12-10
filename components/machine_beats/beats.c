@@ -8,71 +8,112 @@
 #include "machine.h"
 #include "audio.h"
 #include "clock.h"
+#include "fxchain.h"
 #include "beats_priv.h"
 
 static const char *TAG = "beats";
 beats_state_t bt;
-const char *const bt_track_names[D8_NUM] = { "BD", "SD", "LT", "MT", "HT", "RS", "CP", "CB", "CY", "OH", "CH" };
-// what a pot reads when the kit isn't up (and what a preset load restores into)
-static uint8_t s_pots[D8_NUM + 1][12];
-static uint8_t s_npots[D8_NUM + 1];
+static const char *const k_names[BT_KITS][BT_TRACKS] = {
+    { "BD", "SD", "LT", "MT", "HT", "RS", "CP", "CB", "CY", "OH", "CH" },      // drum808.h order
+    { "BD", "SD", "LT", "MT", "HT", "RS", "CP", "CH", "OH", "CR", "RD" },      // drum909.h order
+};
+static const char *const k_kit_names[BT_KITS] = { "808", "909" };
+// an unaccented hit: the 808's 4 V trigger floor; the 909 sits ~3 dB under an accent (X0X's 88/127)
+static const float k_vel_normal[BT_KITS] = { D8_VEL_NORMAL, 88.0f / 127.0f };
+// what a pot reads (the UI's truth, and what a preset stores)
+static uint8_t s_pots[BT_KITS][BT_TRACKS + 1][BT_POTS];
+static uint8_t s_npots[BT_KITS][BT_TRACKS + 1];
+
+const char *bt_kit_name(int kit) { return k_kit_names[kit == BT_909]; }
+const char *bt_track_name(int kit, int t) { return (t >= 0 && t < BT_TRACKS) ? k_names[kit == BT_909][t] : "Kit"; }
+const x0x_param_t *bt_param(int kit, int t, int i)
+{
+    if (t < 0 || t > BT_TRACKS || i < 0 || i >= BT_POTS) return NULL;
+    return kit == BT_909 ? drum909_param(t, i) : drum808_param(t, i);
+}
 
 static void bt_default_pattern(void)
 {
     memset(bt.on, 0, sizeof(bt.on)); memset(bt.acc, 0, sizeof(bt.acc));
-    bt.on[D8_BD] = 0x0111 | 0x0400 | 0x1000;      // 1 . . . 5 . . . 9 . 11 . 13 . . .
-    bt.acc[D8_BD] = 0x0001;
-    bt.on[D8_SD] = 0x1010;                        // 5, 13
-    bt.on[D8_CH] = 0x5555;                        // eighths
-    bt.on[D8_OH] = 0x4000;                        // 15
-    bt.on[D8_CP] = 0x1000;                        // 13
-    bt.on[D8_CB] = 0x0240;                        // 7, 10
+    uint16_t *a = bt.on[BT_808], *b = bt.on[BT_909];
+    a[D8_BD] = 0x0111 | 0x0400 | 0x1000;          // 1 . . . 5 . . . 9 . 11 . 13 . . .
+    bt.acc[BT_808][D8_BD] = 0x0001;
+    a[D8_SD] = 0x1010;                            // 5, 13
+    a[D8_CH] = 0x5555;                            // eighths
+    a[D8_OH] = 0x4000;                            // 15
+    a[D8_CP] = 0x1000;                            // 13
+    a[D8_CB] = 0x0240;                            // 7, 10
+    b[DR_BD] = 0x1111;                            // four on the floor
+    bt.acc[BT_909][DR_BD] = 0x0001;
+    b[DR_CP] = 0x1010;                            // 5, 13
+    b[DR_CH] = 0xBBBB;                            // 16ths, the off-beat left to the open hat
+    b[DR_OH] = 0x4444;                            // off-beats
+    b[DR_SD] = 0x8000;                            // a pickup on 16
+    b[DR_RS] = 0x0480;                            // 8, 11
 }
 
-void bt_set(int track, int idx, int val)
+void bt_set(int kit, int track, int idx, int val)
 {
-    if (track < 0 || track > D8_NUM || idx < 0 || idx >= 12) return;
-    const x0x_param_t *p = drum808_param(track, idx);
+    const x0x_param_t *p = bt_param(kit, track, idx);
     if (!p) return;
+    kit = kit == BT_909;
     if (val < 0) val = 0;
     if (val > p->max) val = p->max;
-    s_pots[track][idx] = (uint8_t)val;
-    bt.pot_dirty[track] |= (uint16_t)(1u << idx);
+    s_pots[kit][track][idx] = (uint8_t)val;
+    bt.pot_dirty[kit][track] |= (uint16_t)(1u << idx);
 }
-int bt_get(int track, int idx)
+int bt_get(int kit, int track, int idx)
 {
-    if (track < 0 || track > D8_NUM || idx < 0 || idx >= 12) return 0;
-    return s_pots[track][idx];
+    if (track < 0 || track > BT_TRACKS || idx < 0 || idx >= BT_POTS) return 0;
+    return s_pots[kit == BT_909][track][idx];
+}
+
+static void *bt_alloc(size_t n)
+{
+    // 8BIT: a bare MALLOC_CAP_INTERNAL can hand back IRAM
+    void *p = heap_caps_malloc(n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!p) p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM);
+    return p;
 }
 
 static esp_err_t beats_start(void)
 {
     memset(&bt, 0, sizeof(bt));
-    // 8BIT: a bare MALLOC_CAP_INTERNAL can hand back IRAM
-    bt.kit = heap_caps_malloc(sizeof(drum808_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (!bt.kit) bt.kit = heap_caps_malloc(sizeof(drum808_t), MALLOC_CAP_SPIRAM);
-    if (!bt.kit) { ESP_LOGE(TAG, "no RAM for the kit (%u bytes)", (unsigned)sizeof(drum808_t)); return ESP_ERR_NO_MEM; }
-    drum808_init(bt.kit);
-    for (int t = 0; t <= D8_NUM; t++) {
-        int n = drum808_nparams(t);
-        if (n > 12) n = 12;
-        s_npots[t] = (uint8_t)n;
-        for (int i = 0; i < n; i++) s_pots[t][i] = (uint8_t)drum808_get(bt.kit, t, i);
+    bt.k808 = bt_alloc(sizeof(drum808_t));
+    bt.k909 = bt_alloc(sizeof(drum909_t));
+    if (!bt.k808 || !bt.k909) {
+        ESP_LOGE(TAG, "no RAM for the kits (%u + %u bytes)", (unsigned)sizeof(drum808_t), (unsigned)sizeof(drum909_t));
+        if (bt.k808) heap_caps_free(bt.k808);
+        if (bt.k909) heap_caps_free(bt.k909);
+        bt.k808 = NULL; bt.k909 = NULL;
+        return ESP_ERR_NO_MEM;
     }
+    drum808_init(bt.k808);
+    drum909_init(bt.k909);
+    for (int k = 0; k < BT_KITS; k++)
+        for (int t = 0; t <= BT_TRACKS; t++) {
+            int n = k ? drum909_nparams(t) : drum808_nparams(t);
+            if (n > BT_POTS) n = BT_POTS;
+            s_npots[k][t] = (uint8_t)n;
+            for (int i = 0; i < n; i++)
+                s_pots[k][t][i] = (uint8_t)(k ? drum909_get(bt.k909, t, i) : drum808_get(bt.k808, t, i));
+        }
     bt_default_pattern();
+    bt.level[BT_808] = 100;
+    bt.level[BT_909] = 50;                        // 9W9's kit is hot: it was built to drive its own bus compressor
     bt.run = true;
     bt.step = -1;
-    bt.level = 100;
     audio_status_set_voices("beats", "");
-    ESP_LOGI(TAG, "kit %u bytes", (unsigned)sizeof(drum808_t));
+    ESP_LOGI(TAG, "kits %u + %u bytes", (unsigned)sizeof(drum808_t), (unsigned)sizeof(drum909_t));
     return ESP_OK;
 }
 
 static void beats_stop(void)
 {
-    drum808_t *k = bt.kit;
-    bt.kit = NULL;
-    if (k) heap_caps_free(k);
+    drum808_t *a = bt.k808; drum909_t *b = bt.k909;
+    bt.k808 = NULL; bt.k909 = NULL;
+    if (a) heap_caps_free(a);
+    if (b) heap_caps_free(b);
 }
 
 // the clock's position in 16th notes, and how far one frame moves it
@@ -88,38 +129,48 @@ static bool bt_clock_16(double *pos, double *inc)
     return true;
 }
 
-static void bt_fire(int step)
+static void bt_fire(int kit, int step)
 {
     uint16_t m = (uint16_t)(1u << step);
-    // the closed hat goes last: it chokes an open hat fired on the same step
-    for (int t = 0; t < D8_NUM; t++)
-        if (bt.on[t] & m) drum808_trigger(bt.kit, t, (bt.acc[t] & m) ? 1.0f : D8_VEL_NORMAL);
+    for (int t = 0; t < BT_TRACKS; t++) {
+        if (!(bt.on[kit][t] & m)) continue;
+        float vel = (bt.acc[kit][t] & m) ? 1.0f : k_vel_normal[kit];
+        if (kit) drum909_trigger(bt.k909, t, vel); else drum808_trigger(bt.k808, t, vel);
+    }
     bt.step = step;
+}
+
+static inline void bt_render(int kit, float *l, float *r, float *rev, float *dly, int n)
+{
+    if (kit) drum909_render_st(bt.k909, l, r, rev, dly, n); else drum808_render_st(bt.k808, l, r, rev, dly, n);
 }
 
 static void beats_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_BLOCK], const machine_io_t *io)
 {
     (void)in;
     enum { N = MACHINE_BLOCK / 2 };
-    drum808_t *kit = bt.kit;
-    if (!kit) { memset(out, 0, MACHINE_BLOCK * sizeof(int32_t)); return; }
+    if (!bt.k808 || !bt.k909) { memset(out, 0, MACHINE_BLOCK * sizeof(int32_t)); return; }
+    const int kit = bt.kit == BT_909;
 
-    // pot changes from the UI: at most 8 a block (a preset load is ~90), the
-    // switches first — a track's knobs edit the sound its switch selects
+    // pot changes from the UI: at most 8 a block (a preset load is ~90 a kit),
+    // the switches first — a track's knobs edit the sound its switch selects
     {
         int budget = 8;
-        for (int pass = 0; pass < 2 && budget > 0; pass++)
-            for (int t = 0; t <= D8_NUM && budget > 0; t++) {
-                uint16_t d = bt.pot_dirty[t];
-                for (int i = 0; d && i < 12 && budget > 0; i++) {
-                    if (!(d & (1u << i))) continue;
-                    const x0x_param_t *p = drum808_param(t, i);
-                    if (p && (p->max != 127) != (pass == 0)) continue;
-                    bt.pot_dirty[t] &= (uint16_t)~(1u << i);
-                    d &= (uint16_t)~(1u << i);
-                    if (p) { drum808_set(kit, t, i, s_pots[t][i]); budget--; }
+        for (int k = 0; k < BT_KITS && budget > 0; k++)
+            for (int pass = 0; pass < 2 && budget > 0; pass++)
+                for (int t = 0; t <= BT_TRACKS && budget > 0; t++) {
+                    uint16_t d = bt.pot_dirty[k][t];
+                    for (int i = 0; d && i < BT_POTS && budget > 0; i++) {
+                        if (!(d & (1u << i))) continue;
+                        const x0x_param_t *p = bt_param(k, t, i);
+                        if (p && (p->max != 127) != (pass == 0)) continue;
+                        bt.pot_dirty[k][t] &= (uint16_t)~(1u << i);
+                        d &= (uint16_t)~(1u << i);
+                        if (!p) continue;
+                        if (k) drum909_set(bt.k909, t, i, s_pots[k][t][i]); else drum808_set(bt.k808, t, i, s_pots[k][t][i]);
+                        budget--;
+                    }
                 }
-            }
     }
 
     // TR1 (active low, falling edge) = run / stop
@@ -145,24 +196,23 @@ static void beats_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_B
             if (idx == bt.last_idx) continue;
             if (idx < bt.last_idx && bt.last_idx - idx < 8) continue;     // clock jitter: never replay a step
             bt.last_idx = idx;
-            if (f > done) { drum808_render_st(kit, l + done, r + done, rev + done, dly + done, f - done); done = f; }
-            bt_fire((int)(((idx % BT_STEPS) + BT_STEPS) % BT_STEPS));
+            if (f > done) { bt_render(kit, l + done, r + done, rev + done, dly + done, f - done); done = f; }
+            bt_fire(kit, (int)(((idx % BT_STEPS) + BT_STEPS) % BT_STEPS));
         }
     } else {
         bt.have_idx = false;
     }
-    if (done < N) drum808_render_st(kit, l + done, r + done, rev + done, dly + done, N - done);
+    if (done < N) bt_render(kit, l + done, r + done, rev + done, dly + done, N - done);
 
-    const float g = (float)bt.level * (1.0f / 100.0f) * 32767.0f;
+    const float g = (float)bt.level[kit] * (float)bt.level[kit] * (32767.0f / 10000.0f);
     float pk = 0.0f;
     for (int f = 0; f < N; f++) {
         float a = l[f] * g, b = r[f] * g, m;
         m = a < 0 ? -a : a; if (m > pk) pk = m;
         m = b < 0 ? -b : b; if (m > pk) pk = m;
-        if (a > 32767.0f) a = 32767.0f; else if (a < -32768.0f) a = -32768.0f;
-        if (b > 32767.0f) b = 32767.0f; else if (b < -32768.0f) b = -32768.0f;
-        out[f * 2]     = (int32_t)a * 65536;
-        out[f * 2 + 1] = (int32_t)b * 65536;
+        // the shared soft limiter: linear below ~-3 dBFS, bends instead of flat-topping
+        out[f * 2]     = (int32_t)fx_softclip1(a) * 65536;
+        out[f * 2 + 1] = (int32_t)fx_softclip1(b) * 65536;
     }
     bt.peak = pk * (1.0f / 32767.0f);
 }
@@ -171,18 +221,24 @@ static void beats_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_B
 static cJSON *beats_preset_save(void)
 {
     cJSON *o = cJSON_CreateObject();
-    int v[D8_NUM];
-    for (int t = 0; t < D8_NUM; t++) v[t] = bt.on[t];
-    cJSON_AddItemToObject(o, "on", cJSON_CreateIntArray(v, D8_NUM));
-    for (int t = 0; t < D8_NUM; t++) v[t] = bt.acc[t];
-    cJSON_AddItemToObject(o, "acc", cJSON_CreateIntArray(v, D8_NUM));
-    cJSON *pots = cJSON_AddArrayToObject(o, "pots");
-    for (int t = 0; t <= D8_NUM; t++) {
-        int p[12];
-        for (int i = 0; i < s_npots[t]; i++) p[i] = s_pots[t][i];
-        cJSON_AddItemToArray(pots, cJSON_CreateIntArray(p, s_npots[t]));
+    cJSON_AddStringToObject(o, "kit", bt_kit_name(bt.kit));
+    cJSON *ks = cJSON_AddArrayToObject(o, "kits");
+    for (int k = 0; k < BT_KITS; k++) {
+        cJSON *ko = cJSON_CreateObject();
+        int v[BT_TRACKS];
+        for (int t = 0; t < BT_TRACKS; t++) v[t] = bt.on[k][t];
+        cJSON_AddItemToObject(ko, "on", cJSON_CreateIntArray(v, BT_TRACKS));
+        for (int t = 0; t < BT_TRACKS; t++) v[t] = bt.acc[k][t];
+        cJSON_AddItemToObject(ko, "acc", cJSON_CreateIntArray(v, BT_TRACKS));
+        cJSON *pots = cJSON_AddArrayToObject(ko, "pots");
+        for (int t = 0; t <= BT_TRACKS; t++) {
+            int p[BT_POTS];
+            for (int i = 0; i < s_npots[k][t]; i++) p[i] = s_pots[k][t][i];
+            cJSON_AddItemToArray(pots, cJSON_CreateIntArray(p, s_npots[k][t]));
+        }
+        cJSON_AddNumberToObject(ko, "lvl", bt.level[k]);
+        cJSON_AddItemToArray(ks, ko);
     }
-    cJSON_AddNumberToObject(o, "lvl", bt.level);
     cJSON_AddBoolToObject(o, "run", bt.run);
     return o;
 }
@@ -190,24 +246,32 @@ static cJSON *beats_preset_save(void)
 static void beats_preset_load(const cJSON *node)
 {
     if (!node) return;
-    const cJSON *j, *e;
-    int t = 0;
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "on")) && cJSON_IsArray(j))
-        cJSON_ArrayForEach(e, j) { if (t < D8_NUM && cJSON_IsNumber(e)) bt.on[t] = (uint16_t)e->valueint; t++; }
-    t = 0;
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "acc")) && cJSON_IsArray(j))
-        cJSON_ArrayForEach(e, j) { if (t < D8_NUM && cJSON_IsNumber(e)) bt.acc[t] = (uint16_t)e->valueint & bt.on[t]; t++; }
-    t = 0;
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "pots")) && cJSON_IsArray(j))
-        cJSON_ArrayForEach(e, j) {
-            if (t <= D8_NUM && cJSON_IsArray(e)) {
-                int i = 0; const cJSON *v;
-                cJSON_ArrayForEach(v, e) { if (cJSON_IsNumber(v) && v->valueint != bt_get(t, i)) bt_set(t, i, v->valueint); i++; }
+    const cJSON *j, *e, *ko;
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "kit")) && cJSON_IsString(j))
+        bt.kit = strcmp(j->valuestring, "909") == 0 ? BT_909 : BT_808;
+    int k = 0;
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "kits")) && cJSON_IsArray(j)) cJSON_ArrayForEach(ko, j) {
+        if (k >= BT_KITS) break;
+        const cJSON *a;
+        int t = 0;
+        if ((a = cJSON_GetObjectItemCaseSensitive(ko, "on")) && cJSON_IsArray(a))
+            cJSON_ArrayForEach(e, a) { if (t < BT_TRACKS && cJSON_IsNumber(e)) bt.on[k][t] = (uint16_t)e->valueint; t++; }
+        t = 0;
+        if ((a = cJSON_GetObjectItemCaseSensitive(ko, "acc")) && cJSON_IsArray(a))
+            cJSON_ArrayForEach(e, a) { if (t < BT_TRACKS && cJSON_IsNumber(e)) bt.acc[k][t] = (uint16_t)e->valueint & bt.on[k][t]; t++; }
+        t = 0;
+        if ((a = cJSON_GetObjectItemCaseSensitive(ko, "pots")) && cJSON_IsArray(a))
+            cJSON_ArrayForEach(e, a) {
+                if (t <= BT_TRACKS && cJSON_IsArray(e)) {
+                    int i = 0; const cJSON *v;
+                    cJSON_ArrayForEach(v, e) { if (cJSON_IsNumber(v) && v->valueint != bt_get(k, t, i)) bt_set(k, t, i, v->valueint); i++; }
+                }
+                t++;
             }
-            t++;
-        }
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "lvl")) && cJSON_IsNumber(j))
-        bt.level = j->valueint < 0 ? 0 : j->valueint > 127 ? 127 : j->valueint;
+        if ((a = cJSON_GetObjectItemCaseSensitive(ko, "lvl")) && cJSON_IsNumber(a))
+            bt.level[k] = (uint8_t)(a->valueint < 0 ? 0 : a->valueint > 127 ? 127 : a->valueint);
+        k++;
+    }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "run")) && cJSON_IsBool(j)) bt.run = cJSON_IsTrue(j);
 }
 

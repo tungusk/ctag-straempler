@@ -2,26 +2,33 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "drum808.h"
+#include "drum909.h"
 
-// "Beats" — a synthesized drum machine: X0X's TR-808 engine (x0x/) under a
-// 16-step sequencer that runs on the core clock. No samples, no SD.
-// The engine (audio task) owns the kit's DSP state; the UI writes the pattern
-// and queues pot changes (drum808_set must run between render blocks).
+// "Beats" — a synthesized drum machine: X0X's TR-808 and TR-909 engines (x0x/)
+// under a 16-step sequencer that runs on the core clock. No SD. Each kit keeps
+// its own pattern and its own pots; one kit sounds at a time.
+// The engine (audio task) owns the kits' DSP state; the UI writes the pattern
+// and flags pot changes (the engines' set calls must run between render blocks).
 
-#define BT_STEPS 16
+#define BT_STEPS  16
+#define BT_KITS   2
+#define BT_TRACKS 11                // both kits: 11 tracks; index 11 = the kit's own pots
+#define BT_POTS   12
+enum { BT_808 = 0, BT_909 };
 
 typedef struct {
-    drum808_t *kit;                 // internal RAM (the audio task reads it per sample)
-    uint16_t on[D8_NUM];            // step bits, bit 0 = step 1
-    uint16_t acc[D8_NUM];           // accented steps (a subset of on)
+    drum808_t *k808;                // internal RAM (the audio task reads them per sample)
+    drum909_t *k909;
+    volatile int kit;               // the kit that sounds and that the screens show
+    uint16_t on[BT_KITS][BT_TRACKS];  // step bits, bit 0 = step 1
+    uint16_t acc[BT_KITS][BT_TRACKS]; // accented steps (a subset of on)
+    uint8_t level[BT_KITS];         // output level per kit, 100 = unity (square law, as X0X's mixer)
     volatile bool run;              // sequencer running (TR1 toggles)
     volatile int  step;             // the step last played, for the screen (-1 = none yet)
     int64_t  last_idx;              // the 16th-note index last fired
     bool     have_idx;
-    int      level;                 // output 0..127 (100 = the engine's own level)
-    // UI -> audio: pots the UI changed (bit = pot index), applied a few per
-    // block by the audio task (drum808_set must run between render blocks)
-    volatile uint16_t pot_dirty[D8_NUM + 1];
+    // UI -> audio: pots the UI changed (bit = pot index), applied a few per block
+    volatile uint16_t pot_dirty[BT_KITS][BT_TRACKS + 1];
     // UI state
     int cur_track, cur_step;        // grid cursor
     int edit_track;                 // Setup: the track whose pots the rows show
@@ -29,6 +36,8 @@ typedef struct {
 } beats_state_t;
 
 extern beats_state_t bt;
-extern const char *const bt_track_names[D8_NUM];
-void bt_set(int track, int idx, int val);     // set a pot (UI side; the audio task applies it)
-int  bt_get(int track, int idx);
+const char *bt_kit_name(int kit);
+const char *bt_track_name(int kit, int track);
+const x0x_param_t *bt_param(int kit, int track, int idx);
+void bt_set(int kit, int track, int idx, int val);   // set a pot (UI side; the audio task applies it)
+int  bt_get(int kit, int track, int idx);
