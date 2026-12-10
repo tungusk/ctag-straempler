@@ -16,9 +16,12 @@
 #include "machine_acid.h"
 #include "beats_priv.h"
 #include "acid_priv.h"
+#include "cvsmooth.h"
 #include "groove_priv.h"
 
 groove_state_t gv;
+static const char *const k_mix_labels[GVM_N] = { "Drums", "303", "Master" };
+static const int8_t k_mix_defaults[GVM_N] = { 4, 5, 6 };       // K5, K6, K7
 
 static esp_err_t groove_start(void)
 {
@@ -29,8 +32,13 @@ static esp_err_t groove_start(void)
     if (e != ESP_OK) { machine_beats.stop(); return e; }
     ac.mute[1] = true;                         // one line; B is still there in Acid Setup
     bt.long_target = M_ACID_LIVE;
-    ac.long_target = M_GROOVE_HUB;
-    gv.acid_level = 80;
+    ac.long_target = M_GROOVE_MIX;
+    gv.level[GVM_DRUMS] = 100;
+    gv.level[GVM_ACID] = 80;
+    gv.level[GVM_MASTER] = 80;                 // headroom: the two parts' peaks can land together
+    cvmtx_init(&gv.mtx, k_mix_labels, GVM_N, k_mix_defaults);
+    for (int d = 0; d < GVM_N; d++) cvmtx_set_takeover(&gv.mtx, d, CVM_TK_CATCH);
+    gv.settle = 350;
     gv.up = true;
     audio_status_set_voices("groove", "");
     return ESP_OK;
@@ -49,17 +57,43 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     enum { N = MACHINE_BLOCK / 2 };
     if (!gv.up) { memset(out, 0, MACHINE_BLOCK * sizeof(int32_t)); return; }
 
-    // who has the knobs: the engine whose page was entered last
-    if (bt.focus_seq != gv.seen_bt) { gv.seen_bt = bt.focus_seq; gv.focus_acid = false; }
-    if (ac.focus_seq != gv.seen_ac) { gv.seen_ac = ac.focus_seq; gv.focus_acid = true; }
+    // who has the knobs: whichever page was entered last
+    if (bt.focus_seq != gv.seen_bt) { gv.seen_bt = bt.focus_seq; gv.focus = GV_F_DRUMS; }
+    if (ac.focus_seq != gv.seen_ac) { gv.seen_ac = ac.focus_seq; gv.focus = GV_F_ACID; }
+    if (gv.mix_seq != gv.seen_mix)  { gv.seen_mix = gv.mix_seq;  gv.focus = GV_F_MIX; }
+
+    // the Mix page's faders on K5..K7 (CATCH: a knob picks a fader up when it crosses it)
+    {
+        static cvmed_t s_med[8];
+        int cvm[8];
+        for (int k = 0; k < 8; k++) cvm[k] = cvmed_step(&s_med[k], io->cv[k]);
+        { int cs = clock_core_src(); gv.mtx.skip_src = (cs >= 0 && cs <= 7) ? (int8_t)cs : -1; }
+        if (gv.settle > 0) { gv.settle--; cvmtx_rearm(&gv.mtx); }
+        for (int d = 0; d < GVM_N; d++) {
+            cvmtx_hold(&gv.mtx, d, gv.focus != GV_F_MIX);
+            cvmtx_set_base(&gv.mtx, d, (float)gv.level[d] / 127.0f);
+        }
+        cvmtx_track(&gv.mtx, cvm);
+        for (int d = 0; d < GVM_N; d++) { float k; if (cvmtx_abs(&gv.mtx, d, &k)) gv.level[d] = (uint8_t)(k * 127.0f + 0.5f); }
+    }
 
     float l[N], r[N], mix[N];
-    bt_engine_block(l, r, io, true, !gv.focus_acid);     // TR1 = run/stop, taken by the drums...
-    ac.run = bt.run;                                     // ...and the line follows
+    bt_engine_block(l, r, io, true, gv.focus == GV_F_DRUMS);   // TR1 = run/stop, taken by the drums...
+    ac.run = bt.run;                                           // ...and the line follows
     ac.swing = bt.swing;
-    ac_engine_block(mix, io, false, gv.focus_acid);
-    const float g = (float)gv.acid_level * (float)gv.acid_level * (1.0f / 10000.0f);
-    for (int f = 0; f < N; f++) { float a = mix[f] * g; l[f] += a; r[f] += a; }
+    ac_engine_block(mix, io, false, gv.focus == GV_F_ACID);
+    const float sq = 1.0f / 10000.0f;
+    const float gm = (float)gv.level[GVM_MASTER] * (float)gv.level[GVM_MASTER] * sq;
+    const float gd = (float)gv.level[GVM_DRUMS] * (float)gv.level[GVM_DRUMS] * sq * gm;
+    const float ga = (float)gv.level[GVM_ACID] * (float)gv.level[GVM_ACID] * sq * gm;
+    float pk = gv.peak * 32767.0f;
+    for (int f = 0; f < N; f++) {
+        float a = mix[f] * ga, x = l[f] * gd + a, y = r[f] * gd + a, m;
+        m = x < 0 ? -x : x; if (m > pk) pk = m;
+        m = y < 0 ? -y : y; if (m > pk) pk = m;
+        l[f] = x; r[f] = y;
+    }
+    gv.peak = pk * (1.0f / 32767.0f);
     bt_out_block(l, r, out);                             // FX1 > FX2 > limiter
 }
 
@@ -68,7 +102,9 @@ static cJSON *groove_preset_save(void)
     cJSON *o = cJSON_CreateObject();
     cJSON_AddItemToObject(o, "drums", machine_beats.preset_save());
     cJSON_AddItemToObject(o, "acid", machine_acid.preset_save());
-    cJSON_AddNumberToObject(o, "alvl", gv.acid_level);
+    cJSON_AddNumberToObject(o, "dlvl", gv.level[GVM_DRUMS]);
+    cJSON_AddNumberToObject(o, "alvl", gv.level[GVM_ACID]);
+    cJSON_AddNumberToObject(o, "mlvl", gv.level[GVM_MASTER]);
     return o;
 }
 
@@ -78,8 +114,11 @@ static void groove_preset_load(const cJSON *node)
     const cJSON *j;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "drums"))) machine_beats.preset_load(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "acid")))  machine_acid.preset_load(j);
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "alvl")) && cJSON_IsNumber(j))
-        gv.acid_level = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 127 ? 127 : j->valueint);
+    static const char *const k[GVM_N] = { "dlvl", "alvl", "mlvl" };
+    for (int d = 0; d < GVM_N; d++)
+        if ((j = cJSON_GetObjectItemCaseSensitive(node, k[d])) && cJSON_IsNumber(j))
+            gv.level[d] = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 127 ? 127 : j->valueint);
+    cvmtx_rearm(&gv.mtx);
 }
 
 extern const machine_ui_t groove_menu_ui;

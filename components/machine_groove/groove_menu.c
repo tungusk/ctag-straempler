@@ -2,6 +2,7 @@
 // long-press walk: jumps to the four pages underneath, and the settings that
 // belong to the pair rather than to either engine.
 #include <stdio.h>
+#include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "menusys.h"
@@ -19,20 +20,20 @@
 #include "machine_acid.h"
 #include "beats_priv.h"
 #include "acid_priv.h"
+#include "knobstrip.h"
 #include "groove_priv.h"
 
-enum { H_DRUMS = 0, H_LINE, H_DSETUP, H_ASETUP, H_KIT, H_ALVL, H_SWING, H_RUN, H_CLK, H_N };
+enum { H_DRUMS = 0, H_LINE, H_MIX, H_DSETUP, H_ASETUP, H_KIT, H_SWING, H_RUN, H_CLK, H_N };
 static const setup_item_t gv_items[H_N] = {
-    {"Drum Grid", ST_ACTION}, {"Acid Line", ST_ACTION}, {"Drum Setup", ST_ACTION}, {"Acid Setup", ST_ACTION},
-    {"Kit", ST_TOGGLE}, {"Acid Level", ST_RANGE}, {"Swing", ST_RANGE}, {"Run", ST_TOGGLE}, {"Clock Src", ST_TOGGLE},
+    {"Drum Grid", ST_ACTION}, {"Acid Line", ST_ACTION}, {"Mixer", ST_ACTION}, {"Drum Setup", ST_ACTION}, {"Acid Setup", ST_ACTION},
+    {"Kit", ST_TOGGLE}, {"Swing", ST_RANGE}, {"Run", ST_TOGGLE}, {"Clock Src", ST_TOGGLE},
 };
 
 static void gv_val(int i, char *v, size_t n)
 {
     switch (i) {
-        case H_DRUMS: case H_LINE: case H_DSETUP: case H_ASETUP: snprintf(v, n, ">"); break;
+        case H_DRUMS: case H_LINE: case H_MIX: case H_DSETUP: case H_ASETUP: snprintf(v, n, ">"); break;
         case H_KIT:   snprintf(v, n, "%s", bt_kit_name(bt.kit)); break;
-        case H_ALVL:  snprintf(v, n, "%d", gv.acid_level); break;
         case H_SWING: snprintf(v, n, "%d%%", 50 + bt.swing / 4); break;
         case H_RUN:   snprintf(v, n, "%s", bt.run ? "ON" : "OFF"); break;
         case H_CLK:   snprintf(v, n, "%s", clock_source_name(clock_core_src())); break;
@@ -44,7 +45,6 @@ static void gv_adj(int i, int dir)
     int v;
     switch (i) {
         case H_KIT:   bt.kit = bt.kit ? BT_808 : BT_909; break;
-        case H_ALVL:  v = gv.acid_level + dir * 2; gv.acid_level = (uint8_t)(v < 0 ? 0 : v > 127 ? 127 : v); break;
         case H_SWING: v = bt.swing + dir * 4; bt.swing = (uint8_t)(v < 0 ? 0 : v > 100 ? 100 : v); break;
         case H_RUN:   bt.run = !bt.run; break;
         case H_CLK:   clock_ui_cycle_src(dir); break;
@@ -56,6 +56,7 @@ static int gv_action(int i)
     switch (i) {
         case H_DRUMS:  return M_BEATS_LIVE;
         case H_LINE:   return M_ACID_LIVE;
+        case H_MIX:    return M_GROOVE_MIX;
         case H_DSETUP: return M_BEATS_SETUP;
         case H_ASETUP: return M_ACID_SETUP;
     }
@@ -76,12 +77,121 @@ static int groove_hub_handler(int it_id, int event, void *ev_data)
     return setup_menu_event(&gv_setup, event);
 }
 
+// ---- Mix: three faders, a peak meter, the knobs on K5..K7 --------------------
+static const char *const k_ch[GVM_N] = { "Drums", "303", "Master" };
+static const color_t k_ch_col[GVM_N] = { {235, 90, 60}, {120, 220, 60}, {225, 228, 235} };
+static kstrip_t s_strip;
+static unsigned s_ch_sig[GVM_N];
+static int s_meter_w = -1; static int s_meter_hold = 0, s_hold_n = 0;
+#define MX_X 70
+#define MX_W 200
+#define MX_Y0 62
+#define MX_RH 34
+#define MT_Y 30
+
+static void mix_fader(int d, bool force)
+{
+    unsigned sig = gv.level[d] * 4u + (d == gv.sel ? 1u : 0u);
+    if (!force && sig == s_ch_sig[d]) return;
+    s_ch_sig[d] = sig;
+    int y = MX_Y0 + d * MX_RH;
+    bool sel = d == gv.sel;
+    TFT_fillRect(0, y, _width, MX_RH - 4, TFT_BLACK);
+    TFT_setFont(DEF_SMALL_FONT, NULL);
+    _bg = TFT_BLACK; _fg = sel ? TFT_WHITE : (color_t){150, 154, 165};
+    TFT_print((char *)k_ch[d], 8, y + 8);
+    char b[8]; snprintf(b, sizeof(b), "%d", gv.level[d]);
+    TFT_print(b, _width - 8 - TFT_getStringWidth(b), y + 8);
+    TFT_setFont(DEFAULT_FONT, NULL);
+    if (sel) TFT_fillRect(0, y + 2, 3, MX_RH - 10, k_ch_col[d]);
+    TFT_fillRect(MX_X, y + 6, MX_W, 14, (color_t){34, 35, 40});
+    int w = gv.level[d] * MX_W / 127;
+    color_t c = k_ch_col[d];
+    if (!sel) c = (color_t){ (uint8_t)(c.r * 5 / 9), (uint8_t)(c.g * 5 / 9), (uint8_t)(c.b * 5 / 9) };
+    if (w > 0) TFT_fillRect(MX_X, y + 6, w, 14, c);
+    TFT_fillRect(MX_X + 100 * MX_W / 127, y + 3, 1, 20, (color_t){120, 122, 130});     // unity
+}
+
+// peak since the last tick, before the limiter: the bar turns amber where the
+// limiter starts to bend (~-3 dBFS) and red at full scale; a tick holds the max
+static void mix_meter(bool force)
+{
+    float p = gv.peak; gv.peak = 0.0f;
+    int w = (int)(p * (float)(MX_W * 4 / 5));          // full scale at 80 % of the width
+    if (w > MX_W) w = MX_W;
+    if (w >= s_meter_hold) { s_meter_hold = w; s_hold_n = 6; } else if (s_hold_n > 0 && --s_hold_n == 0) s_meter_hold = w;
+    if (!force && w == s_meter_w) return;
+    s_meter_w = w;
+    int fs = MX_W * 4 / 5, kn = fs * 7 / 10;
+    TFT_fillRect(MX_X, MT_Y, MX_W, 12, (color_t){34, 35, 40});
+    int g = w < kn ? w : kn;
+    if (g > 0) TFT_fillRect(MX_X, MT_Y, g, 12, (color_t){40, 200, 90});
+    if (w > kn) TFT_fillRect(MX_X + kn, MT_Y, (w < fs ? w : fs) - kn, 12, (color_t){230, 170, 40});
+    if (w > fs) TFT_fillRect(MX_X + fs, MT_Y, w - fs, 12, (color_t){235, 60, 50});
+    TFT_fillRect(MX_X + fs, MT_Y - 3, 1, 18, (color_t){200, 200, 205});
+    if (s_meter_hold > 2) TFT_fillRect(MX_X + s_meter_hold - 2, MT_Y, 2, 12, TFT_WHITE);
+}
+
+static void mix_strip(void)
+{
+    kstrip_cell_t c[KSTRIP_N];
+    memset(c, 0, sizeof(c));
+    for (int d = 0; d < GVM_N; d++) {
+        snprintf(c[d].label, sizeof(c[d].label), "%s", k_ch[d]);
+        snprintf(c[d].val, sizeof(c[d].val), "%d", gv.level[d]);
+        c[d].v01 = (float)gv.level[d] / 127.0f;
+        c[d].knob01 = gv.mtx.pos01[d];
+        c[d].live = gv.mtx.live[d];
+    }
+    kstrip_draw(&s_strip, 240 - KSTRIP_H, c, (color_t){225, 228, 235});
+}
+
+static int groove_mix_handler(int it_id, int event, void *ev_data)
+{
+    (void)it_id; (void)ev_data;
+    int v;
+    switch (event) {
+        case EV_ENTERED_MENU:
+            gv.mix_seq++;
+            TFT_resetclipwin(); TFT_fillScreen(TFT_BLACK);
+            TFT_setFont(DEF_SMALL_FONT, NULL); _bg = TFT_BLACK; _fg = TFT_WHITE;
+            TFT_print("Groove mix", 4, 2);
+            _fg = (color_t){150, 154, 165}; TFT_print("out", 8, MT_Y);
+            TFT_setFont(DEFAULT_FONT, NULL);
+            s_meter_hold = 0;
+            for (int d = 0; d < GVM_N; d++) mix_fader(d, true);
+            mix_meter(true);
+            kstrip_reset(&s_strip); mix_strip();
+            break;
+        case EV_FWD: case EV_BWD:
+            v = gv.level[gv.sel] + (event == EV_FWD ? 2 : -2);
+            gv.level[gv.sel] = (uint8_t)(v < 0 ? 0 : v > 127 ? 127 : v);
+            cvmtx_rearm_dest(&gv.mtx, gv.sel);          // the encoder took it: the knob picks up again
+            mix_fader(gv.sel, false); mix_strip();
+            break;
+        case EV_SHORT_PRESS: {
+            int o = gv.sel; gv.sel = (gv.sel + 1) % GVM_N;
+            mix_fader(o, false); mix_fader(gv.sel, false);
+            break;
+        }
+        case EV_TIMER_REPEATING_FAST:
+        case EV_TIMER_REPEATING_SLOW:
+            for (int d = 0; d < GVM_N; d++) mix_fader(d, false);
+            mix_meter(false); mix_strip();
+            break;
+        case EV_LONG_PRESS: return M_GROOVE_HUB;
+        default: break;
+    }
+    return 0;
+}
+
 static void groove_register_pages(void *menusys)
 {
     menusys_t *_ms = (menusys_t *)menusys;
     machine_beats.ui->register_pages(menusys);      // the grid, its Setup and FX pages
     machine_acid.ui->register_pages(menusys);       // the line, its Setup and matrix
     menusys_new_item(_ms, M_GROOVE_HUB); menusys_item_set_default_cb(_ms, M_GROOVE_HUB, groove_hub_handler);
+    menusys_new_item(_ms, M_GROOVE_MIX); menusys_item_set_default_cb(_ms, M_GROOVE_MIX, groove_mix_handler);
 }
 
 static int groove_main_event(int event, void *ev_data)
@@ -98,13 +208,13 @@ static int groove_main_event(int event, void *ev_data)
     return 0;
 }
 
-static const char *const groove_main_items[] = {"Drums", "Acid", "Groove"};
-static const int groove_main_targets[] = {M_BEATS_LIVE, M_ACID_LIVE, M_GROOVE_HUB};
+static const char *const groove_main_items[] = {"Drums", "Acid", "Mix", "Groove"};
+static const int groove_main_targets[] = {M_BEATS_LIVE, M_ACID_LIVE, M_GROOVE_MIX, M_GROOVE_HUB};
 
 const machine_ui_t groove_menu_ui = {
     .main_items = groove_main_items,
     .main_targets = groove_main_targets,
-    .n_main = 3,
+    .n_main = 4,
     .register_pages = groove_register_pages,
     .main_event = groove_main_event,
     .boot_target = M_BEATS_LIVE,

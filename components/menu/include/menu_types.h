@@ -90,6 +90,7 @@ typedef enum{
     M_ACID_SETUP,
     M_ACID_MATRIX,
     M_GROOVE_HUB,
+    M_GROOVE_MIX,
     M_STUB_HOME,
     M_SETTINGS,
     M_SETTINGS_INPUT,
