@@ -5,6 +5,8 @@
 //   drum grid > acid line > hub > drum grid
 // and the four knobs belong to whichever of the two you were last looking at.
 #include <string.h>
+#include <stdio.h>
+#include "soc/soc_memory_layout.h"
 #include "freertos/FreeRTOS.h"
 #include "esp_log.h"
 #include "cJSON.h"
@@ -40,7 +42,13 @@ static esp_err_t groove_start(void)
     for (int d = 0; d < GVM_N; d++) cvmtx_set_takeover(&gv.mtx, d, CVM_TK_CATCH);
     gv.settle = 350;
     gv.up = true;
-    audio_status_set_voices("groove", "");
+    {   // where the engines' state landed: I = internal RAM, P = PSRAM (slow for per-sample DSP)
+        static char w[24];
+        snprintf(w, sizeof(w), "808%c 909%c A%c B%c",
+                 esp_ptr_external_ram(bt.k808) ? 'P' : 'I', esp_ptr_external_ram(bt.k909) ? 'P' : 'I',
+                 esp_ptr_external_ram(ac.v[0]) ? 'P' : 'I', esp_ptr_external_ram(ac.v[1]) ? 'P' : 'I');
+        audio_status_set_voices("groove", w);
+    }
     return ESP_OK;
 }
 

@@ -171,6 +171,13 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
     }
 
     for (int v = 0; v < AC_VOICES; v++) {
+        // a muted line costs nothing once its last note has rung out (~1 s)
+        static int s_quiet[AC_VOICES];
+        if (ac.mute[v] && !ac.sounding[v]) { if (s_quiet[v] < 700) s_quiet[v]++; } else s_quiet[v] = 0;
+        if (s_quiet[v] >= 700) {
+            if (v == 0) for (int f = 0; f < N; f++) if (ev[f] >= 0) ac.step = ev[f];
+            continue;
+        }
         int done = 0;
         for (int f = 0; f < N; f++) {
             if (ev[f] >= 0) {
