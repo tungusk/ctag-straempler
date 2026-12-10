@@ -13,7 +13,7 @@
 //   RV_PLATE    bright, dense, classic plate sheen
 //   RV_SHIMMER  hall + octave-up feedback blooming upward
 //
-// Ownership: all delay lines live in ONE PSRAM slab (~170 KB float),
+// Ownership: all delay lines live in ONE PSRAM slab (~43 KB: int16, half-rate tank),
 // allocated by reverb_init and touched only from the audio task via
 // reverb_block_i32. Hosts drop it into their output stage AFTER the filter;
 // wet/dry is equal-power and performable. reverb_set_* are UI-task-safe
@@ -29,10 +29,12 @@ typedef enum {
 } rv_mode_t;
 
 // one delay line inside the slab: base capacity, live length (size-scaled)
-typedef struct { float *buf; int cap, len, w; } rv_line_t;
+// Lines are INT16 at half scale (2026-12-10): the reverb's cost is PSRAM cache traffic,
+// not arithmetic (~27 read/write streams through a 32 KB cache), and 2-byte samples halve it.
+typedef struct { int16_t *buf; int cap, len, w; } rv_line_t;
 
 typedef struct {
-    float *slab;                // PSRAM, all lines carved from here
+    int16_t *slab;              // PSRAM, all lines carved from here
     // input conditioning
     rv_line_t pre;              // predelay
     float in_lp;                // input bandwidth one-pole state
@@ -41,6 +43,7 @@ typedef struct {
     rv_line_t ap_a1, d_a1, ap_a2, d_a2;
     rv_line_t ap_b1, d_b1, ap_b2, d_b2;
     float damp_a, damp_b;       // damping LPF states
+    float y_l, y_r, xz1, xz2;   // half-rate tank: last output pair, input history
     // shimmer: octave-up dual-head granular on the tank feed
     rv_line_t shim;             // shifter window
     float shim_pos;             // read phase (two heads at +N/2)
