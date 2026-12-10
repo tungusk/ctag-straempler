@@ -190,11 +190,11 @@ static const setup_item_t bt_setup_items[] = {
     {"Kit", ST_TOGGLE}, {"Level", ST_RANGE}, {"Swing", ST_RANGE}, {"Track", ST_TOGGLE},
     {"Pot 1", ST_RANGE}, {"Pot 2", ST_RANGE}, {"Pot 3", ST_RANGE}, {"Pot 4", ST_RANGE}, {"Pot 5", ST_RANGE},
     {"Pot 6", ST_RANGE}, {"Pot 7", ST_RANGE}, {"Pot 8", ST_RANGE}, {"Pot 9", ST_RANGE}, {"Pot 10", ST_RANGE}, {"Pot 11", ST_RANGE},
-    {"FX1", ST_ACTION}, {"FX2", ST_ACTION}, {"FX3 Reverb", ST_ACTION},
+    {"FX1", ST_ACTION}, {"FX2", ST_ACTION},
     {"Run", ST_TOGGLE}, {"Clock Src", ST_TOGGLE}, {"Clear Track", ST_TOGGLE},
 };
 #define BT_ROW_FX    (BT_ROW_POT0 + BT_NPOT)
-#define BT_ROW_RUN   (BT_ROW_FX + 3)
+#define BT_ROW_RUN   (BT_ROW_FX + 2)
 #define BT_ROW_CLK   (BT_ROW_RUN + 1)
 #define BT_ROW_CLEAR (BT_ROW_RUN + 2)
 
@@ -213,7 +213,7 @@ static void bt_setup_val(int i, char *v, size_t n)
         else snprintf(v, n, "%s %d", p->name, bt_get(kit, t, i - BT_ROW_POT0));
         return;
     }
-    if (i >= BT_ROW_FX && i < BT_ROW_FX + 3) { snprintf(v, n, "%s >", fxrack_slot_name(&bt_rk, i - BT_ROW_FX)); return; }
+    if (i >= BT_ROW_FX && i < BT_ROW_FX + 2) { snprintf(v, n, "%s >", fxrack_slot_name(&bt_rk, i - BT_ROW_FX)); return; }
     if (i == BT_ROW_RUN)   snprintf(v, n, "%s", bt.run ? "ON" : "OFF");
     if (i == BT_ROW_CLK)   snprintf(v, n, "%s", clock_source_name(clock_core_src()));
     if (i == BT_ROW_CLEAR) snprintf(v, n, "%s", t == BT_TRACKS ? "all" : bt_track_name(kit, t));
@@ -255,7 +255,7 @@ static void btfx_rebuild(void)
 {
     s_fx_n = fxrack_menu_rows(&bt_rk, s_cur_slot, s_fx_items, s_fx_param);
     bt_fx.n = s_fx_n;
-    bt_fx.title = s_cur_slot == 0 ? "Beats FX1" : s_cur_slot == 1 ? "Beats FX2" : "Beats FX3";
+    bt_fx.title = s_cur_slot == 0 ? "Beats FX1" : "Beats FX2";
     if (bt_fx.sel >= s_fx_n) bt_fx.sel = s_fx_n - 1;
     if (bt_fx.sel < 0) bt_fx.sel = 0;
 }
@@ -285,7 +285,7 @@ static int beats_fx_handler(int it_id, int event, void *ev_data)
 }
 static int bt_setup_action(int i)
 {
-    if (i >= BT_ROW_FX && i < BT_ROW_FX + 3) { s_cur_slot = i - BT_ROW_FX; return M_BEATS_FX; }
+    if (i >= BT_ROW_FX && i < BT_ROW_FX + 2) { s_cur_slot = i - BT_ROW_FX; return M_BEATS_FX; }
     return 0;
 }
 

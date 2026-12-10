@@ -269,10 +269,13 @@ static void beats_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_B
         out[f * 2 + 1] = (int32_t)b * 65536;
     }
     bt.peak = pk * (1.0f / 32767.0f);
-    // FX1 > FX2 > reverb, synced effects on the clock's tempo
+    // FX1 > FX2, synced effects on the clock's tempo. NO reverb here (Arlo,
+    // 2026-12-09): the shared reverb costs ~500 us a block, a third of the
+    // budget, and Beats with it sat at the edge. The rack still holds a reverb
+    // struct (its serializer wants one); it stays off.
     { const clockin_t *c = clock_core();
       bt_rk.bpm = (c->clk.locked && clock_core_src() != CLK_SRC_OFF) ? clock_core_beat_bpm() : 0.0f; }
-    fxrack_process_i32(&bt_rk, out, N);
+    fxrack_process_gen_i32(&bt_rk, out, N);
 }
 
 // ---- preset ---------------------------------------------------------------
@@ -336,6 +339,7 @@ static void beats_preset_load(const cJSON *node)
         bt.swing = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 100 ? 100 : j->valueint);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "run")) && cJSON_IsBool(j)) bt.run = cJSON_IsTrue(j);
     fxrack_load(&bt_rk, node);
+    bt.rv.mode = RV_OFF;
 }
 
 extern const machine_ui_t beats_menu_ui;
