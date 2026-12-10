@@ -10,8 +10,11 @@
 #include "soc/soc_memory_layout.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_timer.h"
+#define GV_T() esp_timer_get_time()
 #else
 #define esp_ptr_external_ram(p) 0
+#define GV_T() 0
 #endif
 #include "freertos/FreeRTOS.h"
 #include "esp_log.h"
@@ -48,7 +51,7 @@ static esp_err_t groove_start(void)
     gv.level[GVM_MASTER] = 80;                 // headroom: the two parts' peaks can land together
     cvmtx_init(&gv.mtx, k_mix_labels, GVM_N, k_mix_defaults);
     for (int d = 0; d < GVM_N; d++) cvmtx_set_takeover(&gv.mtx, d, CVM_TK_CATCH);
-    gv.settle = 350;
+    gv.settle = 90;
     gv.up = true;
     {   // where the engines' state landed: I = internal RAM, P = PSRAM (slow for per-sample DSP)
         static char w[24];
@@ -78,8 +81,11 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     if (ac.focus_seq != gv.seen_ac) { gv.seen_ac = ac.focus_seq; gv.focus = GV_F_ACID; }
     if (gv.mix_seq != gv.seen_mix)  { gv.seen_mix = gv.mix_seq;  gv.focus = GV_F_MIX; }
 
+    int64_t t0 = GV_T();
+    gv.blocks++;
     // the Mix page's faders on K5..K7 (CATCH: a knob picks a fader up when it crosses it)
-    {
+    static uint8_t s_ctl;
+    if ((s_ctl++ & 3) == 0) {                            // control rate, as the engines
         static cvmed_t s_med[8];
         int cvm[8];
         for (int k = 0; k < 8; k++) cvm[k] = cvmed_step(&s_med[k], io->cv[k]);
@@ -97,10 +103,13 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     { static int n; if (++n >= 64) { n = 0; gv.stack_free = (int)uxTaskGetStackHighWaterMark(NULL); } }
 #endif
     float l[N], r[N], mix[N];
+    int64_t t1 = GV_T();
     bt_engine_block(l, r, io, true, gv.focus == GV_F_DRUMS);   // TR1 = run/stop, taken by the drums...
+    int64_t t2 = GV_T();
     ac.run = bt.run;                                           // ...and the line follows
     ac.swing = bt.swing;
     ac_engine_block(mix, io, false, gv.focus == GV_F_ACID);
+    int64_t t3 = GV_T();
     const float sq = 1.0f / 10000.0f;
     const float gm = (float)gv.level[GVM_MASTER] * (float)gv.level[GVM_MASTER] * sq;
     const float gd = (float)gv.level[GVM_DRUMS] * (float)gv.level[GVM_DRUMS] * sq * gm;
@@ -114,6 +123,8 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     }
     gv.peak = pk * (1.0f / 32767.0f);
     bt_out_block(l, r, out);                             // FX1 > FX2 > limiter
+    {   int64_t t4 = GV_T(); uint32_t d[4] = { (uint32_t)(t1 - t0), (uint32_t)(t2 - t1), (uint32_t)(t3 - t2), (uint32_t)(t4 - t3) };
+        for (int i = 0; i < 4; i++) gv.t_us[i] += ((int32_t)(d[i] * 256u) - (int32_t)gv.t_us[i]) / 256; }   // x256, ~0.2 s average
 }
 
 static cJSON *groove_preset_save(void)
@@ -124,7 +135,13 @@ static cJSON *groove_preset_save(void)
     cJSON_AddNumberToObject(o, "dlvl", gv.level[GVM_DRUMS]);
     cJSON_AddNumberToObject(o, "alvl", gv.level[GVM_ACID]);
     cJSON_AddNumberToObject(o, "mlvl", gv.level[GVM_MASTER]);
-    cJSON_AddNumberToObject(o, "stk", gv.stack_free);          // audio task stack never-used bytes (diagnostic)
+    cJSON_AddBoolToObject(o, "lite", ac.lite);
+    cJSON_AddNumberToObject(o, "stk", gv.stack_free);
+    cJSON_AddNumberToObject(o, "blk", (double)gv.blocks);
+#ifdef ESP_PLATFORM
+    cJSON_AddNumberToObject(o, "tms", (double)(esp_timer_get_time() / 1000));
+#endif
+    { int t[4]; for (int i = 0; i < 4; i++) t[i] = (int)(gv.t_us[i] / 256u); cJSON_AddItemToObject(o, "tus", cJSON_CreateIntArray(t, 4)); }          // audio task stack never-used bytes (diagnostic)
     return o;
 }
 
@@ -138,6 +155,7 @@ static void groove_preset_load(const cJSON *node)
     for (int d = 0; d < GVM_N; d++)
         if ((j = cJSON_GetObjectItemCaseSensitive(node, k[d])) && cJSON_IsNumber(j))
             gv.level[d] = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 127 ? 127 : j->valueint);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "lite")) && cJSON_IsBool(j)) ac.lite = cJSON_IsTrue(j);
     cvmtx_rearm(&gv.mtx);
 }
 

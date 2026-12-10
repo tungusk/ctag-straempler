@@ -173,8 +173,12 @@ void bt_engine_block(float *l, float *r, const machine_io_t *io, bool tr1, bool 
     const int kit = bt.kit == BT_909;
 
     // pot changes from the UI: at most 8 a block (a preset load is ~90 a kit),
-    // the switches first — a track's knobs edit the sound its switch selects
-    {
+    // the switches first — a track's knobs edit the sound its switch selects.
+    // CONTROL RATE: this and the knobs run every 4th block (~345 Hz). A block is
+    // 726 us and the loop needs ~180 of it outside the machine (measured 12-10).
+    static uint8_t s_ctl;
+    const bool ctl = (s_ctl++ & 3) == 0;
+    if (ctl) {
         int budget = 8;
         for (int k = 0; k < BT_KITS && budget > 0; k++)
             for (int pass = 0; pass < 2 && budget > 0; pass++)
@@ -195,7 +199,7 @@ void bt_engine_block(float *l, float *r, const machine_io_t *io, bool tr1, bool 
 
     // the four knobs on the cursor track's first four pots
     if (!knobs) bt.knob_key = -2;                 // away: pick up afresh on return
-    else {
+    else if (ctl) {
         static cvmed_t s_med[8];
         int cvm[8];
         for (int k = 0; k < 8; k++) cvm[k] = cvmed_step(&s_med[k], io->cv[k]);
@@ -204,7 +208,7 @@ void bt_engine_block(float *l, float *r, const machine_io_t *io, bool tr1, bool 
         // a new target: pick up afresh. And not at once — at start the conditioned
         // knob readings climb from zero to where the knobs sit, crossing every
         // value on the way, which CATCH would take for a pick-up
-        if (key != bt.knob_key) { if (bt.knob_key == -1) bt.knob_settle = 350; bt.knob_key = key; cvmtx_rearm(&bt.mtx); }
+        if (key != bt.knob_key) { if (bt.knob_key == -1) bt.knob_settle = 90; bt.knob_key = key; cvmtx_rearm(&bt.mtx); }
         if (bt.knob_settle > 0) { bt.knob_settle--; cvmtx_rearm(&bt.mtx); }
         { int cs = clock_core_src(); bt.mtx.skip_src = (cs >= 0 && cs <= 7) ? (int8_t)cs : -1; }
         for (int d = 0; d < 4; d++) {
@@ -244,7 +248,14 @@ void bt_engine_block(float *l, float *r, const machine_io_t *io, bool tr1, bool 
         // swing: an off 16th (odd step) is due only once the clock is `sw` of a step past it
         const double sw = (double)bt.swing * 0.005;
         if (!bt.have_idx) { bt.last_idx = (int64_t)floor(pos) - (pos - floor(pos) < 0.02 ? 1 : 0); bt.have_idx = true; }
-        for (int f = 0; f < N; f++) {
+        // doubles are SOFTWARE on this CPU: search frame by frame only in a block
+        // whose last frame is on a new step (see acid.c)
+        bool search = true;
+        {   double qe = pos + inc * (double)(N - 1), fe = floor(qe);
+            int64_t ie = (int64_t)fe;
+            if ((ie & 1) && qe - fe < sw) ie--;
+            if (ie == bt.last_idx) search = false; }
+        for (int f = 0; search && f < N; f++) {
             double q = pos + inc * (double)f, fl = floor(q);
             int64_t idx = (int64_t)fl;
             if ((idx & 1) && q - fl < sw) idx--;

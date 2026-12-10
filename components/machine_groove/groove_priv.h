@@ -16,6 +16,8 @@ typedef struct {
     int settle;                     // blocks before a knob may pick a fader up
     volatile float peak;            // mix peak after the master, before the limiter (1.0 = full scale); UI clears
     volatile int stack_free;        // audio task stack high-water mark, bytes (diagnostic)
+    volatile uint32_t t_us[4];      // smoothed cost: mixer knobs / drums / 303 / out+rack (diagnostic)
+    volatile uint32_t blocks;       // process() calls since start (diagnostic: 1378.1/s when on time)
     int sel;                        // Mix page: the fader the encoder turns
 } groove_state_t;
 

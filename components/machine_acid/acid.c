@@ -112,6 +112,9 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
     }
 
     // knobs + CV through the shared matrix, then the pots that moved go to the voices
+    // CONTROL RATE: every 4th block (~345 Hz) — see beats.c
+    static uint8_t s_ctl;
+    if ((s_ctl++ & 3) == 0) {
     static cvmed_t s_med[8];
     int cvm[8];
     for (int k = 0; k < 8; k++) cvm[k] = cvmed_step(&s_med[k], io->cv[k]);
@@ -135,6 +138,7 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
         for (int i = 0; i < AC_POTS && i < bass303_nparams(); i++)
             if (eff[i] != ac.applied[v][i]) { bass303_set(ac.v[v], i, eff[i]); ac.applied[v][i] = (uint8_t)eff[i]; }
     }
+    }
 
     // TR1 = run / stop, TR2 = a new line for the selected voice
     static uint8_t prev_trig = 0x03;
@@ -157,7 +161,15 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
         ac.step_frames = (int)(1.0 / inc);
         if (!ac.have_idx) { ac.last_idx = (int64_t)floor(pos) - (pos - floor(pos) < 0.02 ? 1 : 0); ac.have_idx = true; }
         const double sw = (double)ac.swing * 0.005;      // an off 16th waits `sw` of a step
-        for (int f = 0; f < N; f++) {
+        // doubles are SOFTWARE on this CPU (~150 us a block for this loop): look at
+        // the block's last frame first, and search frame by frame only when a step
+        // boundary falls inside the block
+        bool search = true;
+        {   double qe = pos + inc * (double)(N - 1), fe = floor(qe);
+            int64_t ie = (int64_t)fe;
+            if ((ie & 1) && qe - fe < sw) ie--;
+            if (ie == ac.last_idx) search = false; }
+        for (int f = 0; search && f < N; f++) {
             double q = pos + inc * (double)f, fl = floor(q);
             int64_t idx = (int64_t)fl;
             if ((idx & 1) && q - fl < sw) idx--;
