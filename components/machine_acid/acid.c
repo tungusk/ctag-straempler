@@ -154,7 +154,7 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
         was_run = ac.run; ac.have_idx = false;
         if (!ac.run) { ac.step = -1; for (int v = 0; v < AC_VOICES; v++) { bass303_all_off(ac.v[v]); ac.sounding[v] = false; ac.off_in[v] = 0; } }
     }
-    if (pressed & 2) ac.regen |= (uint8_t)(1u << (ac.sel & 1));
+    if ((pressed & 2) && !ac.host_tr2_off) ac.regen |= (uint8_t)(1u << (ac.sel & 1));
 
     float tmp[N];
     int ev[N];                                       // step to fire at frame f, -1 = none

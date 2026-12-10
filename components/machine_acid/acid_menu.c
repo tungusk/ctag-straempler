@@ -146,15 +146,15 @@ static void draw_header(bool force)
     bool lk = c->clk.locked && clock_core_src() != CLK_SRC_OFF;
     int bpm = lk ? (int)(clock_core_beat_bpm() + 0.5f) : 0;
     const tb3po_cfg_t *g = &ac.line[ac.sel].gen;
-    unsigned sig = (ac.run ? 1u : 0u) | (lk ? 2u : 0u) | ((unsigned)bpm << 2) | ((unsigned)g->root << 12) | ((unsigned)g->scale << 16) | ((unsigned)ac.sel << 20);
+    unsigned sig = (ac.run ? 1u : 0u) | (lk ? 2u : 0u) | ((unsigned)bpm << 2) | ((unsigned)g->root << 12) | ((unsigned)g->scale << 16) | ((unsigned)ac.sel << 20) | ((unsigned)(uint8_t)ac.host_tag[1] << 21) | ((unsigned)(uint8_t)ac.host_tag[3] << 25);
     if (!force && sig == s_hdr_sig) return;
     s_hdr_sig = sig;
     TFT_setFont(DEF_SMALL_FONT, NULL);
     _bg = TFT_BLACK;
     TFT_fillRect(0, 0, _width, LANE_Y0 - 8, _bg);
-    char b[40];
+    char b[56];
     _fg = TFT_WHITE;
-    snprintf(b, sizeof(b), "Acid  %s: %s %s", ac.sel ? "B" : "A", k_notes[g->root % 12], TB3PO_SCALE_NAMES[g->scale % TB3PO_NSCALES]);
+    snprintf(b, sizeof(b), "Acid  %s: %s %s  %s", ac.sel ? "B" : "A", k_notes[g->root % 12], TB3PO_SCALE_NAMES[g->scale % TB3PO_NSCALES], ac.host_tag);
     TFT_print(b, 4, 2);
     if (!ac.run)      { _fg = (color_t){140, 145, 160}; snprintf(b, sizeof(b), "STOP"); }
     else if (!lk)     { _fg = (color_t){230, 170, 40};  snprintf(b, sizeof(b), "no clock"); }

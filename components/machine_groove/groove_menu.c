@@ -23,16 +23,25 @@
 #include "knobstrip.h"
 #include "groove_priv.h"
 
-enum { H_DRUMS = 0, H_LINE, H_MIX, H_MATRIX, H_DSETUP, H_ASETUP, H_DON, H_AON, H_KIT, H_SWING, H_RUN, H_CLK, H_N };
+enum { H_DRUMS = 0, H_LINE, H_MIX, H_PAT, H_CHAIN, H_NEWBEAT, H_DENS, H_MASTER, H_MATRIX, H_DSETUP, H_ASETUP, H_DON, H_AON, H_KIT, H_SWING, H_RUN, H_CLK, H_N };
 static const setup_item_t gv_items[H_N] = {
-    {"Drum Grid", ST_ACTION}, {"Acid Line", ST_ACTION}, {"Mixer", ST_ACTION}, {"CV Matrix", ST_ACTION}, {"Drum Setup", ST_ACTION}, {"Acid Setup", ST_ACTION},
+    {"Drum Grid", ST_ACTION}, {"Acid Line", ST_ACTION}, {"Mixer", ST_ACTION},
+    {"Pattern", ST_RANGE}, {"Chain", ST_RANGE}, {"New Beat", ST_ACTION}, {"Beat Density", ST_RANGE}, {"Master", ST_ACTION},
+    {"CV Matrix", ST_ACTION}, {"Drum Setup", ST_ACTION}, {"Acid Setup", ST_ACTION},
     {"Drums", ST_TOGGLE}, {"303", ST_TOGGLE}, {"Kit", ST_TOGGLE}, {"Swing", ST_RANGE}, {"Run", ST_TOGGLE}, {"Clock Src", ST_TOGGLE},
 };
 
 static void gv_val(int i, char *v, size_t n)
 {
     switch (i) {
-        case H_DRUMS: case H_LINE: case H_MIX: case H_MATRIX: case H_DSETUP: case H_ASETUP: snprintf(v, n, ">"); break;
+        case H_DRUMS: case H_LINE: case H_MIX: case H_MATRIX: case H_DSETUP: case H_ASETUP: case H_MASTER: snprintf(v, n, ">"); break;
+        case H_PAT:
+            if (gv.pat_next >= 0 && gv.pat_next != gv.pat_cur) snprintf(v, n, "%d > %d", gv.pat_cur + 1, gv.pat_next + 1);
+            else snprintf(v, n, "%d", gv.pat_cur + 1);
+            break;
+        case H_CHAIN: if (gv.chain_len > 1) snprintf(v, n, "1-%d", gv.chain_len); else snprintf(v, n, "OFF"); break;
+        case H_NEWBEAT: snprintf(v, n, "press"); break;
+        case H_DENS:  snprintf(v, n, "%d", gv.beat_dens); break;
         case H_DON:   snprintf(v, n, "%s", gv.part_on[0] ? "ON" : "OFF"); break;
         case H_AON:   snprintf(v, n, "%s", gv.part_on[1] ? "ON" : "OFF"); break;
         case H_KIT:   snprintf(v, n, "%s", bt_kit_name(bt.kit)); break;
@@ -46,6 +55,12 @@ static void gv_adj(int i, int dir)
 {
     int v;
     switch (i) {
+        case H_PAT: {       // asks for it: the change lands on the bar line (at once when stopped)
+            int p = (gv.pat_next >= 0 ? gv.pat_next : gv.pat_cur) + dir;
+            gv.pat_next = (int8_t)(p < 0 ? 0 : p >= GV_PATS ? GV_PATS - 1 : p);
+            break; }
+        case H_CHAIN: v = gv.chain_len + dir; gv.chain_len = (uint8_t)(v < 1 ? 1 : v > GV_PATS ? GV_PATS : v); gv_pat_tag(); break;
+        case H_DENS:  v = gv.beat_dens + dir * 5; gv.beat_dens = (uint8_t)(v < 0 ? 0 : v > 100 ? 100 : v); break;
         case H_DON:   gv.part_on[0] = !gv.part_on[0]; break;
         case H_AON:   gv.part_on[1] = !gv.part_on[1]; break;
         case H_KIT:   bt.kit = bt.kit ? BT_808 : BT_909; break;
@@ -62,6 +77,8 @@ static int gv_action(int i)
         case H_LINE:   return M_ACID_LIVE;
         case H_MIX:    return M_GROOVE_MIX;
         case H_MATRIX: return M_GROOVE_MATRIX;
+        case H_MASTER: return M_GROOVE_MASTER;
+        case H_NEWBEAT: gv_new_beat(); return 0;
         case H_DSETUP: return M_BEATS_SETUP;
         case H_ASETUP: return M_ACID_SETUP;
     }
@@ -83,15 +100,15 @@ static int groove_hub_handler(int it_id, int event, void *ev_data)
 }
 
 // ---- Mix: three faders, a peak meter, the knobs on K5..K7 --------------------
-static const char *const k_ch[GVM_N] = { "Drums", "303", "Master" };
-static const color_t k_ch_col[GVM_N] = { {235, 90, 60}, {120, 220, 60}, {225, 228, 235} };
+static const char *const k_ch[GVM_N] = { "Drums", "303", "Master", "Pump" };
+static const color_t k_ch_col[GVM_N] = { {235, 90, 60}, {120, 220, 60}, {225, 228, 235}, {90, 170, 240} };
 static kstrip_t s_strip;
 static unsigned s_ch_sig[GVM_N];
 static int s_meter_w = -1; static int s_meter_hold = 0, s_hold_n = 0;
 #define MX_X 70
 #define MX_W 200
-#define MX_Y0 62
-#define MX_RH 34
+#define MX_Y0 56
+#define MX_RH 35
 #define MT_Y 30
 
 static void mix_fader(int d, bool force)
@@ -190,6 +207,56 @@ static int groove_mix_handler(int it_id, int event, void *ev_data)
     return 0;
 }
 
+// ---- Master: the X0X bus compressor / pump / filter -------------------------
+static const uint8_t k_mst_row[] = { MST_COMP1, MST_PUMP, MST_PUMPSRC, MST_DJF, MST_LIMIT,
+    MST_THRESH, MST_RATIO, MST_ATTACK, MST_RELEASE, MST_MAKEUP, MST_MIX, MST_MODE, MST_CUTOFF, MST_RESO };
+#define MST_ROWS ((int)sizeof(k_mst_row))
+static const setup_item_t gv_mst_items[MST_ROWS] = {
+    {"Comp", ST_RANGE}, {"Pump", ST_RANGE}, {"Pump By", ST_TOGGLE}, {"DJ Filter", ST_RANGE}, {"Limiter", ST_TOGGLE},
+    {"Threshold", ST_RANGE}, {"Ratio", ST_RANGE}, {"Attack", ST_RANGE}, {"Release", ST_RANGE}, {"Makeup", ST_RANGE},
+    {"Comp Mix", ST_RANGE}, {"Filter", ST_TOGGLE}, {"Cutoff", ST_RANGE}, {"Reso", ST_RANGE},
+};
+static int mst_cur(int p) { return p == MST_PUMP ? gv.level[GVM_PUMP] : gv.mst_want[p] >= 0 ? gv.mst_want[p] : gv.mst.pot[p]; }
+
+static void mst_val(int i, char *v, size_t n)
+{
+    int p = k_mst_row[i];
+    char b[24] = "";
+    if (p == MST_COMP1 || p == MST_DJF) {
+        int c = mst_cur(p);
+        if (p == MST_COMP1) { if (c) snprintf(v, n, "%d  -%d dB", c, (int)(gv.gr_db + 0.5f)); else snprintf(v, n, "OFF"); }
+        else if (c == 64) snprintf(v, n, "OFF"); else snprintf(v, n, "%s %d", c < 64 ? "LP" : "HP", c < 64 ? 64 - c : c - 64);
+        return;
+    }
+    master_format(&gv.mst, p, b);
+    snprintf(v, n, "%s", b);
+}
+
+static void mst_adj(int i, int dir)
+{
+    int p = k_mst_row[i];
+    const x0x_param_t *pp = master_param(p);
+    if (!pp) return;
+    int v = mst_cur(p) + dir * (pp->max == 127 ? 3 : 1);
+    v = v < 0 ? 0 : v > pp->max ? pp->max : v;
+    if (p == MST_PUMP) gv.level[GVM_PUMP] = (uint8_t)v;         // the fader is the pot
+    else gv.mst_want[p] = (int16_t)v;
+}
+
+static setup_menu_t gv_mst_setup = {
+    .items = gv_mst_items, .n = MST_ROWS,
+    .title = "Groove Master",
+    .aff_label = "Groove", .aff_target = M_GROOVE_HUB,
+    .live_target = M_BEATS_LIVE,
+    .render = mst_val, .adjust = mst_adj,
+};
+
+static int groove_master_handler(int it_id, int event, void *ev_data)
+{
+    (void)it_id; (void)ev_data;
+    return setup_menu_event(&gv_mst_setup, event);
+}
+
 static int groove_matrix_handler(int it_id, int event, void *ev_data)
 {
     (void)it_id; (void)ev_data;
@@ -203,6 +270,7 @@ static void groove_register_pages(void *menusys)
     machine_acid.ui->register_pages(menusys);       // the line, its Setup and matrix
     menusys_new_item(_ms, M_GROOVE_HUB); menusys_item_set_default_cb(_ms, M_GROOVE_HUB, groove_hub_handler);
     menusys_new_item(_ms, M_GROOVE_MATRIX); menusys_item_set_default_cb(_ms, M_GROOVE_MATRIX, groove_matrix_handler);
+    menusys_new_item(_ms, M_GROOVE_MASTER); menusys_item_set_default_cb(_ms, M_GROOVE_MASTER, groove_master_handler);
     menusys_new_item(_ms, M_GROOVE_MIX); menusys_item_set_default_cb(_ms, M_GROOVE_MIX, groove_mix_handler);
 }
 

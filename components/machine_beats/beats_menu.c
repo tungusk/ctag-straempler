@@ -82,7 +82,7 @@ static void draw_header(bool force)
     s_hdr_sig = sig;
     TFT_setFont(DEF_SMALL_FONT, NULL);
     _bg = TFT_BLACK;
-    TFT_fillRect(60, 0, _width - 60, GY - 6, _bg);
+    TFT_fillRect(170, 0, _width - 170, GY - 6, _bg);      // right of the name and a host's pattern tag
     char b[32];
     if (!bt.run)      { _fg = (color_t){140, 145, 160}; snprintf(b, sizeof(b), "STOP"); }
     else if (!lk)     { _fg = (color_t){230, 170, 40};  snprintf(b, sizeof(b), "no clock"); }
@@ -116,7 +116,7 @@ static void live_full_redraw(void)
     TFT_fillScreen(TFT_BLACK);
     TFT_setFont(DEF_SMALL_FONT, NULL);
     _bg = TFT_BLACK; _fg = TFT_WHITE;
-    { char h[16]; snprintf(h, sizeof(h), "Beats %s", bt_kit_name(bt.kit)); TFT_print(h, 4, 2); }
+    { char h[32]; snprintf(h, sizeof(h), "Beats %s  %s", bt_kit_name(bt.kit), bt.host_tag); TFT_print(h, 4, 2); }
     for (int s = 0; s < BT_STEPS; s++) TFT_fillRect(GX + s * CW + 2, GY - 5, CW - 4, 3, (color_t){30, 31, 35});
     for (int t = 0; t < BT_TRACKS; t++) {
         draw_label(t);
@@ -168,7 +168,9 @@ static int beats_live_handler(int it_id, int event, void *ev_data)
             draw_cell(t, bt.cur_step);
             break;
         }
-        case EV_TIMER_REPEATING_FAST: draw_head(); draw_strip(); break;
+        case EV_TIMER_REPEATING_FAST:
+            { static uint32_t seen; if (bt.redraw_seq != seen) { seen = bt.redraw_seq; live_full_redraw(); } }
+            draw_head(); draw_strip(); break;
         case EV_TIMER_REPEATING_SLOW:
             if (bt.kit != s_kit) live_full_redraw();      // the kit changed under the page (web, preset)
             draw_head(); draw_header(false); draw_strip();

@@ -34,6 +34,8 @@ typedef struct {
     cvmtx_t mtx;
     int sel;                        // UI: selected voice
     float peak;
+    bool host_tr2_off;              // a host has TR2 for something else right now
+    char host_tag[12];              // shown in the Live header ("P3")
     bool silent;                    // a host switched the part off: every line rests, nothing renders
     int8_t ext_off[AC_VOICES][4];   // a host's CV offsets onto Cutoff / Reso / EnvMod / Decay, in pot units
     volatile uint32_t focus_seq;    // bumped when one of this machine's pages is entered (a host reads it)

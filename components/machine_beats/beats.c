@@ -170,6 +170,7 @@ static void bt_fire(int kit, int step)
         if (!(bt.on[kit][t] & m)) continue;
         float vel = (bt.acc[kit][t] & m) ? 1.0f : k_vel_normal[kit];
         if (kit) drum909_trigger(bt.k909, t, vel); else drum808_trigger(bt.k808, t, vel);
+        if (t == 0) { bt.kick_vel = vel; bt.kick_seq++; }           // BD is track 0 in both kits
     }
     bt.step = step;
 }

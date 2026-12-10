@@ -57,6 +57,10 @@ typedef struct {
     int tail;                       // blocks rendered since `silent` (audio task)
     struct { int8_t trk, pot; float off; } mod[BT_MODS];   // CV offsets onto pots: trk < 0 = unused, off -1..+1
     int8_t swing_off;               // added to swing (CV), result clamped 0..100
+    volatile uint8_t kick_seq;      // bumped when the BD fires; kick_vel = its velocity (a host's pump key)
+    float kick_vel;
+    char host_tag[12];              // shown after the kit name in the Live header ("P3")
+    volatile uint32_t redraw_seq;   // a host changed the pattern under the page: repaint the grid
     volatile uint32_t focus_seq;    // bumped when one of this machine's pages is entered (a host reads it)
     int long_target;                // menu id a long press on Live opens (0 = Setup); a host may repoint it
 } beats_state_t;

@@ -2,9 +2,19 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "cvmtx.h"
+#include "cJSON.h"
+#include "pattern.h"
+#include "master.h"
+#include "beats_priv.h"
 
 enum { GV_F_DRUMS = 0, GV_F_ACID, GV_F_MIX };
-enum { GVM_DRUMS = 0, GVM_ACID, GVM_MASTER, GVM_N };       // the mixer's three faders
+enum { GVM_DRUMS = 0, GVM_ACID, GVM_MASTER, GVM_PUMP, GVM_N };   // the mixer's faders (Pump = the master's PUMP pot)
+#define GV_PATS 8
+typedef struct {
+    bool used;
+    uint16_t on[BT_KITS][BT_TRACKS], acc[BT_KITS][BT_TRACKS];
+    bstep_t st[2][16];
+} gv_pat_t;
 // the CV matrix's destinations: offsets, live on every page
 enum { GC_A_CUT = 0, GC_A_RES, GC_A_ENV, GC_A_DEC, GC_B_CUT,
        GC_BD_DEC, GC_BD_TUNE, GC_SD_TONE, GC_HAT_DEC,
@@ -27,7 +37,24 @@ typedef struct {
     cvmtx_t cmtx;                   // the CV matrix (GC_*)
     float lvl_off[2];               // CV onto the drum / 303 fader, in fader units
     int8_t mod_kit;                 // the kit the drum destinations were resolved for (-1 = redo)
+    // patterns
+    gv_pat_t pat[GV_PATS];
+    int8_t pat_cur, pat_next;       // playing / asked for at the next bar line (-1 = none)
+    uint8_t chain_len;              // 1 = off; N = play patterns 1..N in turn, a bar each
+    int8_t prev_step;
+    uint8_t beat_dens;              // the beat generator's density, 0..100
+    // master bus (X0X): compressor + pump, filter, limiter
+    master_t mst;
+    int16_t mst_want[MST_NPARAMS];  // pot values asked for by the UI / a preset, -1 = none (applied in the audio task)
+    uint8_t seen_kick;
+    volatile float gr_db;           // gain reduction for the screen
     int sel;                        // Mix page: the fader the encoder turns
 } groove_state_t;
 
 extern groove_state_t gv;
+
+void gv_new_beat(void);
+void gv_pat_block(void);
+void gv_pat_tag(void);
+void gv_pat_save(cJSON *o);
+void gv_pat_load(const cJSON *node);

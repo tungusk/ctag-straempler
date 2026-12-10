@@ -31,8 +31,8 @@
 #include "groove_priv.h"
 
 groove_state_t gv;
-static const char *const k_mix_labels[GVM_N] = { "Drums", "303", "Master" };
-static const int8_t k_mix_defaults[GVM_N] = { 4, 5, 6 };       // K5, K6, K7
+static const char *const k_mix_labels[GVM_N] = { "Drums", "303", "Master", "Pump" };
+static const int8_t k_mix_defaults[GVM_N] = { 4, 5, 6, 7 };    // K5..K8
 static const char *const k_cv_labels[GC_N] = {
     "A Cutoff", "A Reso", "A EnvMod", "A Decay", "B Cutoff",
     "BD Decay", "BD Tune", "SD Tone", "Hat Decay",
@@ -66,6 +66,12 @@ static esp_err_t groove_start(void)
     cvmtx_init(&gv.cmtx, k_cv_labels, GC_N, NULL);
     gv.part_on[0] = gv.part_on[1] = true;
     gv.mod_kit = -1;
+    gv.pat_next = -1; gv.chain_len = 1; gv.prev_step = -1; gv.beat_dens = 50;
+    master_init(&gv.mst);
+    master_set(&gv.mst, MST_LIMIT, 0);          // the rack's soft limiter follows; this one costs a look-ahead
+    master_set(&gv.mst, MST_PUMPSRC, PUMP_BOTH);
+    for (int i = 0; i < MST_NPARAMS; i++) gv.mst_want[i] = -1;
+    gv_pat_tag();
     gv.up = true;
     {   // where the engines' state landed: I = internal RAM, P = PSRAM (slow for per-sample DSP)
         static char w[24];
@@ -112,6 +118,12 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         cvmtx_track(&gv.mtx, cvm);
         for (int d = 0; d < GVM_N; d++) { float k; if (cvmtx_abs(&gv.mtx, d, &k)) gv.level[d] = (uint8_t)(k * 127.0f + 0.5f); }
 
+        // master pots asked for by the UI or a preset; the Pump fader IS the PUMP pot
+        for (int i = 0; i < MST_NPARAMS; i++)
+            if (gv.mst_want[i] >= 0) { master_set(&gv.mst, i, gv.mst_want[i]); gv.mst_want[i] = -1; }
+        if (gv.level[GVM_PUMP] != gv.mst.pot[MST_PUMP]) master_set(&gv.mst, MST_PUMP, gv.level[GVM_PUMP]);
+        gv.gr_db = gv.mst.gr_view;
+
         // the CV matrix: offsets onto both engines, whatever page is up
         gv.cmtx.skip_src = gv.mtx.skip_src;
         cvmtx_track(&gv.cmtx, cvm);
@@ -137,6 +149,13 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
 #ifdef ESP_PLATFORM
     { static int n; if (++n >= 64) { n = 0; gv.stack_free = (int)uxTaskGetStackHighWaterMark(NULL); } }
 #endif
+    // TR2 belongs to the page: a new beat on the drum grid, a new line on the 303's
+    {   static uint8_t prev = 0x03;
+        uint8_t pressed = prev & (~io->trig_level) & 0x03;
+        prev = io->trig_level;
+        ac.host_tr2_off = gv.focus != GV_F_ACID;
+        if ((pressed & 2) && gv.focus == GV_F_DRUMS) gv_new_beat();
+    }
     bt.silent = !gv.part_on[0];
     ac.silent = !gv.part_on[1];
     float l[N], r[N], mix[N];
@@ -150,6 +169,7 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     if (gv.lite_auto) ac.lite = gv.part_on[0] && (ac.pot[0][8] > 0 || ac.pot[1][8] > 0 || !ac.mute[1]);
     ac.swing = (uint8_t)BT_SWING_EFF();
     ac_engine_block(mix, io, false, gv.focus == GV_F_ACID);
+    gv_pat_block();                                            // pattern changes land on the bar line
     int64_t t3 = GV_T();
     const float sq = 1.0f / 10000.0f;
     const float gm = (float)gv.level[GVM_MASTER] * (float)gv.level[GVM_MASTER] * sq;
@@ -166,6 +186,14 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         l[f] = x; r[f] = y;
     }
     gv.peak = pk * (1.0f / 32767.0f);
+    // master bus: compressor (keyed by the kick for PUMP), filter, limiter. Skipped
+    // sample for sample while all three are off.
+    if (bt.kick_seq != gv.seen_kick) { gv.seen_kick = bt.kick_seq; master_key(&gv.mst, bt.kit == BT_909 ? 0 : 1, bt.kick_vel); }
+    if (gv.mst.comp_on || gv.mst.pot[MST_MODE] || gv.mst.pot[MST_LIMIT]) {
+        for (int f = 0; f < N; f++) { l[f] *= (1.0f / 32768.0f); r[f] *= (1.0f / 32768.0f); }
+        master_process_st(&gv.mst, l, r, N, 1.0f);
+        for (int f = 0; f < N; f++) { l[f] *= 32768.0f; r[f] *= 32768.0f; }
+    }
     bt_out_block(l, r, out);                             // FX1 > FX2 > limiter
     {   int64_t t4 = GV_T(); uint32_t d[4] = { (uint32_t)(t1 - t0), (uint32_t)(t2 - t1), (uint32_t)(t3 - t2), (uint32_t)(t4 - t3) };
         for (int i = 0; i < 4; i++) gv.t_us[i] += ((int32_t)(d[i] * 256u) - (int32_t)gv.t_us[i]) / 256; }   // x256, ~0.2 s average
@@ -179,6 +207,10 @@ static cJSON *groove_preset_save(void)
     cJSON_AddNumberToObject(o, "dlvl", gv.level[GVM_DRUMS]);
     cJSON_AddNumberToObject(o, "alvl", gv.level[GVM_ACID]);
     cJSON_AddNumberToObject(o, "mlvl", gv.level[GVM_MASTER]);
+    cJSON_AddNumberToObject(o, "pmp", gv.level[GVM_PUMP]);
+    cJSON_AddNumberToObject(o, "bdens", gv.beat_dens);
+    { int t[MST_NPARAMS]; for (int i = 0; i < MST_NPARAMS; i++) t[i] = gv.mst_want[i] >= 0 ? gv.mst_want[i] : gv.mst.pot[i]; cJSON_AddItemToObject(o, "mst", cJSON_CreateIntArray(t, MST_NPARAMS)); }
+    gv_pat_save(o);
     cJSON_AddBoolToObject(o, "don", gv.part_on[0]);
     cJSON_AddBoolToObject(o, "aon", gv.part_on[1]);
     cvmtx_save(&gv.cmtx, o);
@@ -201,7 +233,7 @@ static void groove_preset_load(const cJSON *node)
     const cJSON *j;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "drums"))) machine_beats.preset_load(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "acid")))  machine_acid.preset_load(j);
-    static const char *const k[GVM_N] = { "dlvl", "alvl", "mlvl" };
+    static const char *const k[GVM_N] = { "dlvl", "alvl", "mlvl", "pmp" };
     for (int d = 0; d < GVM_N; d++)
         if ((j = cJSON_GetObjectItemCaseSensitive(node, k[d])) && cJSON_IsNumber(j))
             gv.level[d] = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 127 ? 127 : j->valueint);
@@ -210,6 +242,15 @@ static void groove_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "don")) && cJSON_IsBool(j)) gv.part_on[0] = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "aon")) && cJSON_IsBool(j)) gv.part_on[1] = cJSON_IsTrue(j);
     cvmtx_load(&gv.cmtx, node);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "bdens")) && cJSON_IsNumber(j)) gv.beat_dens = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 100 ? 100 : j->valueint);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "mst")) && cJSON_IsArray(j))
+        for (int i = 0; i < MST_NPARAMS; i++) {
+            const cJSON *e = cJSON_GetArrayItem(j, i);
+            // the macro pots last would overwrite the detail pots they stand for: skip them
+            if (cJSON_IsNumber(e) && i != MST_COMP1 && i != MST_DJF && i != MST_PUMP) gv.mst_want[i] = (int16_t)e->valueint;
+        }
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "newbeat")) && cJSON_IsTrue(j)) gv_new_beat();
+    gv_pat_load(node);
     gv.mod_kit = -1;
     cvmtx_rearm(&gv.mtx);
 }
