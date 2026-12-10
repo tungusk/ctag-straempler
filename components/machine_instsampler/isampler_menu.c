@@ -366,7 +366,7 @@ static void draw_playhead(void)
     is_voice_t *v = &inst.voice[0];
     int ph = -1;
     if (v->active && kl_z()->frames)
-        ph = loop_x((uint32_t)v->pos);
+        ph = loop_x(v->pi);
     if (ph == s_last_ph) return;
     if (s_last_ph >= 0) wave_col(s_last_ph);
     if (ph >= 0) TFT_drawLine(ph, wy, ph, wy + L_WH, PH_COL);

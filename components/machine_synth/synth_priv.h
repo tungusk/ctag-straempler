@@ -49,6 +49,7 @@ typedef struct {
     float freq;                  // TARGET note frequency (Hz)
     float cur_freq;              // glide-slewed frequency actually sounding
     bool  gate;                  // last gate level
+    float fcoef_z;               // filter coefficient at the end of the last block (ramped per block)
     svf_t flt_l;                 // (mono voice, one filter; L used, mirrored to R)
 
     int16_t *wave;               // wavetable buffer (PSRAM, lazy-alloc)

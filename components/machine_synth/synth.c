@@ -221,6 +221,20 @@ static void synth_process(int32_t out[MACHINE_BLOCK],
         svf_reset(&sy.flt_l);
 
     int frames = MACHINE_BLOCK / 2;
+    // The filter coefficient costs an asinf, a tanf and two divides, all software on
+    // this CPU: work it out ONCE a block from where the envelope stands and ramp to
+    // it from last block's (the cutoff follows the envelope 0.7 ms late).
+    // 1.0 = Chamberlin stability ceiling (fc ~ SR/6); 1.5 let a bright, high-energy
+    // FM tone drive the low-damping filter into self-oscillation and blow up to NaN.
+    float fcoef = sy.fcoef_z, fcoef_inc;
+    {
+        float fc = (cutoff_eff + sy.env * e2c_eff * 5000.0f) * lfo_cut;
+        if (fc < 8.0f) fc = 8.0f;   // let the cutoff close nearly all the way down
+        float target = svf_coef(fc, SY_RATE, 1.0f);
+        if (!(fcoef > 0.0f)) fcoef = target;
+        fcoef_inc = (target - fcoef) * (1.0f / (float)frames);
+        sy.fcoef_z = target;
+    }
     for (int f = 0; f < frames; f++) {
         // envelope
         switch (sy.env_stage) {
@@ -268,14 +282,9 @@ static void synth_process(int32_t out[MACHINE_BLOCK],
         sy.phase += dt; if (sy.phase >= 1.0f) sy.phase -= 1.0f;
 
         // filter: cutoff opened by the envelope + LFO wobble; SVF low-pass tap
-        float fc = (cutoff_eff + sy.env * e2c_eff * 5000.0f) * lfo_cut;
-        if (fc < 8.0f) fc = 8.0f;   // let the cutoff close nearly all the way down
-        // 1.0 = Chamberlin stability ceiling (fc ~ SR/6); 1.5 let a bright,
-        // high-energy FM tone drive the low-damping filter into self-oscillation
-        // and blow up to NaN. Matches Drums' DR_FLT_FMAX.
-        float coef = svf_coef(fc, SY_RATE, 1.0f);
+        fcoef += fcoef_inc;         // worked out once a block, above the loop
         float lp;
-        svf_step(&sy.flt_l, osc, coef, q, &lp, NULL, NULL);
+        svf_step(&sy.flt_l, osc, fcoef, q, &lp, NULL, NULL);
 
         // VCA + scale to int16 with headroom + hard clamp
         float y = lp * sy.env * lvl_eff * 12000.0f;

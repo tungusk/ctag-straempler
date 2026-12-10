@@ -28,10 +28,8 @@ fxrack_t inst_rk;    // FX rack pointer-view (initialized in keys_start)
 // fractional cursor pos. Tonal material holds pitched partials, so cubic (not
 // the Slicer's linear) keeps the high end clean under varispeed. Returns an
 // int16-scale float.
-static inline float cubic_read(const int16_t *b, uint32_t n, double pos)
+static inline float cubic_read(const int16_t *b, uint32_t n, long i1, float t)
 {
-    long i1 = (long)pos;
-    float t = (float)(pos - (double)i1);
     long i0 = i1 - 1, i2 = i1 + 1, i3 = i1 + 2;
     if (i0 < 0) i0 = 0;
     if (i1 >= (long)n) i1 = n - 1;
@@ -586,7 +584,7 @@ static void keys_process(int32_t out[MACHINE_BLOCK],
         v->env_stage = ENV_ATK;
         v->active = true;
         float sf = clampf(inst.start_frac + m_start, 0.0f, 0.99f);
-        v->pos = (double)(sf * (float)z->frames);
+        v->pi = (uint32_t)(sf * (float)z->frames); v->pf = 0.0f;
     } else if (!g && v->gate) {
         if (v->env_stage != ENV_IDLE) v->env_stage = ENV_REL;
     }
@@ -621,7 +619,22 @@ static void keys_process(int32_t out[MACHINE_BLOCK],
 
     int frames = MACHINE_BLOCK / 2;
     bool silent = (z->frames == 0) || z->buf == NULL || inst.loading;
+    // The filter coefficient costs an asinf, a tanf and two divides, all software:
+    // work it out ONCE a block from where the envelope stands and ramp to it from
+    // last block's (the cutoff follows the envelope 0.7 ms late; nothing audible).
+    float fcoef = v->fcoef_z, fcoef_inc;
+    {
+        float fc = (cutoff_eff + v->env * e2c_eff * 5000.0f) * lfo_cut;
+        if (fc < 8.0f) fc = 8.0f;
+        float target = svf_coef(fc, IS_RATE, 1.0f);
+        if (!(fcoef > 0.0f)) fcoef = target;
+        fcoef_inc = (target - fcoef) * (1.0f / (float)frames);
+        v->fcoef_z = target;
+    }
+    const uint32_t loop_len = (uint32_t)(le - ls);
+    const float xf_len = (float)z->loop_xfade, xf_inv = z->loop_xfade ? 1.0f / (float)z->loop_xfade : 0.0f;
     for (int f = 0; f < frames; f++) {
+        fcoef += fcoef_inc;
         switch (v->env_stage) {
             case ENV_ATK: v->env += atk_inc; if (v->env >= 1.0f) { v->env = 1.0f; v->env_stage = ENV_DEC; } break;
             case ENV_DEC: v->env -= dec_inc; if (v->env <= inst.sus) { v->env = inst.sus; v->env_stage = ENV_SUS; } break;
@@ -631,17 +644,17 @@ static void keys_process(int32_t out[MACHINE_BLOCK],
         }
 
         float sig = 0.0f;
-        if (!silent && v->active && v->env_stage != ENV_IDLE && v->pos < (double)z->frames) {
-            sig = cubic_read(z->buf, z->frames, v->pos) / 32768.0f;
+        if (!silent && v->active && v->env_stage != ENV_IDLE && v->pi < z->frames) {
+            sig = cubic_read(z->buf, z->frames, (long)v->pi, v->pf) / 32768.0f;
             // wrap crossfade: as the cursor nears loop_end, blend with the
             // material one loop-length back (continuous through the seam)
             if (z->loop_mode == LOOP_FWD && z->loop_xfade > 0 &&
-                v->pos < (double)le && (double)le - v->pos < (double)z->loop_xfade) {
-                double pos2 = v->pos - (double)(le - ls);
-                if (pos2 >= 1.0) {
-                    float fr = (float)(((double)z->loop_xfade - ((double)le - v->pos)) / (double)z->loop_xfade);
+                (long)v->pi < le && (float)(le - (long)v->pi) - v->pf < xf_len) {
+                long pi2 = (long)v->pi - (long)loop_len;
+                if (pi2 >= 1) {
+                    float fr = (xf_len - ((float)(le - (long)v->pi) - v->pf)) * xf_inv;
                     if (fr < 0) fr = 0; else if (fr > 1) fr = 1;
-                    float sig2 = cubic_read(z->buf, z->frames, pos2) / 32768.0f;
+                    float sig2 = cubic_read(z->buf, z->frames, pi2, v->pf) / 32768.0f;
                     sig = sig * cosf(fr * 1.5707963f) + sig2 * sinf(fr * 1.5707963f);
                 }
             }
@@ -654,22 +667,22 @@ static void keys_process(int32_t out[MACHINE_BLOCK],
             // is already silent. Looping zones skip this; their seam is handled
             // by loop_xfade.
             if (z->loop_mode != LOOP_FWD) {
-                double left = (double)z->frames - v->pos;
-                if (left < (double)IS_TAIL_FADE)
-                    sig *= left > 0.0 ? (float)(left / (double)IS_TAIL_FADE) : 0.0f;
+                uint32_t left = z->frames - v->pi;
+                if (left <= (uint32_t)IS_TAIL_FADE) {
+                    float lf = (float)left - v->pf;
+                    sig *= lf > 0.0f ? lf * (1.0f / (float)IS_TAIL_FADE) : 0.0f;
+                }
             }
-            v->pos += inc;
+            v->pf += inc;                               // inc is 0.25..4
+            { int k = (int)v->pf; v->pi += (uint32_t)k; v->pf -= (float)k; }
             if (z->loop_mode == LOOP_FWD) {
-                if (v->pos >= (double)le) v->pos -= (double)(le - ls);
-            } else if (v->pos >= (double)z->frames) {   // one-shot ended (already faded)
+                if ((long)v->pi >= le) v->pi -= loop_len;
+            } else if (v->pi >= z->frames) {            // one-shot ended (already faded)
                 v->env_stage = ENV_IDLE; v->env = 0.0f; v->active = false;
             }
 
-            float fc = (cutoff_eff + v->env * e2c_eff * 5000.0f) * lfo_cut;
-            if (fc < 8.0f) fc = 8.0f;
-            float coef = svf_coef(fc, IS_RATE, 1.0f);
             float lp;
-            svf_step(&v->flt, sig, coef, q, &lp, NULL, NULL);
+            svf_step(&v->flt, sig, fcoef, q, &lp, NULL, NULL);
             sig = lp * v->env;
         }
 

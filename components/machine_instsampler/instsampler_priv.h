@@ -85,7 +85,9 @@ typedef struct {
 // per-note voice state (v1: one; the array leaves room for #28 paraphony)
 typedef struct {
     bool   active;
-    double pos;               // fractional read cursor (frames)
+    // read cursor = pi + pf frames. NOT a double: doubles are software on this CPU and
+    // the cursor is touched several times a sample (2026-12-10 budget audit)
+    uint32_t pi; float pf;
     int    env_stage;
     float  env;               // 0..1
     float  cur_note;          // glide-slewed note actually sounding
@@ -95,6 +97,7 @@ typedef struct {
                               // buffer, so switching underneath it would jump to
                               // an unrelated point in different audio.
     svf_t  flt;               // per-voice filter (mono)
+    float  fcoef_z;           // filter coefficient at the end of the last block (ramped per block)
 } is_voice_t;
 
 typedef struct {
