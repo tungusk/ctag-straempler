@@ -43,8 +43,8 @@ static void draw_cell(int t, int s)
     const int kit = bt.kit;
     if (bt.acc[kit][t] & m)      f = (color_t){255, 255, 255};
     else if (bt.on[kit][t] & m)  f = c;
-    else if ((s & 3) == 0)  f = (color_t){52, 54, 60};
-    else                    f = (color_t){30, 31, 35};
+    else if ((s & 3) == 0)  f = (color_t){30, 31, 36};
+    else                    f = (color_t){15, 16, 19};
     // SQUARE cells with rounded corners; the cell goes back to black first,
     // since it is repainted in place when it changes
     TFT_fillRect(x + 1, y + 1, CW - 2, RH - 2, TFT_BLACK);
