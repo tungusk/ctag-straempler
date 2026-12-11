@@ -206,7 +206,8 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
             }
         }
         if (done < N) bass303_render(ac.v[v], tmp + done, N - done);
-        for (int f = 0; f < N; f++) mix[f] += tmp[f];
+        { const float g = ac.host_gain_on ? ac.host_gain[v] : 1.0f;
+          for (int f = 0; f < N; f++) mix[f] += tmp[f] * g; }
     }
 
     float pk = 0.0f;

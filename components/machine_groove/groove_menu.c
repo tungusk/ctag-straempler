@@ -104,15 +104,18 @@ static int groove_hub_handler(int it_id, int event, void *ev_data)
 }
 
 // ---- Mix: three faders, a peak meter, the knobs on K5..K7 --------------------
-static const char *const k_ch[GVM_N] = { "Drums", "303", "Master", "Pump" };
-static const color_t k_ch_col[GVM_N] = { {235, 90, 60}, {120, 220, 60}, {225, 228, 235}, {90, 170, 240} };
+static const char *const k_ch[GVM_N] = { "Drums", "303 A", "Master", "Pump", "303 B" };
+static const color_t k_ch_col[GVM_N] = { {235, 90, 60}, {120, 220, 60}, {225, 228, 235}, {90, 170, 240}, {200, 120, 60} };
+// left to right on the screen; the faders are indexed as the knob map has them
+static const uint8_t k_ch_ord[GVM_N] = { GVM_DRUMS, GVM_ACID, GVM_ACIDB, GVM_MASTER, GVM_PUMP };
+static int ch_slot(int d) { for (int i = 0; i < GVM_N; i++) if (k_ch_ord[i] == d) return i; return 0; }
 static kstrip_t s_strip;
 static unsigned s_ch_sig[GVM_N];
 static int s_meter_w = -1; static int s_meter_hold = 0, s_hold_n = 0;
 // vertical faders, left to right as the knobs K5..K8, and the output meter on the right
 #define MX_TOP 36
 #define MX_H   124                  // fader travel, px
-#define MX_COL 62                   // column pitch
+#define MX_COL 51                   // column pitch
 #define MX_X0  10
 #define MX_FW  20                   // fader width
 #define MT_X   272                  // meter
@@ -123,7 +126,7 @@ static void mix_fader(int d, bool force)
     unsigned sig = gv.level[d] * 4u + (d == gv.sel ? 1u : 0u);
     if (!force && sig == s_ch_sig[d]) return;
     s_ch_sig[d] = sig;
-    const int x = MX_X0 + d * MX_COL, fx = x + (MX_COL - 8 - MX_FW) / 2;
+    const int x = MX_X0 + ch_slot(d) * MX_COL, fx = x + (MX_COL - 8 - MX_FW) / 2;
     const bool sel = d == gv.sel;
     TFT_fillRect(x, 18, MX_COL - 4, 200 - 18 - 2, TFT_BLACK);
     color_t c = k_ch_col[d];
@@ -169,7 +172,7 @@ static void mix_strip(void)
 {
     kstrip_cell_t c[KSTRIP_N];
     memset(c, 0, sizeof(c));
-    for (int d = 0; d < GVM_N; d++) {
+    for (int d = 0; d < KSTRIP_N; d++) {
         snprintf(c[d].label, sizeof(c[d].label), "%s", k_ch[d]);
         snprintf(c[d].val, sizeof(c[d].val), "%d", gv.level[d]);
         c[d].v01 = (float)gv.level[d] / 127.0f;
@@ -203,7 +206,7 @@ static int groove_mix_handler(int it_id, int event, void *ev_data)
             mix_fader(gv.sel, false); mix_strip();
             break;
         case EV_SHORT_PRESS: {
-            int o = gv.sel; gv.sel = (gv.sel + 1) % GVM_N;
+            int o = gv.sel; gv.sel = k_ch_ord[(ch_slot(gv.sel) + 1) % GVM_N];
             mix_fader(o, false); mix_fader(gv.sel, false);
             break;
         }

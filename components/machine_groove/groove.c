@@ -31,8 +31,8 @@
 #include "groove_priv.h"
 
 groove_state_t gv;
-static const char *const k_mix_labels[GVM_N] = { "Drums", "303", "Master", "Pump" };
-static const int8_t k_mix_defaults[GVM_N] = { 4, 5, 6, 7 };    // K5..K8
+static const char *const k_mix_labels[GVM_N] = { "Drums", "303 A", "Master", "Pump", "303 B" };
+static const int8_t k_mix_defaults[GVM_N] = { 4, 5, 6, 7, -1 };    // K5..K8; 303 B has no knob by default
 static const char *const k_cv_labels[GC_N] = {
     "A Cutoff", "A Reso", "A EnvMod", "A Decay", "B Cutoff",
     "BD Decay", "BD Tune", "SD Tone", "Hat Decay",
@@ -58,7 +58,7 @@ static esp_err_t groove_start(void)
     ac.lite = true;                            // the 303 without oversampling: both engines at full rate run the
                                                // audio task late (heard as scratchiness, 2026-12-09)
     gv.level[GVM_DRUMS] = 100;
-    gv.level[GVM_ACID] = 80;
+    gv.level[GVM_ACID] = 80; gv.level[GVM_ACIDB] = 80;
     gv.level[GVM_MASTER] = 80;                 // headroom: the two parts' peaks can land together
     cvmtx_init(&gv.mtx, k_mix_labels, GVM_N, k_mix_defaults);
     for (int d = 0; d < GVM_N; d++) cvmtx_set_takeover(&gv.mtx, d, CVM_TK_CATCH);
@@ -169,12 +169,16 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     // (with the drums switched off there is room for everything at full quality)
     if (gv.lite_auto) ac.lite = gv.part_on[0] && (ac.pot[0][8] > 0 || ac.pot[1][8] > 0 || !ac.mute[1]);
     ac.swing = (uint8_t)BT_SWING_EFF();
+    // the two lines have a fader each (square law, 100 = unity); the 303 bus itself is at unity
+    ac.host_gain_on = true;
+    ac.host_gain[0] = (float)gv.level[GVM_ACID] * (float)gv.level[GVM_ACID] * (1.0f / 10000.0f);
+    ac.host_gain[1] = (float)gv.level[GVM_ACIDB] * (float)gv.level[GVM_ACIDB] * (1.0f / 10000.0f);
     ac_engine_block(mix, io, false, gv.focus == GV_F_ACID);
     gv_pat_block();                                            // pattern changes land on the bar line
     int64_t t3 = GV_T();
     const float sq = 1.0f / 10000.0f;
     const float gm = (float)gv.level[GVM_MASTER] * (float)gv.level[GVM_MASTER] * sq;
-    float ld = (float)gv.level[GVM_DRUMS] + gv.lvl_off[0], la = (float)gv.level[GVM_ACID] + gv.lvl_off[1];
+    float ld = (float)gv.level[GVM_DRUMS] + gv.lvl_off[0], la = 100.0f + gv.lvl_off[1];
     ld = ld < 0.0f ? 0.0f : ld > 127.0f ? 127.0f : ld;
     la = la < 0.0f ? 0.0f : la > 127.0f ? 127.0f : la;
     const float gd = ld * ld * sq * gm;
@@ -207,6 +211,7 @@ static cJSON *groove_preset_save(void)
     cJSON_AddItemToObject(o, "acid", machine_acid.preset_save());
     cJSON_AddNumberToObject(o, "dlvl", gv.level[GVM_DRUMS]);
     cJSON_AddNumberToObject(o, "alvl", gv.level[GVM_ACID]);
+    cJSON_AddNumberToObject(o, "blvl", gv.level[GVM_ACIDB]);
     cJSON_AddNumberToObject(o, "mlvl", gv.level[GVM_MASTER]);
     cJSON_AddNumberToObject(o, "pmp", gv.level[GVM_PUMP]);
     cJSON_AddNumberToObject(o, "bdens", gv.beat_dens);
@@ -234,7 +239,10 @@ static void groove_preset_load(const cJSON *node)
     const cJSON *j;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "drums"))) machine_beats.preset_load(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "acid")))  machine_acid.preset_load(j);
-    static const char *const k[GVM_N] = { "dlvl", "alvl", "mlvl", "pmp" };
+    static const char *const k[GVM_N] = { "dlvl", "alvl", "mlvl", "pmp", "blvl" };
+    // a preset from before the lines had a fader each: B takes A's level
+    if (!cJSON_GetObjectItemCaseSensitive(node, "blvl") && (j = cJSON_GetObjectItemCaseSensitive(node, "alvl")) && cJSON_IsNumber(j))
+        gv.level[GVM_ACIDB] = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 127 ? 127 : j->valueint);
     for (int d = 0; d < GVM_N; d++)
         if ((j = cJSON_GetObjectItemCaseSensitive(node, k[d])) && cJSON_IsNumber(j))
             gv.level[d] = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 127 ? 127 : j->valueint);

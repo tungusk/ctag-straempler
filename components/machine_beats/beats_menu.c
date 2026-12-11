@@ -45,8 +45,11 @@ static void draw_cell(int t, int s)
     else if (bt.on[kit][t] & m)  f = c;
     else if ((s & 3) == 0)  f = (color_t){52, 54, 60};
     else                    f = (color_t){30, 31, 35};
-    TFT_fillRect(x + 2, y + 2, CW - 4, RH - 4, f);
-    if (bt.acc[kit][t] & m) TFT_fillRect(x + 5, y + 5, CW - 10, RH - 10, c);   // accent: white ring, track core
+    // SQUARE cells with rounded corners; the cell goes back to black first,
+    // since it is repainted in place when it changes
+    TFT_fillRect(x + 1, y + 1, CW - 2, RH - 2, TFT_BLACK);
+    TFT_fillRoundRect(x + 3, y + 2, 12, 12, 3, f);
+    if (bt.acc[kit][t] & m) TFT_fillRoundRect(x + 6, y + 5, 6, 6, 2, c);   // accent: white ring, track core
     bool cur = (t == bt.cur_track && s == bt.cur_step) && !bt.cur_hdr;
     TFT_drawRect(x, y, CW, RH, cur ? TFT_WHITE : TFT_BLACK);
 }

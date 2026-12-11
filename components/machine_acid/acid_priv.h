@@ -34,6 +34,7 @@ typedef struct {
     cvmtx_t mtx;
     int sel;                        // UI: selected voice
     float peak;
+    bool host_gain_on; float host_gain[2];   // a host mixes the two lines itself (linear gain a line)
     bool host_tr2_off;              // a host has TR2 for something else right now
     void (*host_pat_adj)(int dir);  // a host with patterns: the header tag is a cursor stop, turn = this
     char host_tag[12];              // shown in the Live header ("P3")

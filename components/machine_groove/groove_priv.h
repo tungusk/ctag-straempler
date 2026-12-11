@@ -8,7 +8,8 @@
 #include "beats_priv.h"
 
 enum { GV_F_DRUMS = 0, GV_F_ACID, GV_F_MIX };
-enum { GVM_DRUMS = 0, GVM_ACID, GVM_MASTER, GVM_PUMP, GVM_N };   // the mixer's faders (Pump = the master's PUMP pot)
+enum { GVM_DRUMS = 0, GVM_ACID, GVM_MASTER, GVM_PUMP, GVM_ACIDB, GVM_N };   // ACID = 303 A; 303 B is last so the knob map and old presets keep their places
+//   // the mixer's faders (Pump = the master's PUMP pot)
 #define GV_PATS 8
 typedef struct {
     bool used;
