@@ -31,11 +31,21 @@ static void unpark(const gv_pat_t *p)          // a slot -> the engines
     }
 }
 
+// The arranger's sections are not all one length: like a record, the intro, the
+// two breaks and the outro run half as long as the mains and peaks. At Arrange 32
+// that is 16 32 16 32 32 16 32 16 = 192 bars, a little over six minutes at 125.
+int gv_arr_len(int pat)
+{
+    static const uint8_t k_half[GV_PATS] = { 1, 0, 1, 0, 0, 1, 0, 1 };
+    const int b = gv.arr_bars >> k_half[((pat % GV_PATS) + GV_PATS) % GV_PATS];
+    return b < 4 ? 4 : b;
+}
+
 void gv_pat_tag(void)
 {
     char t[32];
     if (gv.pat_next >= 0 && gv.pat_next != gv.pat_cur) snprintf(t, sizeof(t), "P%d>%d", gv.pat_cur + 1, gv.pat_next + 1);
-    else if (gv.arr_bars) snprintf(t, sizeof(t), "P%d %d/%d", gv.pat_cur + 1, gv.arr_count + 1, gv.arr_bars);
+    else if (gv.arr_bars) snprintf(t, sizeof(t), "P%d %d/%d", gv.pat_cur + 1, gv.arr_count + 1, gv_arr_len(gv.pat_cur));
     else if (gv.chain_len > 1) snprintf(t, sizeof(t), "P%d/%d", gv.pat_cur + 1, gv.chain_len);
     else snprintf(t, sizeof(t), "P%d", gv.pat_cur + 1);
     t[sizeof(bt.host_tag) - 1] = 0;
@@ -53,28 +63,62 @@ void gv_pat_block(void)
     int next = gv.pat_next;
     // THE ARRANGER (a song mode that writes itself): each pattern plays arr_bars
     // bars, then the next one comes in, round all eight. An unused slot brings a
-    // beat from the bank AND a new 303 line. Inside its bars a pattern is laid out
-    // like part of a track: four phrases, each with some parts resting (k_scene),
-    // the layout turning with the pattern number: build, main, break, peak. The
-    // last bar before a change plays without the kick, so the change lands. A
-    // pattern picked by hand starts the count again. While it is on the one-bar
-    // chain is ignored. The rests are the arranger's own (bt.host_skip,
-    // ac.host_mute): the parts' own on/off settings are not touched.
+    // beat from the bank AND a new 303 line. A pattern is four phrases, each with
+    // some parts resting (k_scene); the eight patterns make an arc: intro, main,
+    // break, peak, main, breakdown, peak, outro.
+    // TRANSITIONS FOLLOW THE ENERGY (Arlo 12-10: "it should be able to tell if the
+    // energy is going up or down, and anti-fill some of the time"). Each scene has
+    // a weight; the last bar of a phrase looks at the scene that follows it:
+    //   going UP    a fill, climbing; a big rise gets the long fill, the drum
+    //               highpass climbing through the bar (two bars at a pattern's
+    //               end) and, into a new pattern, the kick held back
+    //   going DOWN  an ANTI-FILL: the drums stop short of the bar line (the last
+    //               beat, or the last half bar for a big drop) and the next
+    //               phrase starts out of the gap. No fill, no highpass.
+    //   LEVEL       by turns a small fill, a one-beat gap, or nothing at all
+    // A pattern picked by hand starts the count again. While the arranger is on
+    // the one-bar chain is ignored. The rests are the arranger's own
+    // (bt.host_skip, ac.host_mute): the parts' own on/off settings are untouched.
     if (gv.arr_bars) {
         if (bar_end) {
             gv.arr_total++;
             if (next >= 0) gv.arr_count = 0;
-            else if (++gv.arr_count >= gv.arr_bars) { next = (gv.pat_cur + 1) % GV_PATS; gv.arr_count = 0; }
+            else if (++gv.arr_count >= gv_arr_len(gv.pat_cur)) { next = (gv.pat_cur + 1) % GV_PATS; gv.arr_count = 0; }
             enum { K = 1, H = 2, D = 4, A = 8, B = 16, ALL = 31 };            // kick, hats, other drums, line A, line B
-            static const uint8_t k_scene[4][4] = {
-                { H | B,     K | H | B, K | H | D | B, ALL },                 // build
-                { ALL,       ALL,       K | H | D | A, ALL },                 // main
-                { H | A | B, A | B,     K | H | A | B, ALL },                 // break
-                { ALL,       K | D | A, ALL,           ALL },                 // peak
+            static const uint8_t k_scene[GV_PATS][4] = {
+                { H | B,         K | H | B,     K | H | D | B, K | H | D | A | B },   // intro
+                { ALL,           ALL,           ALL,           ALL },                 // main
+                { H | A | B,     A | B,         K | H | A | B, ALL },                 // break
+                { ALL,           ALL,           K | H | D | A, ALL },                 // peak
+                { K | H | D | A, ALL,           ALL,           K | H | A | B },       // main 2
+                { B,             A | B,         H | A | B,     K | H | A | B },       // breakdown
+                { ALL,           ALL,           K | H | D | A, ALL },                 // peak 2
+                { ALL,           K | H | D | B, K | H | B,     H | B },               // outro
             };
-            const int pat = next >= 0 ? next : gv.pat_cur;
-            uint8_t sc = k_scene[pat & 3][(gv.arr_count * 4 / gv.arr_bars) & 3];
-            if (gv.arr_count == gv.arr_bars - 1) sc &= (uint8_t)~K;
+            #define SC_E(c) (((c) & K ? 3 : 0) + ((c) & H ? 1 : 0) + ((c) & D ? 2 : 0) + ((c) & A ? 2 : 0) + ((c) & B ? 1 : 0))
+            const int pat = (next >= 0 ? next : gv.pat_cur) % GV_PATS;
+            const int len = gv_arr_len(pat), pl = len / 4, ph = (gv.arr_count / pl) & 3;
+            uint8_t sc = k_scene[pat][ph];
+            const uint8_t nx = ph < 3 ? k_scene[pat][ph + 1] : k_scene[(pat + 1) % GV_PATS][0];
+            const int rise = SC_E(nx) - SC_E(sc);
+            const bool last = (gv.arr_count % pl) == pl - 1, pat_end = ph == 3;
+            const unsigned turn = (unsigned)(pat * 4 + ph) * 2654435761u >> 30;       // 0..3, fixed for this phrase
+            bt.host_fill = 0; bt.host_cut_from = 0; gv.arr_hp0 = gv.arr_hp1 = 0.0f;
+            const bool big_up = rise >= 3 || (pat_end && rise > 0);
+            if (last) {
+                if (rise > 0) {
+                    bt.host_fill = big_up ? 2 : 1;
+                    if (big_up) { gv.arr_hp0 = (pat_end && len >= 16) ? 0.5f : 0.0f; gv.arr_hp1 = 1.0f; }
+                    if (pat_end && (nx & K)) sc &= (uint8_t)~K;               // the kick comes back on the one
+                } else if (rise < 0) {
+                    bt.host_cut_from = rise <= -3 ? 8 : 12;
+                } else if (ph == 1) bt.host_fill = 1;                         // level: a small fill at the half-way mark,
+                else if (pat_end && turn == 1) bt.host_cut_from = 12;         // now and then a one-beat gap at the end, else nothing
+            } else if (pat_end && big_up && len >= 16 && (gv.arr_count % pl) == pl - 2) {
+                gv.arr_hp0 = 0.0f; gv.arr_hp1 = 0.5f;                         // the first half of a two-bar climb
+            }
+            bt.host_fill_var = (uint8_t)(pat * 3 + ph);
+            #undef SC_E
             // hats by kit: 808 OH CH = tracks 9 10, 909 CH OH = 7 8; BD is track 0 in both
             const uint16_t hats = bt.kit ? 0x0180u : 0x0600u, all = (uint16_t)((1u << BT_TRACKS) - 1u);
             uint16_t skip = 0;
@@ -83,13 +127,9 @@ void gv_pat_block(void)
             if (!(sc & D)) skip |= (uint16_t)(all & ~(hats | 1u));
             bt.host_skip = skip;
             ac.host_mute = (uint8_t)((sc & A ? 0 : 1) | (sc & B ? 0 : 2));
-            // fills: the last bar of each phrase ends on one, the last bar of the pattern on a longer one
-            const int pl = gv.arr_bars / 4;
-            bt.host_fill = (uint8_t)(gv.arr_count == gv.arr_bars - 1 ? 2 : (gv.arr_count % pl) == pl - 1 ? 1 : 0);
-            bt.host_fill_var = (uint8_t)(pat * 3 + gv.arr_count / pl);
         }
     } else {
-        bt.host_skip = 0; bt.host_fill = 0; ac.host_mute = 0; gv.arr_count = 0; gv.arr_total = 0;
+        bt.host_skip = 0; bt.host_fill = 0; bt.host_cut_from = 0; gv.arr_hp0 = gv.arr_hp1 = 0.0f; ac.host_mute = 0; gv.arr_count = 0; gv.arr_total = 0;
         if (next < 0 && bar_end && gv.chain_len > 1) next = (gv.pat_cur + 1) % gv.chain_len;
     }
     gv.pat_next = -1;
@@ -99,10 +139,12 @@ void gv_pat_block(void)
     // bank, so a fresh unit has eight different patterns to switch between
     gv.bank_cur = -1;
     if (gv.pat[next].used) unpark(&gv.pat[next]);
-    else {
-        gv_bank_load((next * 3 + 1) % gv_bank_n());
-        if (gv.arr_bars) for (int v = 0; v < 2; v++) if (ac.eng[v] == AC_ENG_303) ac_new_line(v);   // the arranger: a new line too
+    else if (gv.arr_bars) {
+        // under the arranger a record keeps its beat: the drums and the lines carry
+        // on into the new section, and the second half (main 2) brings a new 303 line
+        if (next == 4) for (int v = 0; v < 2; v++) if (ac.eng[v] == AC_ENG_303) ac_new_line(v);
     }
+    else gv_bank_load((next * 3 + 1) % gv_bank_n());
     gv_bank_tag();
     gv.pat_cur = (int8_t)next;
     gv_pat_tag();
@@ -131,6 +173,19 @@ void gv_pat_paste(void)
     unpark(&s_clip);
     bt.redraw_seq++; machine_state_dirty();
 }
+// "Song From This": the playing pattern becomes pattern 1 of a record and the
+// other seven slots are emptied, so the arranger carries this beat and these
+// lines through the whole arc (it writes a new 303 line for the second half).
+// Switches the arranger on (32 bars) if it was off.
+void gv_arr_song(void)
+{
+    for (int i = 0; i < GV_PATS; i++) gv.pat[i].used = false;
+    gv.pat_cur = 0; gv.pat_next = -1; gv.arr_count = 0; gv.arr_total = 0;
+    if (!gv.arr_bars) gv.arr_bars = 32;
+    gv_pat_tag();
+    bt.redraw_seq++; machine_state_dirty();
+}
+
 void gv_pat_clear(void)
 {
     memset(bt.on, 0, sizeof(bt.on)); memset(bt.acc, 0, sizeof(bt.acc));

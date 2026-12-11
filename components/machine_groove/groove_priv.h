@@ -47,6 +47,7 @@ typedef struct {
     uint8_t arr_bars;               // THE ARRANGER: 0 off, else bars a pattern (8/16/32/64) before it moves on
     uint16_t arr_count;             // bars this pattern has played
     uint32_t arr_total;             // bars since the arranger was switched on (its slow LFO's clock)
+    float arr_hp0, arr_hp1;         // this bar's share of the drum highpass climb, 0..1 (both 0 = none)
     float dhp_a, dhp_z[2];          // the arranger's highpass on the drums: coefficient (0 = out of circuit), state
     uint8_t chain_len;              // 1 = off; N = play patterns 1..N in turn, a bar each
     int8_t prev_step;
@@ -66,6 +67,8 @@ extern groove_state_t gv;
 void gv_new_beat(void);
 void gv_pat_block(void);
 void gv_pat_tag(void);
+void gv_arr_song(void);          // the playing pattern -> a whole record (empties the other slots)
+int  gv_arr_len(int pat);         // bars the arranger gives this pattern
 void gv_pat_save(cJSON *o);
 void gv_pat_load(const cJSON *node);
 void gv_pat_adj(int dir);

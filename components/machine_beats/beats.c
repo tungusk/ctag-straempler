@@ -195,6 +195,7 @@ static void bt_fill(int kit, int step)
 static void bt_fire(int kit, int step)
 {
     uint16_t m = (uint16_t)(1u << step);
+    if (bt.host_cut_from && step >= bt.host_cut_from) { bt.step = step; return; }
     bt_fill(kit, step);
     const uint8_t (*const k_tier)[BT_TRACKS] = bt_tier;
     const uint8_t shed = bt.shed;

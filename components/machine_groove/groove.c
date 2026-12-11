@@ -136,23 +136,22 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         // THE ARRANGER'S FILTER MOVES (Arlo 12-10), on top of the CV matrix:
         //   a 303 line: a slow LFO on its cutoff, 16 bars a turn, +-20 pot units (the two lines a quarter turn apart)
         //   a pad line: closed at the start of each pattern and opening all the way through it (-34 .. +8)
-        //   the drums:  a highpass that climbs over the last two bars before a change (30 Hz -> 1 kHz), gone on the one
+        //   the drums:  a highpass that climbs (30 Hz -> 1 kHz) through the bar before a big rise, gone on the one
         float aoff[2] = { 0.0f, 0.0f };
         if (gv.arr_bars) {
             const int step = bt.step < 0 ? 0 : bt.step;
             const float bar = (float)gv.arr_count + (float)step * (1.0f / 16.0f);
             for (int v = 0; v < 2; v++) {
-                if (ac.eng[v] == AC_ENG_PAD) aoff[v] = -34.0f + 42.0f * bar / (float)gv.arr_bars;
+                if (ac.eng[v] == AC_ENG_PAD) aoff[v] = -34.0f + 42.0f * bar / (float)gv_arr_len(gv.pat_cur);
                 else {
                     const uint32_t ph = ((gv.arr_total * 16u + (uint32_t)step + (uint32_t)v * 64u) & 255u) << 24;
                     const float x = (float)(int32_t)ph * (1.0f / 2147483648.0f);
                     aoff[v] = 20.0f * 4.0f * x * (1.0f - (x < 0.0f ? -x : x));
                 }
             }
-            const float nb = gv.arr_bars >= 16 ? 2.0f : 1.0f, into = bar - ((float)gv.arr_bars - nb);
-            if (into > 0.0f) {
-                const float hz = 30.0f * fm_exp2f(into / nb * 5.0f);
-                gv.dhp_a = hz * (6.2831853f / 44100.0f);
+            if (gv.arr_hp1 > 0.0f) {                                        // this bar's part of the climb (groove_pat.c)
+                const float into = gv.arr_hp0 + (gv.arr_hp1 - gv.arr_hp0) * (float)step * (1.0f / 16.0f);
+                gv.dhp_a = 30.0f * fm_exp2f(into * 5.0f) * (6.2831853f / 44100.0f);
             } else gv.dhp_a = 0.0f;
         } else gv.dhp_a = 0.0f;
         for (int d = 0; d < 4; d++) ac.ext_off[0][d] = (int8_t)(cv[GC_A_CUT + d] * 64.0f);
@@ -343,6 +342,7 @@ static void groove_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "newbeat")) && cJSON_IsTrue(j)) { gv_new_beat(); gv.bank_cur = (int8_t)gv_bank_n(); gv_bank_tag(); }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "bank")) && cJSON_IsNumber(j)) gv_bank_load(j->valueint);        // remote: a bank beat by number
     // remote: the hub's pattern Copy / Paste / Clear (they act on the playing pattern)
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "song")) && cJSON_IsTrue(j)) gv_arr_song();
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "patcopy")) && cJSON_IsTrue(j)) gv_pat_copy();
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "patpaste")) && cJSON_IsTrue(j)) gv_pat_paste();
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "patclear")) && cJSON_IsTrue(j)) gv_pat_clear();

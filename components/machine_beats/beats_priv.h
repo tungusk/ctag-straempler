@@ -66,6 +66,7 @@ typedef struct {
     // by tier when the drums would run the audio loop late. 0 none, 1 cymbals and
     // percussion, 2 + toms, 3 + open hat and rim shot. BD SD CP CH always play.
     uint8_t host_fill, host_fill_var;   // a host asks for a fill in this bar: 1 = the last beat, 2 = the last half; which of the fills
+    uint8_t host_cut_from;          // a host's ANTI-FILL: from this step (1..15) to the bar line the drums say nothing; 0 = no cut
     uint16_t host_skip;             // bit per track a host leaves out right now (Groove's arranger: the bar before a change)
     volatile uint8_t shed;
     uint8_t hdr_stop;               // UI: which header tag the cursor is on (0 = pattern, 1 = beat)

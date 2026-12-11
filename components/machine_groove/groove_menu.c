@@ -23,10 +23,10 @@
 #include "knobstrip.h"
 #include "groove_priv.h"
 
-enum { H_DRUMS = 0, H_LINE, H_MIX, H_PAT, H_ARR, H_CHAIN, H_COPY, H_PASTE, H_CLEAR, H_NEWBEAT, H_DENS, H_MASTER, H_MATRIX, H_DSETUP, H_ASETUP, H_DON, H_AON, H_KIT, H_SWING, H_RUN, H_CLK, H_N };
+enum { H_DRUMS = 0, H_LINE, H_MIX, H_PAT, H_ARR, H_SONG, H_CHAIN, H_COPY, H_PASTE, H_CLEAR, H_NEWBEAT, H_DENS, H_MASTER, H_MATRIX, H_DSETUP, H_ASETUP, H_DON, H_AON, H_KIT, H_SWING, H_RUN, H_CLK, H_N };
 static const setup_item_t gv_items[H_N] = {
     {"Drum Grid", ST_ACTION}, {"Acid Line", ST_ACTION}, {"Mixer", ST_ACTION},
-    {"Pattern", ST_RANGE}, {"Arrange", ST_TOGGLE}, {"Chain", ST_RANGE}, {"Copy Pattern", ST_ACTION}, {"Paste Pattern", ST_ACTION}, {"Clear Pattern", ST_ACTION},
+    {"Pattern", ST_RANGE}, {"Arrange", ST_TOGGLE}, {"Song From This", ST_ACTION}, {"Chain", ST_RANGE}, {"Copy Pattern", ST_ACTION}, {"Paste Pattern", ST_ACTION}, {"Clear Pattern", ST_ACTION},
     {"New Beat", ST_ACTION}, {"Beat Density", ST_RANGE}, {"Master", ST_ACTION},
     {"CV Matrix", ST_ACTION}, {"Drum Setup", ST_ACTION}, {"Acid Setup", ST_ACTION},
     {"Drums", ST_TOGGLE}, {"303", ST_TOGGLE}, {"Kit", ST_TOGGLE}, {"Swing", ST_RANGE}, {"Run", ST_TOGGLE}, {"Clock Src", ST_TOGGLE},
@@ -46,6 +46,7 @@ static void gv_val(int i, char *v, size_t n)
         case H_COPY:  snprintf(v, n, "P%d", gv.pat_cur + 1); break;
         case H_PASTE: if (gv_pat_clip() >= 0) snprintf(v, n, "from P%d", gv_pat_clip() + 1); else snprintf(v, n, "-"); break;
         case H_CLEAR: snprintf(v, n, "press"); break;
+        case H_SONG:  snprintf(v, n, "press"); break;
         case H_DENS:  snprintf(v, n, "%d", gv.beat_dens); break;
         case H_DON:   snprintf(v, n, "%s", gv.part_on[0] ? "ON" : "OFF"); break;
         case H_AON:   snprintf(v, n, "%s", gv.part_on[1] ? "ON" : "OFF"); break;
@@ -90,6 +91,7 @@ static int gv_action(int i)
         case H_COPY:  gv_pat_copy(); return 0;
         case H_PASTE: gv_pat_paste(); return 0;
         case H_CLEAR: gv_pat_clear(); return 0;
+        case H_SONG:  gv_arr_song(); return 0;
         case H_DSETUP: return M_BEATS_SETUP;
         case H_ASETUP: return M_ACID_SETUP;
     }
