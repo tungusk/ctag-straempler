@@ -251,6 +251,10 @@ static void groove_preset_load(const cJSON *node)
             if (cJSON_IsNumber(e) && i != MST_COMP1 && i != MST_DJF && i != MST_PUMP) gv.mst_want[i] = (int16_t)e->valueint;
         }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "newbeat")) && cJSON_IsTrue(j)) gv_new_beat();
+    // remote: the hub's pattern Copy / Paste / Clear (they act on the playing pattern)
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "patcopy")) && cJSON_IsTrue(j)) gv_pat_copy();
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "patpaste")) && cJSON_IsTrue(j)) gv_pat_paste();
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "patclear")) && cJSON_IsTrue(j)) gv_pat_clear();
     gv_pat_load(node);
     gv.mod_kit = -1;
     cvmtx_rearm(&gv.mtx);
