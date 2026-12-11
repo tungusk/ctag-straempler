@@ -16,7 +16,7 @@ static const char *TAG = "acid";
 acid_state_t ac;
 const char *const ac_mtx_labels[ACM_N] = { "A Cutoff", "A Reso", "A EnvMod", "A Decay",
                                            "B Cutoff", "B Reso", "B EnvMod", "B Decay" };
-// the four knobs play line A: K5 decay, K6 cutoff, K7 resonance, K8 env mod
+// the four knobs play the SELECTED line (see ac process): K5 decay, K6 cutoff, K7 resonance, K8 env mod
 static const int8_t ac_mtx_defaults[ACM_N] = { 5, 6, 7, 4, -1, -1, -1, -1 };
 static const uint8_t k_dest_pot[ACM_PER] = { 0, 1, 2, 3 };      // bass303 pot index of each dest
 static uint32_t s_rng = 0x3A5C91u;
@@ -88,7 +88,7 @@ static void ac_fire(int v, int step)
         return;
     }
     if (gate == G_NOTE || !ac.sounding[v]) {
-        int note = (int)st->note + (int)bp->transpose - 24;
+        int note = (int)st->note + (int)bp->transpose - 24 + ac.host_transpose;
         bass303_note_on(ac.v[v], note, (st->flags & BS_ACCENT) != 0, ac.sounding[v] && ac.prev_slide[v]);
     }
     ac.sounding[v] = true;
@@ -122,6 +122,12 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
     // HELD while another engine has the panel: the capture follows the knob, so
     // coming back arms each one where it sits
     for (int d = 0; d < ACM_N; d++) cvmtx_hold(&ac.mtx, d, !knobs);
+    // THE KNOBS FOLLOW THE SELECTED LINE: the first four entries ("A ...") set as
+    // knobs play whichever line the page has selected. Changing line re-arms them,
+    // so a knob takes the new line's pot over only once it is moved (no jump).
+    // Entries set as CV offsets, and anything on the "B ..." entries, stay per line.
+    { static int8_t s_sel = -1;
+      if (s_sel != (int8_t)ac.sel) { s_sel = (int8_t)ac.sel; for (int d = 0; d < ACM_PER; d++) cvmtx_rearm_dest(&ac.mtx, d); } }
     cvmtx_track(&ac.mtx, cvm);
     for (int v = 0; v < AC_VOICES; v++) {
         int eff[AC_POTS];
@@ -129,7 +135,7 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
         for (int d = 0; d < ACM_PER; d++) {
             int md = v * ACM_PER + d, pi = k_dest_pot[d];
             float k;
-            if (cvmtx_abs(&ac.mtx, md, &k)) {
+            if ((v == ac.sel && cvmtx_abs(&ac.mtx, d, &k)) || (v > 0 && cvmtx_abs(&ac.mtx, md, &k))) {
                 ac.pot[v][pi] = (uint8_t)(k * 127.0f + 0.5f);
                 int e = ac.pot[v][pi] + ac.ext_off[v][d];
                 eff[pi] = e < 0 ? 0 : e > 127 ? 127 : e;

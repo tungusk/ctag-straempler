@@ -45,6 +45,7 @@ static void draw_strip(void)
         snprintf(c[i].label, sizeof(c[i].label), "%s", p->name);
         snprintf(c[i].val, sizeof(c[i].val), "%d", ac.pot[l][d]);
         c[i].v01 = (float)ac.pot[l][d] / 127.0f;
+        if (cvmtx_src(&ac.mtx, d) >= 0 && ac.mtx.mode[d] == CVM_ABS) md = d;   // the "A" knob entries follow the selected line
         bool knob = cvmtx_src(&ac.mtx, md) >= 0 && ac.mtx.mode[md] == CVM_ABS;
         c[i].knob01 = ac.mtx.pos01[md];
         c[i].live = !knob || ac.mtx.live[md];      // no knob on it: no tick to show

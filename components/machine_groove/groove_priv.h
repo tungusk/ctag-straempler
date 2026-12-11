@@ -19,7 +19,7 @@ typedef struct {
 // the CV matrix's destinations: offsets, live on every page
 enum { GC_A_CUT = 0, GC_A_RES, GC_A_ENV, GC_A_DEC, GC_B_CUT,
        GC_BD_DEC, GC_BD_TUNE, GC_SD_TONE, GC_HAT_DEC,
-       GC_SWING, GC_DRUM_LVL, GC_ACID_LVL, GC_N };
+       GC_SWING, GC_DRUM_LVL, GC_ACID_LVL, GC_BEAT, GC_TRANSP, GC_N };
 
 typedef struct {
     volatile bool up;               // both engines started
@@ -32,7 +32,7 @@ typedef struct {
     volatile float peak;            // mix peak after the master, before the limiter (1.0 = full scale); UI clears
     volatile int stack_free;        // audio task stack high-water mark, bytes (diagnostic)
     // the drum load governor (see bt.shed): the drums' cost over the last beat
-    uint32_t gov_sum, gov_n, gov_hash; int16_t gov_budget; int8_t gov_step;
+    uint32_t gov_sum, gov_n, gov_hash; int16_t gov_budget; int8_t gov_step; uint8_t gov_skip, gov_quiet, gov_back;
     volatile uint32_t t_us[4];      // smoothed cost: mixer knobs / drums / 303 / out+rack (diagnostic)
     volatile uint32_t blocks;       // process() calls since start (diagnostic: 1378.1/s when on time)
     bool lite_auto;                 // Groove picks the 303's light mode itself (drive on / two lines)
@@ -45,6 +45,7 @@ typedef struct {
     int8_t pat_cur, pat_next;       // playing / asked for at the next bar line (-1 = none)
     uint8_t chain_len;              // 1 = off; N = play patterns 1..N in turn, a bar each
     int8_t prev_step;
+    int8_t  cv_beat;                // the bank slot the Beat CV last sat in (-1 = not read yet)
     int8_t  bank_cur;               // the beat bank entry last loaded: -1 none, GV_BANK_N = Random
     uint8_t beat_dens;              // the beat generator's density, 0..100
     // master bus (X0X): compressor + pump, filter, limiter

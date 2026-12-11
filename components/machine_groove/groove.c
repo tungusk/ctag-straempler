@@ -36,7 +36,7 @@ static const int8_t k_mix_defaults[GVM_N] = { 4, 5, 6, 7, -1 };    // K5..K8; 30
 static const char *const k_cv_labels[GC_N] = {
     "A Cutoff", "A Reso", "A EnvMod", "A Decay", "B Cutoff",
     "BD Decay", "BD Tune", "SD Tone", "Hat Decay",
-    "Swing", "Drum Lvl", "303 Lvl",
+    "Swing", "Drum Lvl", "303 Lvl", "Beat", "Transpose",
 };
 // drum destinations by NAME, so they follow the kit: {matrix dest, track, pot}
 static const struct { uint8_t d; const char *trk, *pot; } k_drum_dest[BT_MODS] = {
@@ -51,6 +51,7 @@ static esp_err_t groove_start(void)
     if (e != ESP_OK) return e;
     e = machine_acid.start();
     if (e != ESP_OK) { machine_beats.stop(); return e; }
+    gv.cv_beat = -1;
     ac.mute[1] = true;                         // one line; B is still there in Acid Setup
     bt.long_target = M_ACID_LIVE;
     ac.long_target = M_GROOVE_MIX;
@@ -146,6 +147,20 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         bt.swing_off = (int8_t)(cv[GC_SWING] * 50.0f);
         gv.lvl_off[0] = cv[GC_DRUM_LVL] * 100.0f;
         gv.lvl_off[1] = cv[GC_ACID_LVL] * 100.0f;
+        // Transpose: +-100% = +-2 octaves, in semitones, on the next note of both lines
+        { float s = cv[GC_TRANSP] * 24.0f; ac.host_transpose = (int8_t)(s < 0.0f ? s - 0.5f : s + 0.5f); }
+        // Beat: the bank laid along the CV (100% = all of it). A beat loads when the CV moves
+        // into another slot, with a third of a slot of hysteresis; a still CV leaves the grid alone.
+        if (gv.blocks > 1400 && cvmtx_src(&gv.cmtx, GC_BEAT) >= 0 && clock_core_src() != cvmtx_src(&gv.cmtx, GC_BEAT)) {
+            float p = cv[GC_BEAT]; if (p < 0.0f) p = -p;
+            p *= (float)gv_bank_n();
+            int q = gv.cv_beat;
+            if (q < 0 || p < (float)q - 0.33f || p > (float)q + 1.33f) {
+                q = (int)p; if (q >= gv_bank_n()) q = gv_bank_n() - 1;
+                if (gv.cv_beat >= 0 && q != gv.cv_beat) gv_bank_load(q);
+                gv.cv_beat = (int8_t)q;
+            }
+        } else gv.cv_beat = -1;
     }
 
 #ifdef ESP_PLATFORM
@@ -207,18 +222,27 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         // 808 cymbal 230 (measured 2026-12-10), so a busy beat beside two 303s and
         // the master runs the loop late, which is heard as scratchy dropouts. Once
         // a beat, if the drums averaged over what the other parts leave them, one
-        // more tier of rows is left out (bt.shed). It comes back only when the
-        // pattern changes or the other parts get cheaper: giving rows back on a
-        // cost reading alone would flap, since the reading falls BECAUSE they went.
+        // more tier of rows is left out (bt.shed). It comes back when the pattern
+        // changes or the other parts get cheaper. A cost reading alone would flap
+        // (the reading falls BECAUSE the rows went), so on that evidence a tier is
+        // given back only after two quiet bars with 150 us to spare, and at most
+        // twice a pattern: enough to undo a shed taken on a kit switch's transient.
+        // (Both kits run from IRAM since 12-10 and cost about a third less.)
         gv.gov_sum += d[1]; gv.gov_n++;
         const int kit = bt.kit ? 1 : 0;
         uint32_t h = (uint32_t)kit + 1u;
         for (int t = 0; t < BT_TRACKS; t++) h = h * 31u + bt.on[kit][t];
         const int budget = 600 - (int)((gv.t_us[0] + gv.t_us[2] + gv.t_us[3]) / 256u);    // 726 less the loop's own ~90 and a margin
-        if (h != gv.gov_hash || (bt.shed && budget > gv.gov_budget + 60)) { gv.gov_hash = h; bt.shed = 0; gv.gov_sum = 0; gv.gov_n = 0; gv.gov_step = (int8_t)bt.step; }
+        if (h != gv.gov_hash || (bt.shed && budget > gv.gov_budget + 60)) { gv.gov_hash = h; bt.shed = 0; gv.gov_sum = 0; gv.gov_n = 0; gv.gov_step = (int8_t)bt.step; gv.gov_skip = 2; gv.gov_quiet = 0; gv.gov_back = 0; }
         if ((bt.step & 3) == 0 && bt.step != gv.gov_step) {                 // a beat has gone by
             gv.gov_step = (int8_t)bt.step;
-            if (gv.gov_n > 200 && (int)(gv.gov_sum / gv.gov_n) > budget) {
+            const int avg = gv.gov_n > 200 ? (int)(gv.gov_sum / gv.gov_n) : -1;
+            if (gv.gov_skip) { gv.gov_skip--; }                             // the old kit's tails are still ringing
+            else if (bt.shed && avg >= 0 && avg < budget - 150) {
+                if (++gv.gov_quiet >= 8 && gv.gov_back < 2) { bt.shed--; gv.gov_back++; gv.gov_quiet = 0; gv.gov_skip = 1; }
+            }
+            else if (avg > budget) {
+                gv.gov_quiet = 0;
                 // the next tier that has hits in this pattern (a tier with none would thin nothing)
                 for (int tier = bt.shed + 1; tier <= 3; tier++) {
                     bool hits = false;

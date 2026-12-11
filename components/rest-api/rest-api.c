@@ -1822,6 +1822,26 @@ static esp_err_t bootlogo_put_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+// DELETE /bootlogo: put the logo aside (bootlogo.bmp -> bootlogo.off) so the next
+// boot shows the text boot screen. DELETE /bootlogo?restore=1 brings it back.
+// Nothing is deleted except an older bootlogo.off that the rename would land on.
+static esp_err_t bootlogo_delete_handler(httpd_req_t *req)
+{
+    char v[4];
+    bool restore = get_query_param(req, "restore", v, sizeof(v));
+    const char *from = restore ? "/sdcard/bootlogo.off" : "/sdcard/bootlogo.bmp";
+    const char *to   = restore ? "/sdcard/bootlogo.bmp" : "/sdcard/bootlogo.off";
+    struct stat st;
+    sd_lock_take();
+    bool ok = stat(from, &st) == 0;
+    if (ok) { remove(to); ok = rename(from, to) == 0; }
+    sd_lock_give();
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    if (!ok) { httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "No logo to move"); return ESP_FAIL; }
+    httpd_resp_sendstr(req, "{\"ok\":true}");
+    return ESP_OK;
+}
+
 // ─── teleremote: /remote/* ────────────────────────────────────────────────────
 // Always-on core endpoints (gated by the System→Settings→Remote toggle):
 // encoder events into the UI queue, soft trigger pulses into the audio task,
@@ -2877,6 +2897,7 @@ static httpd_uri_t uris[] = {
     { .uri = "/status",     .method = HTTP_GET,    .handler = status_get_handler },
     { .uri = "/drop_sample",.method = HTTP_PUT,    .handler = drop_sample_put_handler },
     { .uri = "/bootlogo",   .method = HTTP_PUT,    .handler = bootlogo_put_handler },
+    { .uri = "/bootlogo",   .method = HTTP_DELETE, .handler = bootlogo_delete_handler },
     { .uri = "/trk/upload", .method = HTTP_PUT,    .handler = mod_upload_handler },
     { .uri = "/drop_ot",    .method = HTTP_PUT,    .handler = drop_ot_put_handler },
     { .uri = "/trk/list",   .method = HTTP_GET,    .handler = mod_list_handler },

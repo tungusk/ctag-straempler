@@ -33,7 +33,7 @@
 // longer arise by default). The clock's CV channel must never take over a
 // destination (skip_src, see clock_src_is_cv()); nodirty masks destinations
 // whose knob moves are performance-only and must not churn the autosave.
-#define CVMTX_MAX 12
+#define CVMTX_MAX 16
 #define CVM_OFFSET 0
 #define CVM_ABS    1
 

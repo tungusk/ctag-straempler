@@ -1,0 +1,31 @@
+# The 909's per-sample path runs from IRAM (2026-12-10), as the 303's does: in
+# flash each voice's loop is evicted from the 32 KB instruction cache every block
+# and reloaded line by line. ~11 KB, paid for by CONFIG_ESP32_WIFI_RX_IRAM_OPT=n.
+[mapping:machine_beats]
+archive: libmachine_beats.a
+entries:
+    drum909:d9_render (noflash_text)
+    drum909:d9_shape_other (noflash_text)
+# The 808 too. Built -Os so it fits (its -O3 render alone is 19.5 KB); the helpers
+# -Os leaves out of line are per-sample code and come along. ~10.5 KB, paid for by
+# CONFIG_ESP32_WIFI_IRAM_OPT=n.
+    drum808:d8_render (noflash_text)
+    drum808:hat_tick (noflash_text)
+    drum808:bank_run (noflash_text)
+    drum808:bank_dt (noflash_text)
+    drum808:fm_tanhf (noflash_text)
+    drum808:fm_tanf (noflash_text)
+    drum808:fm_sin_pi (noflash_text)
+    drum808:fm_floorf (noflash_text)
+    drum808:bp_run (noflash_text)
+    drum808:bp_set (noflash_text)
+    drum808:bq_run (noflash_text)
+    drum808:hp1_run (noflash_text)
+    drum808:shaper (noflash_text)
+    drum808:rng_frand2 (noflash_text)
+    drum808:knee_gate (noflash_text)
+    drum808:blep_fix (noflash_text)
+    drum808:ff_tprod (noflash_text)
+    drum808:ff_to_u32 (noflash_text)
+    drum808:d8_exp (noflash_text)
+    drum808:x0x_glide_block (noflash_text)
