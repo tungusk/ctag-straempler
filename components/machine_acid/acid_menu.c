@@ -38,14 +38,13 @@ static void draw_strip(void)
     kstrip_cell_t c[KSTRIP_N];
     int l = ac.sel;
     for (int i = 0; i < KSTRIP_N; i++) {
-        int d = dest[i], md = l * ACM_PER + d;
+        int d = dest[i], md = d;               // the first four matrix entries are the selected line's
         const x0x_param_t *p = bass303_param(d);
         memset(&c[i], 0, sizeof(c[i]));
         if (!p) continue;
-        snprintf(c[i].label, sizeof(c[i].label), "%s", p->name);
+        snprintf(c[i].label, sizeof(c[i].label), "%s", ac.eng[l] == AC_ENG_PAD ? pad_pot_name(d) : p->name);
         snprintf(c[i].val, sizeof(c[i].val), "%d", ac.pot[l][d]);
         c[i].v01 = (float)ac.pot[l][d] / 127.0f;
-        if (cvmtx_src(&ac.mtx, d) >= 0 && ac.mtx.mode[d] == CVM_ABS) md = d;   // the "A" knob entries follow the selected line
         bool knob = cvmtx_src(&ac.mtx, md) >= 0 && ac.mtx.mode[md] == CVM_ABS;
         c[i].knob01 = ac.mtx.pos01[md];
         c[i].live = !knob || ac.mtx.live[md];      // no knob on it: no tick to show
@@ -110,7 +109,7 @@ static void note_turn(int v, int step, int dir)
 
 static unsigned line_sig(int v)
 {
-    unsigned h = ac.line[v].gen.seed * 31u + (ac.mute[v] ? 7u : 0u) + (v == ac.sel ? 3u : 0u);
+    unsigned h = ac.line[v].gen.seed * 31u + (ac.mute[v] ? 7u : 0u) + (v == ac.sel ? 3u : 0u) + (unsigned)ac.eng[v] * 11u;
     for (int s = 0; s < AC_STEPS; s++) h = h * 33u + ac.line[v].step[s].note * 4u + ac.line[v].step[s].flags;
     return h;
 }
@@ -142,6 +141,7 @@ static void draw_lane(int v)
     TFT_print(v ? "B" : "A", 10, y0 + 4);
     _bg = bgc;
     if (ac.mute[v]) { _fg = (color_t){110, 112, 118}; TFT_print("off", 7, y0 + 22); }
+    else if (ac.eng[v] == AC_ENG_PAD) { _fg = c; TFT_print("pad", 6, y0 + 22); }
     TFT_setFont(DEFAULT_FONT, NULL);
     // X0X look: the notes in the upper part, and under them the two rows a 303
     // pattern sheet has — ACCENT (a lit LED on the step) and SLIDE (a bar running
@@ -321,10 +321,10 @@ static int acid_live_handler(int it_id, int event, void *ev_data)
 }
 
 // ---- Setup ------------------------------------------------------------------
-enum { R_LINE = 0, R_ON, R_NEW, R_DENS, R_ACC, R_SLD, R_ROOT, R_SCALE, R_BASE, R_OCT, R_POT0,
+enum { R_LINE = 0, R_ENG, R_ON, R_NEW, R_DENS, R_ACC, R_SLD, R_ROOT, R_SCALE, R_BASE, R_OCT, R_POT0,
        R_SWING = R_POT0 + AC_POTS, R_RUN, R_CLK, R_MATRIX, R_N };
 static const setup_item_t ac_setup_items[R_N] = {
-    {"Line", ST_TOGGLE}, {"Playing", ST_TOGGLE}, {"New Line", ST_TOGGLE},
+    {"Line", ST_TOGGLE}, {"Voice", ST_TOGGLE}, {"Playing", ST_TOGGLE}, {"New Line", ST_TOGGLE},
     {"Density", ST_RANGE}, {"Accents", ST_RANGE}, {"Slides", ST_RANGE},
     {"Root", ST_RANGE}, {"Scale", ST_TOGGLE}, {"Octave", ST_RANGE}, {"Range", ST_RANGE},
     {"Pot 1", ST_RANGE}, {"Pot 2", ST_RANGE}, {"Pot 3", ST_RANGE}, {"Pot 4", ST_RANGE},
@@ -339,6 +339,7 @@ static void ac_setup_val(int i, char *v, size_t n)
     const tb3po_cfg_t *g = &ac.line[l].gen;
     switch (i) {
         case R_LINE:  snprintf(v, n, "%s", l ? "B" : "A"); return;
+        case R_ENG:   snprintf(v, n, "%s", ac_eng_names[ac.eng[l] % AC_ENG_N]); return;
         case R_ON:    snprintf(v, n, "%s", ac.mute[l] ? "OFF" : "ON"); return;
         case R_NEW:   snprintf(v, n, "%04X", (unsigned)(g->seed & 0xFFFF)); return;
         case R_DENS:  snprintf(v, n, "%d%%", g->density); return;
@@ -357,7 +358,7 @@ static void ac_setup_val(int i, char *v, size_t n)
     const x0x_param_t *p = bass303_param(i - R_POT0);
     if (!p) snprintf(v, n, "-");
     else if (p->names) snprintf(v, n, "%s %s", p->name, p->names[ac.pot[l][i - R_POT0]]);
-    else snprintf(v, n, "%s %d", p->name, ac.pot[l][i - R_POT0]);
+    else snprintf(v, n, "%s %d", (ac.eng[l] == AC_ENG_PAD && i - R_POT0 < ACM_PER) ? pad_pot_name(i - R_POT0) : p->name, ac.pot[l][i - R_POT0]);
 }
 
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -369,6 +370,7 @@ static void ac_adj(int i, int dir)
     bool regen = true;
     switch (i) {
         case R_LINE:  ac.sel ^= 1; return;
+        case R_ENG:   ac.eng[l] = (uint8_t)((ac.eng[l] + dir + AC_ENG_N) % AC_ENG_N); return;
         case R_ON:    ac.mute[l] = !ac.mute[l]; return;
         case R_NEW:   ac_new_line(l); return;
         case R_DENS:  g->density = (uint8_t)clampi(g->density + dir * 5, 5, 100); break;
@@ -391,7 +393,7 @@ static void ac_adj(int i, int dir)
     else v = clampi(v + dir * 3, 0, 127);
     ac.pot[l][i - R_POT0] = (uint8_t)v;
     // a knob that owns this pot lets go until it moves again
-    for (int d = 0; d < ACM_PER; d++) if (i - R_POT0 == d) cvmtx_rearm_dest(&ac.mtx, l * ACM_PER + d);
+    for (int d = 0; d < ACM_PER; d++) if (i - R_POT0 == d) cvmtx_rearm_dest(&ac.mtx, d);
 }
 
 static int ac_setup_action(int i) { return i == R_MATRIX ? M_ACID_MATRIX : 0; }

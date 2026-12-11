@@ -14,10 +14,13 @@
 
 static const char *TAG = "acid";
 acid_state_t ac;
-const char *const ac_mtx_labels[ACM_N] = { "A Cutoff", "A Reso", "A EnvMod", "A Decay",
-                                           "B Cutoff", "B Reso", "B EnvMod", "B Decay" };
+// The matrix is by ROLE, not by line: the first four entries play the line the
+// page has SELECTED, the last four the OTHER one (Arlo 12-10).
+const char *const ac_mtx_labels[ACM_N] = { "Sel Cutoff", "Sel Reso", "Sel EnvMod", "Sel Decay",
+                                           "Oth Cutoff", "Oth Reso", "Oth EnvMod", "Oth Decay" };
 // the four knobs play the SELECTED line (see ac process): K5 decay, K6 cutoff, K7 resonance, K8 env mod
-static const int8_t ac_mtx_defaults[ACM_N] = { 5, 6, 7, 4, -1, -1, -1, -1 };
+// ...and the four jack-only CVs play the other line the same way: CV1 decay, CV2 cutoff, CV3 resonance, CV4 env mod
+static const int8_t ac_mtx_defaults[ACM_N] = { 5, 6, 7, 4, 1, 2, 3, 0 };
 static const uint8_t k_dest_pot[ACM_PER] = { 0, 1, 2, 3 };      // bass303 pot index of each dest
 static uint32_t s_rng = 0x3A5C91u;
 
@@ -46,6 +49,11 @@ static esp_err_t acid_start(void)
         if (v) { ac.line[v].gen.base_oct = 2; ac.line[v].gen.density = 45; }   // B: a sparser line an octave up
         ac_generate(v, false);
     }
+    // the pads (pad.h): a line's other voice. Internal RAM for the delay lines if there is room.
+    ac.pad = heap_caps_malloc(sizeof(pad_t) * AC_VOICES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!ac.pad) ac.pad = heap_caps_malloc(sizeof(pad_t) * AC_VOICES, MALLOC_CAP_SPIRAM);
+    if (!ac.pad) { ESP_LOGE(TAG, "no RAM for the pads"); return ESP_ERR_NO_MEM; }
+    for (int v = 0; v < AC_VOICES; v++) pad_init(&ac.pad[v]);
     ac.mute[1] = true;                         // one line to start with; B is a Setup row away
     ac.run = true;
     ac.step = -1;
@@ -58,7 +66,19 @@ static esp_err_t acid_start(void)
 static void acid_stop(void)
 {
     for (int v = 0; v < AC_VOICES; v++) { bass303_t *b = ac.v[v]; ac.v[v] = NULL; if (b) heap_caps_free(b); }
+    { pad_t *p = ac.pad; ac.pad = NULL; if (p) heap_caps_free(p); }
 }
+
+// ---- a line's voice: the 303 or the pad, behind the same four calls ----------
+const char *const ac_eng_names[AC_ENG_N] = { "303", "Pad" };
+static uint8_t s_eng[AC_VOICES];               // the engine the audio task is using (follows ac.eng between blocks)
+static inline void v_on(int v, int note, int acc, int slide)
+{ if (s_eng[v] == AC_ENG_PAD) pad_note_on(&ac.pad[v], note, acc, slide); else bass303_note_on(ac.v[v], note, acc, slide); }
+static inline void v_off(int v)
+{ if (s_eng[v] == AC_ENG_PAD) pad_note_off(&ac.pad[v]); else bass303_note_off(ac.v[v]); }
+static inline void v_all_off(int v) { pad_all_off(&ac.pad[v]); bass303_all_off(ac.v[v]); }
+static inline void v_render(int v, float *out, int n)
+{ if (s_eng[v] == AC_ENG_PAD) pad_render(&ac.pad[v], out, n); else bass303_render(ac.v[v], out, n); }
 
 static bool ac_clock_16(double *pos, double *inc)
 {
@@ -83,13 +103,13 @@ static void ac_fire(int v, int step)
     int gate = bstep_gate(st);
     if (ac.mute[v] || ac.silent) gate = G_REST;
     if (gate == G_REST) {
-        if (ac.sounding[v]) bass303_note_off(ac.v[v]);
+        if (ac.sounding[v]) v_off(v);
         ac.sounding[v] = false; ac.prev_slide[v] = false; ac.off_in[v] = 0;
         return;
     }
     if (gate == G_NOTE || !ac.sounding[v]) {
         int note = (int)st->note + (int)bp->transpose - 24 + ac.host_transpose;
-        bass303_note_on(ac.v[v], note, (st->flags & BS_ACCENT) != 0, ac.sounding[v] && ac.prev_slide[v]);
+        v_on(v, note, (st->flags & BS_ACCENT) != 0, ac.sounding[v] && ac.prev_slide[v]);
     }
     ac.sounding[v] = true;
     ac.prev_slide[v] = (st->flags & BS_SLIDE) != 0;
@@ -111,6 +131,12 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
         machine_state_dirty();
     }
 
+    // a line changed voice (Setup, a preset): both let go, the new one takes the next note
+    for (int v = 0; v < AC_VOICES; v++) {
+        const uint8_t e = ac.eng[v] < AC_ENG_N ? ac.eng[v] : AC_ENG_303;
+        if (e != s_eng[v]) { v_all_off(v); ac.sounding[v] = false; ac.off_in[v] = 0; s_eng[v] = e; }
+    }
+
     // knobs + CV through the shared matrix, then the pots that moved go to the voices
     // CONTROL RATE: every 4th block (~345 Hz) — see beats.c
     static uint8_t s_ctl;
@@ -122,20 +148,19 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
     // HELD while another engine has the panel: the capture follows the knob, so
     // coming back arms each one where it sits
     for (int d = 0; d < ACM_N; d++) cvmtx_hold(&ac.mtx, d, !knobs);
-    // THE KNOBS FOLLOW THE SELECTED LINE: the first four entries ("A ...") set as
-    // knobs play whichever line the page has selected. Changing line re-arms them,
-    // so a knob takes the new line's pot over only once it is moved (no jump).
-    // Entries set as CV offsets, and anything on the "B ..." entries, stay per line.
+    // THE KNOBS FOLLOW THE SELECTED LINE, and the last four entries the other one.
+    // Changing line re-arms them all, so a knob or CV takes a line's pot over only
+    // once it moves (no jump).
     { static int8_t s_sel = -1;
-      if (s_sel != (int8_t)ac.sel) { s_sel = (int8_t)ac.sel; for (int d = 0; d < ACM_PER; d++) cvmtx_rearm_dest(&ac.mtx, d); } }
+      if (s_sel != (int8_t)ac.sel) { s_sel = (int8_t)ac.sel; cvmtx_rearm(&ac.mtx); } }
     cvmtx_track(&ac.mtx, cvm);
     for (int v = 0; v < AC_VOICES; v++) {
         int eff[AC_POTS];
         for (int i = 0; i < AC_POTS; i++) eff[i] = ac.pot[v][i];
         for (int d = 0; d < ACM_PER; d++) {
-            int md = v * ACM_PER + d, pi = k_dest_pot[d];
+            int md = (v == ac.sel ? 0 : ACM_PER) + d, pi = k_dest_pot[d];
             float k;
-            if ((v == ac.sel && cvmtx_abs(&ac.mtx, d, &k)) || (v > 0 && cvmtx_abs(&ac.mtx, md, &k))) {
+            if (cvmtx_abs(&ac.mtx, md, &k)) {
                 ac.pot[v][pi] = (uint8_t)(k * 127.0f + 0.5f);
                 int e = ac.pot[v][pi] + ac.ext_off[v][d];
                 eff[pi] = e < 0 ? 0 : e > 127 ? 127 : e;
@@ -144,6 +169,7 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
                 eff[pi] = e < 0 ? 0 : e > 127 ? 127 : e;
             }
         }
+        for (int d = 0; d < ACM_PER; d++) pad_set(&ac.pad[v], d, eff[k_dest_pot[d]]);      // Cutoff, Reso, EnvMod = attack, Decay = release
         for (int i = 0; i < AC_POTS && i < bass303_nparams(); i++)
             if (eff[i] != ac.applied[v][i]) { bass303_set(ac.v[v], i, eff[i]); ac.applied[v][i] = (uint8_t)eff[i]; }
     }
@@ -158,7 +184,7 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
     if (tr1 && (pressed & 1)) ac.run = !ac.run;
     if (was_run != ac.run) {                         // TR1, a Setup row or a host
         was_run = ac.run; ac.have_idx = false;
-        if (!ac.run) { ac.step = -1; for (int v = 0; v < AC_VOICES; v++) { bass303_all_off(ac.v[v]); ac.sounding[v] = false; ac.off_in[v] = 0; } }
+        if (!ac.run) { ac.step = -1; for (int v = 0; v < AC_VOICES; v++) { v_all_off(v); ac.sounding[v] = false; ac.off_in[v] = 0; } }
     }
     if ((pressed & 2) && !ac.host_tr2_off) ac.regen |= (uint8_t)(1u << (ac.sel & 1));
 
@@ -189,29 +215,29 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
         }
     } else if (ac.have_idx) {                        // the clock went away: let go of held notes
         ac.have_idx = false;
-        for (int v = 0; v < AC_VOICES; v++) { if (ac.sounding[v]) bass303_note_off(ac.v[v]); ac.sounding[v] = false; ac.off_in[v] = 0; }
+        for (int v = 0; v < AC_VOICES; v++) { if (ac.sounding[v]) v_off(v); ac.sounding[v] = false; ac.off_in[v] = 0; }
     }
 
     for (int v = 0; v < AC_VOICES; v++) {
         // a muted line costs nothing once its last note has rung out (~1 s)
         static int s_quiet[AC_VOICES];
-        if ((ac.mute[v] || ac.silent) && !ac.sounding[v]) { if (s_quiet[v] < 700) s_quiet[v]++; } else s_quiet[v] = 0;
-        if (s_quiet[v] >= 700) {
+        if ((ac.mute[v] || ac.silent) && !ac.sounding[v]) { if (s_quiet[v] < 20000) s_quiet[v]++; } else s_quiet[v] = 0;
+        if (s_quiet[v] >= (s_eng[v] == AC_ENG_PAD ? 20000 : 700)) {       // (the pad's release can run 15 s)
             if (v == 0) for (int f = 0; f < N; f++) if (ev[f] >= 0) ac.step = ev[f];
             continue;
         }
         int done = 0;
         for (int f = 0; f < N; f++) {
             if (ev[f] >= 0) {
-                if (f > done) { bass303_render(ac.v[v], tmp + done, f - done); done = f; }
+                if (f > done) { v_render(v, tmp + done, f - done); done = f; }
                 ac_fire(v, ev[f]);
                 if (v == 0) ac.step = ev[f];
             } else if (ac.off_in[v] > 0 && --ac.off_in[v] == 0) {      // the gate falls after this frame
-                bass303_render(ac.v[v], tmp + done, f + 1 - done); done = f + 1;
-                bass303_note_off(ac.v[v]); ac.sounding[v] = false;
+                v_render(v, tmp + done, f + 1 - done); done = f + 1;
+                v_off(v); ac.sounding[v] = false;
             }
         }
-        if (done < N) bass303_render(ac.v[v], tmp + done, N - done);
+        if (done < N) v_render(v, tmp + done, N - done);
         { const float g = ac.host_gain_on ? ac.host_gain[v] : 1.0f;
           for (int f = 0; f < N; f++) mix[f] += tmp[f] * g; }
     }
@@ -258,6 +284,7 @@ static cJSON *acid_preset_save(void)
         cJSON_AddNumberToObject(l, "scale", g->scale);
         cJSON_AddNumberToObject(l, "base", g->base_oct);
         cJSON_AddBoolToObject(l, "mute", ac.mute[v]);
+        cJSON_AddNumberToObject(l, "eng", ac.eng[v]);
         cJSON_AddItemToArray(ls, l);
     }
     cJSON_AddNumberToObject(o, "swing", ac.swing);
@@ -298,6 +325,7 @@ static void acid_preset_load(const cJSON *node)
         g->scale = (uint8_t)ac_num(l, "scale", g->scale, 0, TB3PO_NSCALES - 1);
         g->base_oct = (uint8_t)ac_num(l, "base", g->base_oct, 0, 4);
         if ((j = cJSON_GetObjectItemCaseSensitive(l, "mute")) && cJSON_IsBool(j)) ac.mute[v] = cJSON_IsTrue(j);
+        ac.eng[v] = (uint8_t)ac_num(l, "eng", ac.eng[v], 0, AC_ENG_N - 1);
         tb3po_generate(&ac.line[v]);
         v++;
     }

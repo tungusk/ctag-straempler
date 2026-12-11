@@ -5,6 +5,7 @@
 #include "cvmtx.h"
 #include "bass303.h"
 #include "tb3po.h"
+#include "pad.h"
 
 // "Acid" — two TB-303 voices (X0X's bass303) each playing a 16-step line that
 // the TB-3PO generator writes from a seed. Runs on the core clock, on the
@@ -15,6 +16,8 @@
 #define AC_POTS   12
 enum { ACM_CUT = 0, ACM_RES, ACM_ENV, ACM_DEC, ACM_PER };      // matrix dests per voice
 #define ACM_N (ACM_PER * AC_VOICES)
+enum { AC_ENG_303 = 0, AC_ENG_PAD, AC_ENG_N };
+extern const char *const ac_eng_names[AC_ENG_N];
 
 typedef struct {
     bass303_t *v[AC_VOICES];        // internal RAM
@@ -22,6 +25,8 @@ typedef struct {
     uint8_t pot[AC_VOICES][AC_POTS];      // base pot values (what Setup shows, what a preset stores)
     uint8_t applied[AC_VOICES][AC_POTS];  // what the voice was last given (audio task)
     bool    mute[AC_VOICES];
+    uint8_t eng[AC_VOICES];         // the line's voice: AC_ENG_303 / AC_ENG_PAD (pad.h)
+    pad_t  *pad;                    // AC_VOICES of them, internal RAM
     uint8_t swing;                  // 0..100, as Beats
     bool lite;                      // the engine's light mode: no oversampling (a host short of CPU sets it)
     volatile bool run;

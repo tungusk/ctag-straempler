@@ -1,0 +1,38 @@
+#pragma once
+#include <stdint.h>
+
+// PAD — a string-machine voice that can stand in for a 303 line in Acid/Groove.
+// Four voices of two detuned band-limited saws, slow attack/release, one
+// lowpass, and a three-tap ensemble chorus (two LFOs, 120 degrees apart: the
+// Solina trick). It takes the same note_on / note_off the 303 gets, so a 303
+// line plays it unchanged: every note takes the next free voice and rings out
+// on its release, so a moving line stacks up into a chord in the line's scale.
+// The four knobs keep their places: Cutoff, Reso, EnvMod = ATTACK, Decay = RELEASE.
+// Original code (no vendored source). Mono. ~35 us a 32-frame block.
+
+#define PAD_VOICES 4
+#define PAD_DL 1024                 // ensemble delay line, frames (23 ms)
+
+typedef struct {
+    uint32_t ph[PAD_VOICES][2], inc[PAD_VOICES][2];
+    float rinc[PAD_VOICES][2];      // 1 / inc, for the saw's edge correction
+    float env[PAD_VOICES], tgt[PAD_VOICES];
+    float lvl[PAD_VOICES];          // > 0: the note has let go but is still swelling to this level; it fades from there
+    int8_t note[PAD_VOICES];
+    int held;                       // voice of the note being held, -1 none
+    float atk, rel;                 // envelope coefficients per frame
+    float a1, a2, a3, kq, ic1, ic2; // lowpass (trapezoidal SVF)
+    uint8_t pot[4];
+    float dl[PAD_DL];
+    uint32_t w, lfo_slow, lfo_fast;
+    float tap[3];                   // where each tap ended the last block, frames
+    int idle;                       // frames of silence going in; past the delay line = nothing to render
+} pad_t;
+
+void pad_init(pad_t *p);
+void pad_note_on(pad_t *p, int note, int accent, int slide);
+void pad_note_off(pad_t *p);
+void pad_all_off(pad_t *p);
+void pad_set(pad_t *p, int which, int value);       // 0 cutoff, 1 reso, 2 attack, 3 release; 0..127
+void pad_render(pad_t *p, float *out, int n);
+const char *pad_pot_name(int which);
