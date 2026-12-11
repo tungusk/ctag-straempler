@@ -47,8 +47,9 @@ static const struct { uint8_t d; const char *trk, *pot; } k_drum_dest[BT_MODS] =
 
 static void gv_drum_step(int step, long idx)             // audio task, from the drum sequencer
 {
-    if (!gv.dsrc) return;
-    if (step < 0) gv_loop_cut(); else gv_loop_step(gv.dsrc - 1, (uint32_t)(idx >> 4), step);
+    const int d = GV_DSRC();
+    if (!d) return;
+    if (step < 0) gv_loop_cut(); else gv_loop_step(d - 1, (uint32_t)(idx >> 4), step);
 }
 
 static esp_err_t groove_start(void)
@@ -211,7 +212,7 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     ac.silent = !gv.part_on[1];
     float l[N], r[N], mix[N];
     int64_t t1 = GV_T();
-    bt.host_noseq = gv.dsrc && gv_loop_ok(gv.dsrc - 1);
+    { const int d = GV_DSRC(); bt.host_noseq = d && gv_loop_ok(d - 1); }
     bt_engine_block(l, r, io, true, gv.focus == GV_F_DRUMS);   // TR1 = run/stop, taken by the drums...
     {   // a sampled loop in place of the kit (it goes through the arranger's highpass with the drums)
         if (!bt.host_noseq || !bt.run || bt.silent) gv_loop_cut();

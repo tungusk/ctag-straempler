@@ -45,6 +45,8 @@ typedef struct {
     int8_t mod_kit;                 // the kit the drum destinations were resolved for (-1 = redo)
     // patterns
     gv_pat_t pat[GV_PATS];
+    volatile uint8_t arr_dsrc;      // the arranger has dropped a loop in for this section (1..GV_LOOPS; 0 = no): it wins over dsrc and is never stored
+    uint8_t arr_noloop;             // the arranger leaves the loops alone
     volatile uint8_t dsrc;          // the playing pattern's drum source (gv_pat_t.dsrc)
     char loop_want[GV_LOOPS][32];   // the loops a preset names
     int8_t pat_cur, pat_next;       // playing / asked for at the next bar line (-1 = none)
@@ -71,6 +73,7 @@ typedef struct {
 } groove_state_t;
 
 extern groove_state_t gv;
+#define GV_DSRC() (gv.arr_dsrc ? gv.arr_dsrc : gv.dsrc)     // what the drums are right now
 
 void gv_new_beat(void);
 void gv_pat_block(void);

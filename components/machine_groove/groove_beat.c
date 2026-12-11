@@ -117,8 +117,8 @@ int gv_bank_find(const char *name) { for (int i = 0; i < GV_BANK_N; i++) if (!st
 
 void gv_bank_tag(void)
 {
-    char lt[20]; snprintf(lt, sizeof(lt), "Loop %d", (int)gv.dsrc);
-    const char *t = gv.dsrc ? lt : gv.bank_cur < 0 ? "beat" : gv.bank_cur >= GV_BANK_N ? "Random" : k_bank[gv.bank_cur].name;
+    char lt[20]; snprintf(lt, sizeof(lt), "Loop %d", (int)GV_DSRC());
+    const char *t = GV_DSRC() ? lt : gv.bank_cur < 0 ? "beat" : gv.bank_cur >= GV_BANK_N ? "Random" : k_bank[gv.bank_cur].name;
     if (strcmp(t, bt.host_beat)) { strlcpy(bt.host_beat, t, sizeof(bt.host_beat)); bt.redraw_seq++; }
 }
 

@@ -72,6 +72,19 @@ static void arr_voices(int pat)
         if (dual && AC_IS_PAD(ac.eng[v]) && !AC_IS_PAD(ac.eng[1 - v])) { s_dual_was[v] = ac.eng[v]; ac.eng[v] = AC_ENG_303; }
         else if (!dual && s_dual_was[v]) { if (!AC_IS_PAD(ac.eng[v])) ac.eng[v] = s_dual_was[v]; s_dual_was[v] = 0; }
     }
+    // A LOOP HERE AND THERE (Arlo 12-11): about one section in three of the middle
+    // six plays a loaded loop in place of the kit, a different pick each time
+    // round. Never the intro or the outro, and never two sections running.
+    static int8_t last_pat = -1;
+    uint8_t d = 0;
+    if (pat > 0 && pat < GV_PATS - 1 && !gv.arr_noloop && !gv.dsrc) {
+        int have[GV_LOOPS], n = 0;
+        for (int i = 0; i < GV_LOOPS; i++) if (gv_loop_ok(i)) have[n++] = i;
+        const uint32_t hsh = ((uint32_t)(gv.arr_track * 8 + pat) + 0x3cu) * 2654435761u;       /* (seed chosen so the first track gets its loop in the break and main 2) */
+        if (n && (hsh >> 24) % 3u == 0 && last_pat != pat - 1) { d = (uint8_t)(have[(hsh >> 12) % (uint32_t)n] + 1); last_pat = (int8_t)pat; }
+    }
+    if (pat <= 0) last_pat = -1;
+    gv.arr_dsrc = d;
 }
 
 void gv_pat_block(void)
@@ -182,6 +195,7 @@ void gv_pat_block(void)
     if (next < 0 || next >= GV_PATS || next == gv.pat_cur) { gv_pat_tag(); return; }
     park(&gv.pat[gv.pat_cur]);
     if (arr_wrap && !gv.arr_fixed) {
+        gv.arr_dsrc = 0;
         arr_next_track();                        // round again: the next track (the engines now hold its first pattern)
         gv_bank_tag();
         gv.pat_cur = 0;
@@ -205,7 +219,7 @@ void gv_pat_block(void)
     else gv_bank_load((next * 3 + 1) % gv_bank_n());
     gv_bank_tag();
     gv.pat_cur = (int8_t)next;
-    if (gv.arr_bars) arr_voices(next);
+    if (gv.arr_bars) { arr_voices(next); gv_bank_tag(); }
     gv_pat_tag();
     bt.redraw_seq++;
     machine_state_dirty();
@@ -321,6 +335,8 @@ void gv_pat_save(cJSON *o)
     cJSON_AddBoolToObject(o, "sfx", !gv.sfx_off);
     cJSON_AddBoolToObject(o, "evolve", !gv.arr_fixed);
     cJSON_AddNumberToObject(o, "track", gv.arr_track);
+    cJSON_AddBoolToObject(o, "arrloop", !gv.arr_noloop);
+    cJSON_AddNumberToObject(o, "adsrc", gv.arr_dsrc);
     cJSON *arr = cJSON_AddArrayToObject(o, "pats");
     static char buf[PAT_HEX + 1];              // UI task only
     for (int i = 0; i < GV_PATS; i++) {
@@ -347,6 +363,7 @@ void gv_pat_load(const cJSON *node)
         gv.arr_bars = (uint8_t)(b >= 64 ? 64 : b >= 32 ? 32 : b >= 16 ? 16 : b >= 8 ? 8 : 0);
     }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "sfx")) && cJSON_IsBool(j)) gv.sfx_off = !cJSON_IsTrue(j);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "arrloop")) && cJSON_IsBool(j)) gv.arr_noloop = !cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "evolve")) && cJSON_IsBool(j)) gv.arr_fixed = !cJSON_IsTrue(j);
     const cJSON *arr = cJSON_GetObjectItemCaseSensitive(node, "pats");
     if (cJSON_IsArray(arr)) {
