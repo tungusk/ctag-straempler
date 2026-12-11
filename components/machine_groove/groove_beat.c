@@ -113,6 +113,7 @@ static const gv_beat_t k_bank[] = {
 #undef _
 #define GV_BANK_N ((int)(sizeof(k_bank) / sizeof(k_bank[0])))
 int gv_bank_n(void) { return GV_BANK_N; }
+int gv_bank_find(const char *name) { for (int i = 0; i < GV_BANK_N; i++) if (!strcmp(k_bank[i].name, name)) return i; return 0; }
 
 void gv_bank_tag(void)
 {

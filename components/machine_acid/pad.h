@@ -24,6 +24,7 @@ typedef struct {
     float atk, rel;                 // envelope coefficients per frame
     float a1, a2, a3, kq, ic1, ic2; // lowpass (trapezoidal SVF)
     uint8_t pot[4];
+    uint8_t wave;                   // 0 = two detuned saws a voice (strings); 1 = GLASS: a sine bent by a sine an octave up
     float dl[PAD_DL];
     uint32_t w, lfo_slow, lfo_fast;
     float tap[3];                   // where each tap ended the last block, frames

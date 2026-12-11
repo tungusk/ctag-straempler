@@ -23,10 +23,10 @@
 #include "knobstrip.h"
 #include "groove_priv.h"
 
-enum { H_DRUMS = 0, H_LINE, H_MIX, H_PAT, H_ARR, H_SFX, H_SONG, H_CHAIN, H_COPY, H_PASTE, H_CLEAR, H_NEWBEAT, H_DENS, H_MASTER, H_MATRIX, H_DSETUP, H_ASETUP, H_DON, H_AON, H_KIT, H_SWING, H_RUN, H_CLK, H_N };
+enum { H_DRUMS = 0, H_LINE, H_MIX, H_PAT, H_ARR, H_EVO, H_SFX, H_SONG, H_CHAIN, H_COPY, H_PASTE, H_CLEAR, H_NEWBEAT, H_DENS, H_MASTER, H_MATRIX, H_DSETUP, H_ASETUP, H_DON, H_AON, H_KIT, H_SWING, H_RUN, H_CLK, H_N };
 static const setup_item_t gv_items[H_N] = {
     {"Drum Grid", ST_ACTION}, {"Acid Line", ST_ACTION}, {"Mixer", ST_ACTION},
-    {"Pattern", ST_RANGE}, {"Arrange", ST_TOGGLE}, {"Arrange SFX", ST_TOGGLE}, {"Song From This", ST_ACTION}, {"Chain", ST_RANGE}, {"Copy Pattern", ST_ACTION}, {"Paste Pattern", ST_ACTION}, {"Clear Pattern", ST_ACTION},
+    {"Pattern", ST_RANGE}, {"Arrange", ST_TOGGLE}, {"Next Tracks", ST_TOGGLE}, {"Arrange SFX", ST_TOGGLE}, {"Song From This", ST_ACTION}, {"Chain", ST_RANGE}, {"Copy Pattern", ST_ACTION}, {"Paste Pattern", ST_ACTION}, {"Clear Pattern", ST_ACTION},
     {"New Beat", ST_ACTION}, {"Beat Density", ST_RANGE}, {"Master", ST_ACTION},
     {"CV Matrix", ST_ACTION}, {"Drum Setup", ST_ACTION}, {"Acid Setup", ST_ACTION},
     {"Drums", ST_TOGGLE}, {"303", ST_TOGGLE}, {"Kit", ST_TOGGLE}, {"Swing", ST_RANGE}, {"Run", ST_TOGGLE}, {"Clock Src", ST_TOGGLE},
@@ -48,6 +48,7 @@ static void gv_val(int i, char *v, size_t n)
         case H_CLEAR: snprintf(v, n, "press"); break;
         case H_SONG:  snprintf(v, n, "press"); break;
         case H_SFX:   snprintf(v, n, "%s", gv.sfx_off ? "OFF" : "ON"); break;
+        case H_EVO:   snprintf(v, n, "%s", gv.arr_fixed ? "OFF" : "ON"); break;
         case H_DENS:  snprintf(v, n, "%d", gv.beat_dens); break;
         case H_DON:   snprintf(v, n, "%s", gv.part_on[0] ? "ON" : "OFF"); break;
         case H_AON:   snprintf(v, n, "%s", gv.part_on[1] ? "ON" : "OFF"); break;
@@ -69,6 +70,7 @@ static void gv_adj(int i, int dir)
             c = (c + dir + 5) % 5;
             if (!gv.arr_bars && c) c = 3;               // switching on starts at 32
             gv.arr_bars = k[c]; gv.arr_count = 0; gv_pat_tag(); machine_state_dirty(); break; }
+        case H_EVO:   gv.arr_fixed = !gv.arr_fixed; machine_state_dirty(); break;
         case H_SFX:   gv.sfx_off = !gv.sfx_off; if (gv.sfx_off) gv_sfx_stop(); machine_state_dirty(); break;
         case H_CHAIN: v = gv.chain_len + dir; gv.chain_len = (uint8_t)(v < 1 ? 1 : v > GV_PATS ? GV_PATS : v); gv_pat_tag(); break;
         case H_DENS:  v = gv.beat_dens + dir * 5; gv.beat_dens = (uint8_t)(v < 0 ? 0 : v > 100 ? 100 : v); break;

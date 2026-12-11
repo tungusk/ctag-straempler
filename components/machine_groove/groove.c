@@ -143,7 +143,7 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
             const int step = bt.step < 0 ? 0 : bt.step;
             const float bar = (float)gv.arr_count + (float)step * (1.0f / 16.0f);
             for (int v = 0; v < 2; v++) {
-                if (ac.eng[v] == AC_ENG_PAD) aoff[v] = -34.0f + 42.0f * bar / (float)gv_arr_len(gv.pat_cur);
+                if (AC_IS_PAD(ac.eng[v])) aoff[v] = -34.0f + 42.0f * bar / (float)gv_arr_len(gv.pat_cur);
                 else {
                     const uint32_t ph = ((gv.arr_total * 16u + (uint32_t)step + (uint32_t)v * 64u) & 255u) << 24;
                     const float x = (float)(int32_t)ph * (1.0f / 2147483648.0f);
@@ -213,7 +213,7 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     // the 303 oversamples unless that would run the loop late: drive on, or both
     // lines playing (measured 12-10: full + drive 613 us = late, lite + drive 540)
     // (with the drums switched off there is room for everything at full quality)
-    if (gv.lite_auto) ac.lite = gv.part_on[0] && (ac.pot[0][8] > 0 || ac.pot[1][8] > 0 || !ac.mute[1]);
+    if (gv.lite_auto) ac.lite = gv.part_on[0] && (ac.pot[0][8] > 0 || ac.pot[1][8] > 0 || ac.eng[0] == AC_ENG_MOD || ac.eng[1] == AC_ENG_MOD || !ac.mute[1]);
     ac.swing = (uint8_t)BT_SWING_EFF();
     // the two lines have a fader each (square law, 100 = unity); the 303 bus itself is at unity
     ac.host_gain_on = true;

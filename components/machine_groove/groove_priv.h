@@ -44,6 +44,8 @@ typedef struct {
     // patterns
     gv_pat_t pat[GV_PATS];
     int8_t pat_cur, pat_next;       // playing / asked for at the next bar line (-1 = none)
+    uint8_t arr_fixed;              // 1 = the arranger repeats one record; 0 = each time round is a new TRACK with a new feel
+    uint8_t arr_track;              // times round the arc (0 = the record as written)
     uint8_t sfx_off;                // the arranger's punctuation sounds switched off
     uint8_t arr_hit;                // what the arranger owes the next bar's one: 1 = boom + fall (a big arrival), 2 = fall (a drop)
     uint8_t arr_bars;               // THE ARRANGER: 0 off, else bars a pattern (8/16/32/64) before it moves on
@@ -83,7 +85,8 @@ int  gv_arr_len(int pat);         // bars the arranger gives this pattern
 void gv_pat_save(cJSON *o);
 void gv_pat_load(const cJSON *node);
 void gv_pat_adj(int dir);
-int  gv_bank_n(void);              // beats in the bank
+int  gv_bank_n(void);
+int  gv_bank_find(const char *name);              // beats in the bank
 void gv_bank_load(int i);          // a bank beat into the playing pattern's drums (both kits)
 void gv_bank_adj(int dir);         // the drum page's beat tag: through the bank, then Random (each turn a new one)
 void gv_bank_tag(void);

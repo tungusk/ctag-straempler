@@ -16,7 +16,10 @@
 #define AC_POTS   12
 enum { ACM_CUT = 0, ACM_RES, ACM_ENV, ACM_DEC, ACM_PER };      // matrix dests per voice
 #define ACM_N (ACM_PER * AC_VOICES)
-enum { AC_ENG_303 = 0, AC_ENG_PAD, AC_ENG_N };
+// a line's voice. 303M is the same 303 "modded": square wave, driven, longer slide and accent decay.
+// GLASS is the pad with its other voicing (pad.h: a two-sine FM pair a voice instead of two saws).
+enum { AC_ENG_303 = 0, AC_ENG_PAD, AC_ENG_MOD, AC_ENG_GLASS, AC_ENG_N };
+#define AC_IS_PAD(e) ((e) == AC_ENG_PAD || (e) == AC_ENG_GLASS)
 enum { AC_PS_ROOT = 0, AC_PS_PROG, AC_PS_LINE, AC_PS_N };
 extern const char *const ac_ps_names[AC_PS_N];
 extern const char *const ac_eng_names[AC_ENG_N];
@@ -37,6 +40,7 @@ typedef struct {
     volatile int  step;             // step last played (-1 = none)
     volatile uint8_t regen;         // bit v: write a new line for voice v (audio task does it between blocks)
     int64_t last_idx; bool have_idx;
+    volatile uint32_t idx16;        // last_idx for readers outside the audio task (the 16th count, low bits)
     bool sounding[AC_VOICES]; bool prev_slide[AC_VOICES];
     int  off_in[AC_VOICES];         // frames until the gate falls (0 = none pending)
     int  step_frames;               // length of a 16th at the current tempo
@@ -58,4 +62,6 @@ typedef struct {
 extern acid_state_t ac;
 extern const char *const ac_mtx_labels[ACM_N];
 void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs);   // for a host machine
+void ac_pad_chord(int v, int pos, int n[3]);   // a pad line's chord `pos`, MIDI notes
+int  ac_pad_pos(int v, int *at, int *of);     // the chord playing (0..3) and how far through it, in 16ths
 void ac_new_line(int v);            // new seed -> new line (UI side: queued for the audio task)

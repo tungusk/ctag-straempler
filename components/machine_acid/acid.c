@@ -70,15 +70,15 @@ static void acid_stop(void)
 }
 
 // ---- a line's voice: the 303 or the pad, behind the same four calls ----------
-const char *const ac_eng_names[AC_ENG_N] = { "303", "Pad" };
+const char *const ac_eng_names[AC_ENG_N] = { "303", "Pad", "303 Mod", "Glass" };
 static uint8_t s_eng[AC_VOICES];               // the engine the audio task is using (follows ac.eng between blocks)
 static inline void v_on(int v, int note, int acc, int slide)
-{ if (s_eng[v] == AC_ENG_PAD) pad_note_on(&ac.pad[v], note, acc, slide); else bass303_note_on(ac.v[v], note, acc, slide); }
+{ if (AC_IS_PAD(s_eng[v])) pad_note_on(&ac.pad[v], note, acc, slide); else bass303_note_on(ac.v[v], note, acc, slide); }
 static inline void v_off(int v)
-{ if (s_eng[v] == AC_ENG_PAD) pad_note_off(&ac.pad[v]); else bass303_note_off(ac.v[v]); }
+{ if (AC_IS_PAD(s_eng[v])) pad_note_off(&ac.pad[v]); else bass303_note_off(ac.v[v]); }
 static inline void v_all_off(int v) { pad_all_off(&ac.pad[v]); bass303_all_off(ac.v[v]); }
 static inline void v_render(int v, float *out, int n)
-{ if (s_eng[v] == AC_ENG_PAD) pad_render(&ac.pad[v], out, n); else bass303_render(ac.v[v], out, n); }
+{ if (AC_IS_PAD(s_eng[v])) pad_render(&ac.pad[v], out, n); else bass303_render(ac.v[v], out, n); }
 
 static bool ac_clock_16(double *pos, double *inc)
 {
@@ -100,6 +100,32 @@ static bool ac_clock_16(double *pos, double *inc)
 //         (1, 2, 4, 8: the row reads 1/4 .. 1/32 of the main loop's speed)
 // The line's Octave row places it. (LINE = the old behaviour: the step line's notes.)
 const char *const ac_ps_names[AC_PS_N] = { "Root", "Prog", "Line" };
+// chord `pos` (0..3; Root has only the one) of line v's pad sequence, as it would sound now
+void ac_pad_chord(int v, int pos, int n[3])
+{
+    const int o = 1 - v;
+    const tb3po_cfg_t *key = !AC_IS_PAD(ac.eng[o]) ? &ac.line[o].gen : &ac.line[v].gen;
+    int base = 24 + 12 * (int)ac.line[v].gen.base_oct + (int)key->root + ac.host_transpose;
+    if (key->root >= 7) base -= 12;                              // G..B sit under, not over
+    if (ac.pseq[v] == AC_PS_PROG) {
+        static const int8_t k_prog[4] = { 0, 5, 3, 4 };           // degrees of a seven-note scale
+        const int len = tb3po_scale_len(key->scale);
+        int d = (k_prog[pos & 3] * len + 3) / 7;
+        for (int k = 0; k < 3; k++) n[k] = tb3po_scale_semis(key->scale, d + 2 * k);
+        if (n[0] > 7) for (int k = 0; k < 3; k++) n[k] -= 12;     // the VI goes under the I
+        for (int k = 0; k < 3; k++) n[k] += base;
+    } else { n[0] = base; n[1] = base + 7; n[2] = base + 12; }
+}
+// where the pad sequence is: the chord playing (0..3), and how far through it (*at of *of 16ths)
+int ac_pad_pos(int v, int *at, int *of)
+{
+    const uint32_t i16 = ac.idx16;
+    if (ac.pseq[v] != AC_PS_PROG) { if (at) *at = (int)(i16 & 15u); if (of) *of = 16; return 0; }
+    const uint32_t bars = ac.pbars[v] ? ac.pbars[v] : 4, bar = i16 >> 4;
+    if (at) *at = (int)((bar % bars) * 16u + (i16 & 15u));
+    if (of) *of = (int)(bars * 16u);
+    return (int)((bar / bars) & 3u);
+}
 static int32_t s_pchord[AC_VOICES];            // what is being held (a hash; 0 = nothing)
 static void ac_pad_seq(int v, int step)
 {
@@ -109,20 +135,9 @@ static void ac_pad_seq(int v, int step)
         return;
     }
     if (step != 0 && ac.sounding[v]) return;                     // chords change on the bar
-    const int o = 1 - v;
-    const tb3po_cfg_t *key = (ac.eng[o] == AC_ENG_303) ? &ac.line[o].gen : &ac.line[v].gen;
-    int base = 24 + 12 * (int)ac.line[v].gen.base_oct + (int)key->root + ac.host_transpose;
-    if (key->root >= 7) base -= 12;                              // G..B sit under, not over
-    int n[3], pos = 0;
-    if (ac.pseq[v] == AC_PS_PROG) {
-        static const int8_t k_prog[4] = { 0, 5, 3, 4 };           // degrees of a seven-note scale
-        const int bars = ac.pbars[v] ? ac.pbars[v] : 4, len = tb3po_scale_len(key->scale);
-        pos = (int)(((ac.last_idx >> 4) / bars) & 3);
-        int d = (k_prog[pos] * len + 3) / 7;
-        for (int k = 0; k < 3; k++) n[k] = tb3po_scale_semis(key->scale, d + 2 * k);
-        if (n[0] > 7) for (int k = 0; k < 3; k++) n[k] -= 12;     // the VI goes under the I
-        for (int k = 0; k < 3; k++) n[k] += base;
-    } else { n[0] = base; n[1] = base + 7; n[2] = base + 12; }
+    int n[3];
+    const int pos = ac_pad_pos(v, NULL, NULL);
+    ac_pad_chord(v, pos, n);
     const int32_t h = 1 + n[0] + (n[1] << 8) + (n[2] << 16);
     if (h == s_pchord[v] && ac.sounding[v]) return;
     pad_chord(&ac.pad[v], n, 3, pos == 0);
@@ -137,7 +152,7 @@ static void ac_fire(int v, int step)
 {
     const bpart_t *bp = &ac.line[v];
     const bstep_t *st = &bp->step[step];
-    if (s_eng[v] == AC_ENG_PAD && ac.pseq[v] != AC_PS_LINE) { ac_pad_seq(v, step); return; }
+    if (AC_IS_PAD(s_eng[v]) && ac.pseq[v] != AC_PS_LINE) { ac_pad_seq(v, step); return; }
     int gate = bstep_gate(st);
     if (ac.mute[v] || ac.silent || (ac.host_mute & (1u << v))) gate = G_REST;
     if (gate == G_REST) {
@@ -208,6 +223,13 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
                 eff[pi] = e < 0 ? 0 : e > 127 ? 127 : e;
             }
         }
+        if (ac.eng[v] == AC_ENG_MOD) {             // the modded 303: these four pots are the mod, whatever Setup shows
+            eff[5] = 1;                            // Wave: square
+            if (eff[8] < 70) eff[8] = 70;          // Drive
+            eff[10] = 52;                          // Slide: long
+            eff[11] = 46;                          // Accent decay: long
+        }
+        ac.pad[v].wave = ac.eng[v] == AC_ENG_GLASS;
         for (int d = 0; d < ACM_PER; d++) pad_set(&ac.pad[v], d, eff[k_dest_pot[d]]);      // Cutoff, Reso, EnvMod = attack, Decay = release
         for (int i = 0; i < AC_POTS && i < bass303_nparams(); i++)
             if (eff[i] != ac.applied[v][i]) { bass303_set(ac.v[v], i, eff[i]); ac.applied[v][i] = (uint8_t)eff[i]; }
@@ -252,6 +274,7 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
             ac.last_idx = idx;
             ev[f] = (int)(((idx % AC_STEPS) + AC_STEPS) % AC_STEPS);
         }
+        ac.idx16 = (uint32_t)ac.last_idx;
     } else if (ac.have_idx) {                        // the clock went away: let go of held notes
         ac.have_idx = false;
         for (int v = 0; v < AC_VOICES; v++) { if (ac.sounding[v]) v_off(v); ac.sounding[v] = false; ac.off_in[v] = 0; }
@@ -261,7 +284,7 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
         // a muted line costs nothing once its last note has rung out (~1 s)
         static int s_quiet[AC_VOICES];
         if ((ac.mute[v] || ac.silent || (ac.host_mute & (1u << v))) && !ac.sounding[v]) { if (s_quiet[v] < 20000) s_quiet[v]++; } else s_quiet[v] = 0;
-        if (s_quiet[v] >= (s_eng[v] == AC_ENG_PAD ? 20000 : 700)) {       // (the pad's release can run 15 s)
+        if (s_quiet[v] >= (AC_IS_PAD(s_eng[v]) ? 20000 : 700)) {       // (the pad's release can run 15 s)
             if (v == 0) for (int f = 0; f < N; f++) if (ev[f] >= 0) ac.step = ev[f];
             continue;
         }

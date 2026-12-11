@@ -54,7 +54,8 @@ static void pad_tune(pad_t *p, int v, int note)
 {
     // an octave above the line (a 303 line sits in the bass), the pair +-6 cents apart
     const float hz = 440.0f * fm_exp2f((float)(note + 12 - 69) * (1.0f / 12.0f));
-    const float a = hz * 1.0035f * PAD_PH_PER_HZ, b = hz * 0.9965f * PAD_PH_PER_HZ;
+    // (GLASS: the second oscillator is the modulator, an octave up and a hair sharp so the tone slowly turns)
+    const float a = hz * (p->wave ? 1.0f : 1.0035f) * PAD_PH_PER_HZ, b = hz * (p->wave ? 2.003f : 0.9965f) * PAD_PH_PER_HZ;
     p->inc[v][0] = (uint32_t)a; p->inc[v][1] = (uint32_t)b;
     p->rinc[v][0] = 1.0f / a;   p->rinc[v][1] = 1.0f / b;
     p->note[v] = (int8_t)note;
@@ -118,6 +119,13 @@ void pad_all_off(pad_t *p)
     p->held = -1; p->chord = 0;
 }
 
+// a sine-ish LFO from a phase: parabola, -1..1
+static inline float pad_lfo(uint32_t ph)
+{
+    const float x = (float)(int32_t)ph * (1.0f / 2147483648.0f);    // -1..1
+    return 4.0f * x * (1.0f - (x < 0.0f ? -x : x));
+}
+
 // a saw with its step smoothed over the frame it falls in (polyBLEP)
 static inline float pad_saw(uint32_t ph, uint32_t inc, float rinc)
 {
@@ -126,13 +134,6 @@ static inline float pad_saw(uint32_t ph, uint32_t inc, float rinc)
     if (q < inc) { const float x = (float)q * rinc; s -= x + x - x * x - 1.0f; }
     else if (q > 0u - inc) { const float x = -(float)(0u - q) * rinc; s -= x * x + x + x + 1.0f; }
     return s;
-}
-
-// a sine-ish LFO from a phase: parabola, -1..1
-static inline float pad_lfo(uint32_t ph)
-{
-    const float x = (float)(int32_t)ph * (1.0f / 2147483648.0f);    // -1..1
-    return 4.0f * x * (1.0f - (x < 0.0f ? -x : x));
 }
 
 void pad_render(pad_t *p, float *out, int n)
@@ -157,6 +158,14 @@ void pad_render(pad_t *p, float *out, int n)
         uint32_t pa = p->ph[v][0], pb = p->ph[v][1];
         const uint32_t ia = p->inc[v][0], ib = p->inc[v][1];
         const float ra = p->rinc[v][0], rb = p->rinc[v][1];
+        if (p->wave) {                               // GLASS: phase modulation, deeper as the note swells
+            for (int i = 0; i < n; i++) {
+                e += (t - e) * c;
+                pa += ia; pb += ib;
+                const float mod = pad_lfo(pb) * (0.25f + 1.1f * e);                 // radians
+                out[i] += pad_lfo(pa + (uint32_t)(int32_t)(mod * 683565275.0f)) * e * 2.0f;
+            }
+        } else
         for (int i = 0; i < n; i++) {
             e += (t - e) * c;
             pa += ia; pb += ib;

@@ -16,7 +16,7 @@ static void park(gv_pat_t *p)                  // the playing pattern -> a slot
 {
     memcpy(p->on, bt.on, sizeof(p->on)); memcpy(p->acc, bt.acc, sizeof(p->acc));
     for (int v = 0; v < 2; v++) memcpy(p->st[v], ac.line[v].step, sizeof(p->st[v]));
-    for (int v = 0; v < 2; v++) p->voice[v] = (uint8_t)((ac.eng[v] & 1) | ((ac.pseq[v] & 3) << 1) | ((ac.pbars[v] & 15) << 4));
+    for (int v = 0; v < 2; v++) p->voice[v] = (uint8_t)((ac.eng[v] & 1) | ((ac.pseq[v] & 3) << 1) | ((ac.eng[v] & 2) << 2) | ((ac.pbars[v] & 15) << 4));   // eng: bits 0 and 3
     p->used = true;
 }
 
@@ -26,7 +26,7 @@ static void unpark(const gv_pat_t *p)          // a slot -> the engines
     for (int v = 0; v < 2; v++) memcpy(ac.line[v].step, p->st[v], sizeof(p->st[v]));
     // a line is a 303 or a pad PER PATTERN (the audio task sees the change and lets the old voice go)
     for (int v = 0; v < 2; v++) {
-        ac.eng[v] = p->voice[v] & 1; ac.pseq[v] = (uint8_t)(((p->voice[v] >> 1) & 3) % AC_PS_N);
+        ac.eng[v] = (uint8_t)((p->voice[v] & 1) | ((p->voice[v] >> 2) & 2)); ac.pseq[v] = (uint8_t)(((p->voice[v] >> 1) & 3) % AC_PS_N);
         if (p->voice[v] >> 4) ac.pbars[v] = (uint8_t)(p->voice[v] >> 4);
     }
 }
@@ -45,6 +45,7 @@ void gv_pat_tag(void)
 {
     char t[32];
     if (gv.pat_next >= 0 && gv.pat_next != gv.pat_cur) snprintf(t, sizeof(t), "P%d>%d", gv.pat_cur + 1, gv.pat_next + 1);
+    else if (gv.arr_bars && gv.arr_track) snprintf(t, sizeof(t), "T%d P%d %d/%d", (gv.arr_track % 9) + 1, gv.pat_cur + 1, gv.arr_count + 1, gv_arr_len(gv.pat_cur));
     else if (gv.arr_bars) snprintf(t, sizeof(t), "P%d %d/%d", gv.pat_cur + 1, gv.arr_count + 1, gv_arr_len(gv.pat_cur));
     else if (gv.chain_len > 1) snprintf(t, sizeof(t), "P%d/%d", gv.pat_cur + 1, gv.chain_len);
     else snprintf(t, sizeof(t), "P%d", gv.pat_cur + 1);
@@ -54,6 +55,23 @@ void gv_pat_tag(void)
 
 // audio task, once a block after the engines: at the bar line (the last step has
 // just fired, so the next thing read is step 1 of whatever is in the engines)
+static void arr_next_track(void);
+static struct { bool have; gv_pat_t pat; uint8_t swing; tb3po_cfg_t gen[2]; } s_home;      // the record as written (see arr_next_track)
+// DUAL ACID (Arlo 12-10: "at some point it needs to come in with dual acid. string
+// backs off after a build"): in the two peak sections a line that is a pad plays
+// as a second 303 instead, on its own step line, and goes back to being the pad
+// when the peak is over.
+static uint8_t s_dual_was[2];                  // the pad voice each line had before a peak borrowed it (0 = not borrowed)
+static void arr_voices(int pat)
+{
+    static const uint8_t k_dual[GV_PATS] = { 0, 0, 0, 1, 0, 0, 1, 0 };
+    const bool dual = pat >= 0 && k_dual[pat % GV_PATS];
+    for (int v = 0; v < 2; v++) {
+        if (dual && AC_IS_PAD(ac.eng[v]) && !AC_IS_PAD(ac.eng[1 - v])) { s_dual_was[v] = ac.eng[v]; ac.eng[v] = AC_ENG_303; }
+        else if (!dual && s_dual_was[v]) { if (!AC_IS_PAD(ac.eng[v])) ac.eng[v] = s_dual_was[v]; s_dual_was[v] = 0; }
+    }
+}
+
 void gv_pat_block(void)
 {
     const int step = bt.step;
@@ -61,6 +79,7 @@ void gv_pat_block(void)
     gv.prev_step = (int8_t)step;
     if (!(bar_end || !bt.run)) return;
     int next = gv.pat_next;
+    bool arr_wrap = false;                       // the arranger has come to the end of the arc
     // THE ARRANGER (a song mode that writes itself): each pattern plays arr_bars
     // bars, then the next one comes in, round all eight. An unused slot brings a
     // beat from the bank AND a new 303 line. A pattern is four phrases, each with
@@ -83,7 +102,7 @@ void gv_pat_block(void)
         if (bar_end) {
             gv.arr_total++;
             if (next >= 0) gv.arr_count = 0;
-            else if (++gv.arr_count >= gv_arr_len(gv.pat_cur)) { next = (gv.pat_cur + 1) % GV_PATS; gv.arr_count = 0; }
+            else if (++gv.arr_count >= gv_arr_len(gv.pat_cur)) { next = (gv.pat_cur + 1) % GV_PATS; gv.arr_count = 0; arr_wrap = next == 0; }
             enum { K = 1, H = 2, D = 4, A = 8, B = 16, ALL = 31 };            // kick, hats, other drums, line A, line B
             static const uint8_t k_scene[GV_PATS][4] = {
                 { H | B,         K | H | B,     K | H | D | B, K | H | D | A | B },   // intro
@@ -135,7 +154,7 @@ void gv_pat_block(void)
                 const int in_ph = gv.arr_count % pl;
                 if ((quiet && (gv.arr_count & 1) == 0) || (!quiet && pl >= 4 && in_ph == pl / 2 && (turn & 1))) {
                     static const int8_t k_pn[4] = { 0, 7, 12, 3 };
-                    const tb3po_cfg_t *key = &ac.line[ac.eng[0] == AC_ENG_303 ? 0 : 1].gen;
+                    const tb3po_cfg_t *key = &ac.line[!AC_IS_PAD(ac.eng[0]) ? 0 : 1].gen;
                     gv_sfx_ping(sf + sf * 4 * (int)(turn & 3), 84 + key->root + k_pn[(gv.arr_total + turn) & 3] + ac.host_transpose);
                 }
             }
@@ -150,12 +169,22 @@ void gv_pat_block(void)
             ac.host_mute = (uint8_t)((sc & A ? 0 : 1) | (sc & B ? 0 : 2));
         }
     } else {
-        bt.host_skip = 0; bt.host_fill = 0; bt.host_cut_from = 0; gv.arr_hp0 = gv.arr_hp1 = 0.0f; gv.arr_hit = 0; ac.host_mute = 0; gv.arr_count = 0; gv.arr_total = 0;
+        bt.host_skip = 0; bt.host_fill = 0; bt.host_cut_from = 0; gv.arr_hp0 = gv.arr_hp1 = 0.0f; gv.arr_hit = 0; ac.host_mute = 0; gv.arr_count = 0; gv.arr_total = 0; gv.arr_track = 0; s_home.have = false;
+        arr_voices(-1);                          // a pad a peak borrowed goes back
         if (next < 0 && bar_end && gv.chain_len > 1) next = (gv.pat_cur + 1) % gv.chain_len;
     }
     gv.pat_next = -1;
     if (next < 0 || next >= GV_PATS || next == gv.pat_cur) { gv_pat_tag(); return; }
     park(&gv.pat[gv.pat_cur]);
+    if (arr_wrap && !gv.arr_fixed) {
+        arr_next_track();                        // round again: the next track (the engines now hold its first pattern)
+        gv_bank_tag();
+        gv.pat_cur = 0;
+        gv_pat_tag();
+        bt.redraw_seq++;
+        machine_state_dirty();
+        return;
+    }
     // an unused slot: the 303 lines carry on, and the drums take a beat from the
     // bank, so a fresh unit has eight different patterns to switch between
     gv.bank_cur = -1;
@@ -163,11 +192,12 @@ void gv_pat_block(void)
     else if (gv.arr_bars) {
         // under the arranger a record keeps its beat: the drums and the lines carry
         // on into the new section, and the second half (main 2) brings a new 303 line
-        if (next == 4) for (int v = 0; v < 2; v++) if (ac.eng[v] == AC_ENG_303) ac_new_line(v);
+        if (next == 4) for (int v = 0; v < 2; v++) if (!AC_IS_PAD(ac.eng[v])) ac_new_line(v);
     }
     else gv_bank_load((next * 3 + 1) % gv_bank_n());
     gv_bank_tag();
     gv.pat_cur = (int8_t)next;
+    if (gv.arr_bars) arr_voices(next);
     gv_pat_tag();
     bt.redraw_seq++;
     machine_state_dirty();
@@ -194,6 +224,52 @@ void gv_pat_paste(void)
     unpark(&s_clip);
     bt.redraw_seq++; machine_state_dirty();
 }
+// THE NEXT TRACK (Arlo 12-10: "eventually it needs to hit another mode, like a
+// second track's worth of energy shift. swing, harder beats, funkier acid").
+// Each time the arranger comes round to the intro again it is a new track with a
+// new FEEL, as a DJ's next record would be: the swing, the drum beat and the way
+// the 303 lines are written all change together; then the arc plays again.
+// Round 0 is the record as written (HOME); it comes back every fourth round.
+// The seven other slots are emptied so the new beat carries through the arc.
+typedef struct { const char *name; uint8_t swing; const char *beat[3]; uint8_t dens, acc, sld, oct, scale; int8_t root; uint8_t mod303, glass; } gv_feel_t;
+static const gv_feel_t k_feel[3] = {
+    //          swing (48 = 62%)                                   density accents slides octaves scale      root
+    { "Funk", 48, { "Garage", "Electro", "UK Funky" },                 70,    45,    55,    2,     4 /*DOR*/,  0, 1, 0 },   // the modded 303
+    { "Hard",  0, { "Techno", "Industr", "Stomp" },                    90,    65,    15,    1,     1 /*PHRY*/, 0, 0, 0 },
+    { "Deep", 24, { "Dub Tek", "Deep", "Minimal" },                    40,    25,    45,    2,     0 /*MIN*/,  5, 0, 1 },   // the pad turns to glass
+};
+
+static void arr_next_track(void)
+{
+    if (!s_home.have) {                          // going round for the first time: remember the record as written
+        s_home.pat = gv.pat[0].used ? gv.pat[0] : (gv_pat_t){0};
+        if (!gv.pat[0].used) park(&s_home.pat);
+        s_home.swing = bt.swing;
+        for (int v = 0; v < 2; v++) s_home.gen[v] = ac.line[v].gen;
+        s_home.have = true;
+    }
+    gv.arr_track++;
+    const int m = gv.arr_track & 3;
+    if (m == 0) {                                // home
+        unpark(&s_home.pat); bt.swing = s_home.swing;
+        for (int v = 0; v < 2; v++) ac.line[v].gen = s_home.gen[v];
+        gv.bank_cur = -1;
+    } else {
+        const gv_feel_t *f = &k_feel[m - 1];
+        bt.swing = f->swing;
+        gv_bank_load(gv_bank_find(f->beat[(gv.arr_track >> 2) % 3]));
+        for (int v = 0; v < 2; v++) {
+            tb3po_cfg_t *g = &ac.line[v].gen;
+            g->density = (uint8_t)(v ? f->dens * 2 / 3 : f->dens);       // the second line stays the sparser one
+            g->accent = f->acc; g->slide = f->sld; g->oct_range = f->oct; g->scale = f->scale;
+            g->root = (uint8_t)((s_home.gen[v].root + f->root) % 12);
+            if (AC_IS_PAD(ac.eng[v])) ac.eng[v] = f->glass ? AC_ENG_GLASS : AC_ENG_PAD;
+            else { ac.eng[v] = (f->mod303 && v == 0) ? AC_ENG_MOD : AC_ENG_303; ac_new_line(v); }
+        }
+    }
+    for (int i = 0; i < GV_PATS; i++) gv.pat[i].used = false;
+}
+
 // "Song From This": the playing pattern becomes pattern 1 of a record and the
 // other seven slots are emptied, so the arranger carries this beat and these
 // lines through the whole arc (it writes a new 303 line for the second half).
@@ -202,6 +278,7 @@ void gv_arr_song(void)
 {
     for (int i = 0; i < GV_PATS; i++) gv.pat[i].used = false;
     gv.pat_cur = 0; gv.pat_next = -1; gv.arr_count = 0; gv.arr_total = 0;
+    gv.arr_track = 0; s_home.have = false;
     if (!gv.arr_bars) gv.arr_bars = 32;
     gv_pat_tag();
     bt.redraw_seq++; machine_state_dirty();
@@ -234,6 +311,8 @@ void gv_pat_save(cJSON *o)
     cJSON_AddNumberToObject(o, "chain", gv.chain_len);
     cJSON_AddNumberToObject(o, "arr", gv.arr_bars);
     cJSON_AddBoolToObject(o, "sfx", !gv.sfx_off);
+    cJSON_AddBoolToObject(o, "evolve", !gv.arr_fixed);
+    cJSON_AddNumberToObject(o, "track", gv.arr_track);
     cJSON *arr = cJSON_AddArrayToObject(o, "pats");
     static char buf[PAT_HEX + 1];              // UI task only
     for (int i = 0; i < GV_PATS; i++) {
@@ -259,6 +338,7 @@ void gv_pat_load(const cJSON *node)
         gv.arr_bars = (uint8_t)(b >= 64 ? 64 : b >= 32 ? 32 : b >= 16 ? 16 : b >= 8 ? 8 : 0);
     }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "sfx")) && cJSON_IsBool(j)) gv.sfx_off = !cJSON_IsTrue(j);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "evolve")) && cJSON_IsBool(j)) gv.arr_fixed = !cJSON_IsTrue(j);
     const cJSON *arr = cJSON_GetObjectItemCaseSensitive(node, "pats");
     if (cJSON_IsArray(arr)) {
         for (int i = 0; i < GV_PATS; i++) {

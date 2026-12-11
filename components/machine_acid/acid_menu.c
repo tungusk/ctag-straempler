@@ -42,7 +42,7 @@ static void draw_strip(void)
         const x0x_param_t *p = bass303_param(d);
         memset(&c[i], 0, sizeof(c[i]));
         if (!p) continue;
-        snprintf(c[i].label, sizeof(c[i].label), "%s", ac.eng[l] == AC_ENG_PAD ? pad_pot_name(d) : p->name);
+        snprintf(c[i].label, sizeof(c[i].label), "%s", AC_IS_PAD(ac.eng[l]) ? pad_pot_name(d) : p->name);
         snprintf(c[i].val, sizeof(c[i].val), "%d", ac.pot[l][d]);
         c[i].v01 = (float)ac.pot[l][d] / 127.0f;
         bool knob = cvmtx_src(&ac.mtx, md) >= 0 && ac.mtx.mode[md] == CVM_ABS;
@@ -107,11 +107,69 @@ static void note_turn(int v, int step, int dir)
     machine_state_dirty();
 }
 
+static bool pad_view(int v) { return AC_IS_PAD(ac.eng[v]) && ac.pseq[v] != AC_PS_LINE; }
+
 static unsigned line_sig(int v)
 {
+    if (pad_view(v)) {                       // the pad's own sequence: its chords, and which one is playing
+        unsigned h = 0x9AD0u + (ac.mute[v] ? 7u : 0u) + (v == ac.sel ? 3u : 0u) + ac.pseq[v] * 5u + ac.pbars[v] * 17u;
+        const int cnt = ac.pseq[v] == AC_PS_PROG ? 4 : 1;
+        for (int k = 0; k < cnt; k++) { int n[3]; ac_pad_chord(v, k, n); h = h * 33u + (unsigned)(n[0] + n[1] * 128 + n[2] * 16384); }
+        return h * 5u + (unsigned)ac_pad_pos(v, NULL, NULL) + (ac.run ? 100u : 0u);
+    }
     unsigned h = ac.line[v].gen.seed * 31u + (ac.mute[v] ? 7u : 0u) + (v == ac.sel ? 3u : 0u) + (unsigned)ac.eng[v] * 11u;
     for (int s = 0; s < AC_STEPS; s++) h = h * 33u + ac.line[v].step[s].note * 4u + ac.line[v].step[s].flags;
     return h;
+}
+
+// A PAD LINE'S LANE: its own sequence, not the step line it no longer plays. Four
+// boxes for Prog's four chords (one wide box for Root), each showing its three
+// notes by pitch; the chord playing is lit, and a bar under it fills as it runs.
+enum { PADV_X = GX, PADV_W = AC_STEPS * CW };
+static int s_pad_seg[AC_VOICES] = { -1, -1 };
+static void pad_box(int v, int k, int cnt, int *x, int *w) { (void)v; *w = PADV_W / cnt; *x = PADV_X + k * *w; }
+static void draw_pad_prog(int v, bool force)
+{
+    if (!pad_view(v)) return;
+    const int cnt = ac.pseq[v] == AC_PS_PROG ? 4 : 1;
+    int at, of, x, w;
+    const int pos = ac_pad_pos(v, &at, &of);
+    pad_box(v, pos, cnt, &x, &w);
+    const int y = LANE_Y0 + v * (LANE_H + LANE_GAP) + LANE_H - 8, tw = w - 6;
+    const int seg = ac.run ? pos * 1024 + (at + 1) * tw / of : -1;
+    if (!force && seg == s_pad_seg[v]) return;
+    s_pad_seg[v] = seg;
+    const color_t full = ac.mute[v] ? (color_t){70, 72, 78} : k_col[v];
+    const int fill = seg < 0 ? 0 : (at + 1) * tw / of;
+    TFT_fillRect(x + 3, y, fill, 4, full);
+    TFT_fillRect(x + 3 + fill, y, tw - fill, 4, (color_t){36, 37, 42});
+}
+static void draw_pad_lane(int v, int y0, color_t c, color_t bgc)
+{
+    const int cnt = ac.pseq[v] == AC_PS_PROG ? 4 : 1;
+    const int pos = ac_pad_pos(v, NULL, NULL);
+    int n[4][3], lo = 127, hi = 0;
+    for (int k = 0; k < cnt; k++) { ac_pad_chord(v, k, n[k]); for (int i = 0; i < 3; i++) { if (n[k][i] < lo) lo = n[k][i]; if (n[k][i] > hi) hi = n[k][i]; } }
+    if (hi - lo < 12) hi = lo + 12;
+    const int top = y0 + 5, h = LANE_H - 22;                     // where the notes go
+    static const char *const k_nn[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    TFT_setFont(DEF_SMALL_FONT, NULL);
+    for (int k = 0; k < cnt; k++) {
+        int x, w; pad_box(v, k, cnt, &x, &w);
+        const bool on = k == pos && ac.run;
+        const color_t cc = on ? c : (color_t){ (uint8_t)(c.r / 3), (uint8_t)(c.g / 3), (uint8_t)(c.b / 3) };
+        TFT_drawRoundRect(x + 1, y0 + 2, w - 3, LANE_H - 4, 4, on ? c : (color_t){50, 52, 58});
+        for (int i = 0; i < 3; i++) {
+            const int y = top + h - 5 - (n[k][i] - lo) * (h - 6) / (hi - lo);
+            TFT_fillRoundRect(x + 22, y, w - 30, 5, 2, cc);
+        }
+        _bg = bgc; _fg = on ? TFT_WHITE : (color_t){110, 112, 118};
+        TFT_print((char *)k_nn[((n[k][0] % 12) + 12) % 12], x + 6, y0 + 6);     // the chord's root
+    }
+    TFT_setFont(DEFAULT_FONT, NULL);
+    _bg = bgc;
+    draw_pad_prog(v, true);
+    s_line_sig[v] = line_sig(v);
 }
 
 static void draw_lane(int v)
@@ -141,8 +199,10 @@ static void draw_lane(int v)
     TFT_print(v ? "B" : "A", 10, y0 + 4);
     _bg = bgc;
     if (ac.mute[v]) { _fg = (color_t){110, 112, 118}; TFT_print("off", 7, y0 + 22); }
-    else if (ac.eng[v] == AC_ENG_PAD) { _fg = c; TFT_print("pad", 6, y0 + 22); }
+    else if (AC_IS_PAD(ac.eng[v])) { _fg = c; TFT_print(ac.eng[v] == AC_ENG_GLASS ? "gls" : "pad", 6, y0 + 22); }
+    else if (ac.eng[v] == AC_ENG_MOD) { _fg = c; TFT_print("mod", 6, y0 + 22); }
     TFT_setFont(DEFAULT_FONT, NULL);
+    if (pad_view(v)) { draw_pad_lane(v, y0, c, bgc); return; }
     // X0X look: the notes in the upper part, and under them the two rows a 303
     // pattern sheet has — ACCENT (a lit LED on the step) and SLIDE (a bar running
     // from the step into the next). In the roll an accented note is a taller,
@@ -311,6 +371,7 @@ static int acid_live_handler(int it_id, int event, void *ev_data)
         case EV_TIMER_REPEATING_FAST:
         case EV_TIMER_REPEATING_SLOW:
             for (int v = 0; v < AC_VOICES; v++) if (line_sig(v) != s_line_sig[v]) draw_lane(v);
+            for (int v = 0; v < AC_VOICES; v++) draw_pad_prog(v, false);
             draw_head();
             draw_strip();
             if (event == EV_TIMER_REPEATING_SLOW) draw_header(false);
@@ -341,7 +402,7 @@ static void ac_setup_val(int i, char *v, size_t n)
     switch (i) {
         case R_LINE:  snprintf(v, n, "%s", l ? "B" : "A"); return;
         case R_ENG:   snprintf(v, n, "%s", ac_eng_names[ac.eng[l] % AC_ENG_N]); return;
-        case R_PSEQ:  snprintf(v, n, "%s", ac.eng[l] == AC_ENG_PAD ? ac_ps_names[ac.pseq[l] % AC_PS_N] : "-"); return;
+        case R_PSEQ:  snprintf(v, n, "%s", AC_IS_PAD(ac.eng[l]) ? ac_ps_names[ac.pseq[l] % AC_PS_N] : "-"); return;
         case R_PBARS: snprintf(v, n, "1/%d", 4 * (ac.pbars[l] ? ac.pbars[l] : 4)); return;   // of the main loop: the four chords take 4..32 bars
         case R_ON:    snprintf(v, n, "%s", ac.mute[l] ? "OFF" : "ON"); return;
         case R_NEW:   snprintf(v, n, "%04X", (unsigned)(g->seed & 0xFFFF)); return;
@@ -361,7 +422,7 @@ static void ac_setup_val(int i, char *v, size_t n)
     const x0x_param_t *p = bass303_param(i - R_POT0);
     if (!p) snprintf(v, n, "-");
     else if (p->names) snprintf(v, n, "%s %s", p->name, p->names[ac.pot[l][i - R_POT0]]);
-    else snprintf(v, n, "%s %d", (ac.eng[l] == AC_ENG_PAD && i - R_POT0 < ACM_PER) ? pad_pot_name(i - R_POT0) : p->name, ac.pot[l][i - R_POT0]);
+    else snprintf(v, n, "%s %d", (AC_IS_PAD(ac.eng[l]) && i - R_POT0 < ACM_PER) ? pad_pot_name(i - R_POT0) : p->name, ac.pot[l][i - R_POT0]);
 }
 
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
