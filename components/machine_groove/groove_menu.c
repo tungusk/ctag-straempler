@@ -118,7 +118,7 @@ static int groove_hub_handler(int it_id, int event, void *ev_data)
 
 // ---- Mix: three faders, a peak meter, the knobs on K5..K7 --------------------
 static const char *const k_ch[GVM_N] = { "Drums", "303 A", "Master", "Pump", "303 B" };
-static const color_t k_ch_col[GVM_N] = { {235, 90, 60}, {120, 220, 60}, {225, 228, 235}, {90, 170, 240}, {200, 120, 60} };
+static const color_t k_ch_col[GVM_N] = { {255, 0, 0}, {0, 255, 0}, {255, 255, 255}, {255, 0, 220}, {0, 120, 255} };   // saturated RGB: drums red, 303 A green, 303 B blue
 // left to right on the screen; the faders are indexed as the knob map has them
 static const uint8_t k_ch_ord[GVM_N] = { GVM_DRUMS, GVM_ACID, GVM_ACIDB, GVM_MASTER, GVM_PUMP };
 static int ch_slot(int d) { for (int i = 0; i < GVM_N; i++) if (k_ch_ord[i] == d) return i; return 0; }
@@ -176,7 +176,7 @@ static void meter_rows(int lo, int hi, int w)
     if (lo < 0) lo = 0;
     if (hi > MX_H) hi = MX_H;
     const int edge[5] = { 0, MT_KN, MT_FS, MX_H, MX_H };
-    const color_t col[3] = { {40, 200, 90}, {230, 170, 40}, {235, 60, 50} };
+    const color_t col[3] = { {0, 255, 0}, {255, 200, 0}, {255, 0, 0} };
     for (int z = 0; z < 3; z++) {
         int a = lo > edge[z] ? lo : edge[z], b = hi < edge[z + 1] ? hi : edge[z + 1];
         if (b <= a) continue;
@@ -336,7 +336,7 @@ static int groove_main_event(int event, void *ev_data)
     if (event == EV_ENTERED_MENU || event == EV_TIMER_REPEATING_SLOW) {
         int fh = TFT_getfontheight();
         _bg = TFT_BLACK; TFT_fillRect(0, fh + 12, _width, 24, _bg);
-        _fg = bt.run ? (color_t){40, 200, 90} : (color_t){140, 145, 160};
+        _fg = bt.run ? (color_t){0, 255, 0} : (color_t){140, 145, 160};
         char s[40];
         snprintf(s, sizeof(s), "Groove %s: %s", bt_kit_name(bt.kit), bt.run ? "running" : "stopped");
         TFT_print(s, 6, fh + 16);

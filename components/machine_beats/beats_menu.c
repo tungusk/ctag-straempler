@@ -26,9 +26,11 @@
 #define RH 16
 #define STRIP_Y (240 - KSTRIP_H)
 
+// SATURATED RGB (Arlo 12-11): every colour on these pages has one channel full and
+// one at zero. The eleven tracks walk the hue wheel from red round to magenta.
 static const color_t k_track_col[BT_TRACKS] = {
-    {235, 90, 60}, {240, 150, 50}, {230, 200, 60}, {200, 215, 70}, {150, 220, 90},
-    {90, 210, 150}, {70, 200, 210}, {80, 160, 235}, {120, 130, 240}, {170, 120, 235}, {215, 110, 215},
+    {255, 0, 0}, {255, 110, 0}, {255, 220, 0}, {150, 255, 0}, {0, 255, 0},
+    {0, 255, 140}, {0, 255, 255}, {0, 150, 255}, {40, 60, 255}, {150, 0, 255}, {255, 0, 220},
 };
 static int s_head = -2;
 static int s_kit = -1;
@@ -71,7 +73,7 @@ static void draw_head(void)
     int st = bt.step;
     if (st == s_head) return;
     if (s_head >= 0) TFT_fillRect(GX + s_head * CW + 2, GY - 5, CW - 4, 3, (color_t){30, 31, 35});
-    if (st >= 0)     TFT_fillRect(GX + st * CW + 2, GY - 5, CW - 4, 3, (color_t){40, 200, 90});
+    if (st >= 0)     TFT_fillRect(GX + st * CW + 2, GY - 5, CW - 4, 3, (color_t){0, 255, 0});
     s_head = st;
 }
 
@@ -94,9 +96,9 @@ static void draw_header(bool force)
     TFT_fillRect(236, 0, _width - 236, GY - 6, _bg);      // right of the name and a host's tags
     char b[32];
     if (!bt.run)      { _fg = (color_t){140, 145, 160}; snprintf(b, sizeof(b), "STOP"); }
-    else if (!lk)     { _fg = (color_t){230, 170, 40};  snprintf(b, sizeof(b), "no clock"); }
-    else if (bt.shed) { _fg = (color_t){230, 170, 40};  snprintf(b, sizeof(b), "THIN %d", bpm); }   // rows left out to keep the audio on time
-    else              { _fg = (color_t){40, 200, 90};   snprintf(b, sizeof(b), "RUN  %d", bpm); }
+    else if (!lk)     { _fg = (color_t){255, 170, 0};  snprintf(b, sizeof(b), "no clock"); }
+    else if (bt.shed) { _fg = (color_t){255, 170, 0};  snprintf(b, sizeof(b), "THIN %d", bpm); }   // rows left out to keep the audio on time
+    else              { _fg = (color_t){0, 255, 0};   snprintf(b, sizeof(b), "RUN  %d", bpm); }
     TFT_print(b, _width - 6 - TFT_getStringWidth(b), 2);
     TFT_setFont(DEFAULT_FONT, NULL);
 }
@@ -132,7 +134,7 @@ static void draw_title(void)
     if (bt.host_tag[0]) {
         int x = 4 + TFT_getStringWidth(h) + 10, w = TFT_getStringWidth(bt.host_tag) + 8;
         const bool on0 = bt.cur_hdr && bt.hdr_stop == 0;
-        color_t bg = !on0 ? TFT_BLACK : bt.pat_edit ? (color_t){40, 200, 90} : TFT_WHITE;
+        color_t bg = !on0 ? TFT_BLACK : bt.pat_edit ? (color_t){0, 255, 0} : TFT_WHITE;
         TFT_fillRect(x - 4, 0, w, GY - 7, bg);
         _bg = bg; _fg = on0 ? TFT_BLACK : (color_t){170, 175, 190};
         TFT_print(bt.host_tag, x, 2);
@@ -140,7 +142,7 @@ static void draw_title(void)
         if (bt.host_beat_adj) {                       // the beat tag: a bank beat's name, or Random
             const bool on1 = bt.cur_hdr && bt.hdr_stop == 1;
             x += w + 6; w = TFT_getStringWidth(bt.host_beat) + 8;
-            bg = !on1 ? TFT_BLACK : bt.pat_edit ? (color_t){40, 200, 90} : TFT_WHITE;
+            bg = !on1 ? TFT_BLACK : bt.pat_edit ? (color_t){0, 255, 0} : TFT_WHITE;
             TFT_fillRect(x - 4, 0, w, GY - 7, bg);
             _bg = bg; _fg = on1 ? TFT_BLACK : (color_t){235, 150, 60};
             TFT_print(bt.host_beat, x, 2);
@@ -384,7 +386,7 @@ static int beats_main_event(int event, void *ev_data)
     if (event == EV_ENTERED_MENU || event == EV_TIMER_REPEATING_SLOW) {
         int fh = TFT_getfontheight();
         _bg = TFT_BLACK; TFT_fillRect(0, fh + 12, _width, 24, _bg);
-        _fg = bt.run ? (color_t){40, 200, 90} : (color_t){140, 145, 160};
+        _fg = bt.run ? (color_t){0, 255, 0} : (color_t){140, 145, 160};
         char s[40];
         snprintf(s, sizeof(s), "Beats %s: %s", bt_kit_name(bt.kit), bt.run ? "running" : "stopped");
         TFT_print(s, 6, fh + 16);

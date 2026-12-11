@@ -26,7 +26,7 @@
 #define LANE_GAP 6
 #define STRIP_Y (240 - KSTRIP_H)
 
-static const color_t k_col[AC_VOICES] = { {120, 220, 60}, {240, 150, 50} };
+static const color_t k_col[AC_VOICES] = { {0, 255, 0}, {0, 120, 255} };   // saturated RGB: drums are red, line A green, line B blue
 static const char *const k_notes[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
 static int s_head = -2;
 static kstrip_t s_strip;
@@ -210,8 +210,8 @@ static void draw_lane(int v)
     enum { ROW_H = 7, FLAGS_H = 2 * ROW_H + 4, ROLL_H = LANE_H - FLAGS_H - 3 };
     const int ya = y0 + ROLL_H + 2, ys = ya + ROW_H + 1;        // accent row, slide row
     const color_t dim = {36, 37, 42}, beat = {70, 72, 78};
-    const color_t acc_c = ac.mute[v] ? (color_t){90, 60, 55} : sel ? (color_t){240, 70, 50} : (color_t){130, 45, 35};
-    const color_t sld_c = ac.mute[v] ? (color_t){85, 78, 50} : sel ? (color_t){240, 200, 60} : (color_t){130, 108, 35};
+    const color_t acc_c = ac.mute[v] ? (color_t){90, 60, 55} : sel ? (color_t){255, 0, 0} : (color_t){130, 0, 0};
+    const color_t sld_c = ac.mute[v] ? (color_t){85, 78, 50} : sel ? (color_t){255, 220, 0} : (color_t){130, 112, 0};
     int ny[AC_STEPS];                                           // each step's block top, -1 = rest
     for (int s = 0; s < AC_STEPS; s++) {
         const bstep_t *st = &bp->step[s];
@@ -275,7 +275,7 @@ static void draw_head(void)
     int st = ac.step;
     if (st == s_head) return;
     if (s_head >= 0) TFT_fillRect(GX + s_head * CW + 1, LANE_Y0 - 6, CW - 2, 3, (color_t){30, 31, 35});
-    if (st >= 0)     TFT_fillRect(GX + st * CW + 1, LANE_Y0 - 6, CW - 2, 3, (color_t){40, 200, 90});
+    if (st >= 0)     TFT_fillRect(GX + st * CW + 1, LANE_Y0 - 6, CW - 2, 3, (color_t){0, 255, 0});
     s_head = st;
 }
 
@@ -298,15 +298,15 @@ static void draw_header(bool force)
     TFT_print(b, 4, 2);
     if (ac.host_tag[0]) {                      // the pattern tag: white under the cursor, green while turning
         int x = 4 + TFT_getStringWidth(b) + 10, w = TFT_getStringWidth(ac.host_tag) + 8;
-        color_t bg = s_stop != 0 ? TFT_BLACK : s_pedit ? (color_t){40, 200, 90} : TFT_WHITE;
+        color_t bg = s_stop != 0 ? TFT_BLACK : s_pedit ? (color_t){0, 255, 0} : TFT_WHITE;
         TFT_fillRect(x - 4, 0, w, LANE_Y0 - 9, bg);
         _bg = bg; _fg = s_stop == 0 ? TFT_BLACK : (color_t){170, 175, 190};
         TFT_print(ac.host_tag, x, 2);
         _bg = TFT_BLACK;
     }
     if (!ac.run)      { _fg = (color_t){140, 145, 160}; snprintf(b, sizeof(b), "STOP"); }
-    else if (!lk)     { _fg = (color_t){230, 170, 40};  snprintf(b, sizeof(b), "no clock"); }
-    else              { _fg = (color_t){40, 200, 90};   snprintf(b, sizeof(b), "RUN  %d", bpm); }
+    else if (!lk)     { _fg = (color_t){255, 170, 0};  snprintf(b, sizeof(b), "no clock"); }
+    else              { _fg = (color_t){0, 255, 0};   snprintf(b, sizeof(b), "RUN  %d", bpm); }
     TFT_print(b, _width - 6 - TFT_getStringWidth(b), 2);
     TFT_setFont(DEFAULT_FONT, NULL);
 }
@@ -498,7 +498,7 @@ static int acid_main_event(int event, void *ev_data)
     if (event == EV_ENTERED_MENU || event == EV_TIMER_REPEATING_SLOW) {
         int fh = TFT_getfontheight();
         _bg = TFT_BLACK; TFT_fillRect(0, fh + 12, _width, 24, _bg);
-        _fg = ac.run ? (color_t){40, 200, 90} : (color_t){140, 145, 160};
+        _fg = ac.run ? (color_t){0, 255, 0} : (color_t){140, 145, 160};
         char s[40];
         snprintf(s, sizeof(s), "Acid: %s", ac.run ? "running" : "stopped");
         TFT_print(s, 6, fh + 16);
