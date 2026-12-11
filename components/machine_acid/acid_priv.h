@@ -17,6 +17,8 @@
 enum { ACM_CUT = 0, ACM_RES, ACM_ENV, ACM_DEC, ACM_PER };      // matrix dests per voice
 #define ACM_N (ACM_PER * AC_VOICES)
 enum { AC_ENG_303 = 0, AC_ENG_PAD, AC_ENG_N };
+enum { AC_PS_ROOT = 0, AC_PS_PROG, AC_PS_LINE, AC_PS_N };
+extern const char *const ac_ps_names[AC_PS_N];
 extern const char *const ac_eng_names[AC_ENG_N];
 
 typedef struct {
@@ -26,6 +28,8 @@ typedef struct {
     uint8_t applied[AC_VOICES][AC_POTS];  // what the voice was last given (audio task)
     bool    mute[AC_VOICES];
     uint8_t eng[AC_VOICES];         // the line's voice: AC_ENG_303 / AC_ENG_PAD (pad.h)
+    uint8_t pseq[AC_VOICES];        // what a pad line plays: AC_PS_ROOT / AC_PS_PROG / AC_PS_LINE
+    uint8_t pbars[AC_VOICES];       // AC_PS_PROG: bars a chord (1, 2, 4, 8)
     pad_t  *pad;                    // AC_VOICES of them, internal RAM
     uint8_t swing;                  // 0..100, as Beats
     bool lite;                      // the engine's light mode: no oversampling (a host short of CPU sets it)

@@ -144,3 +144,14 @@ uint32_t tb3po_new_seed(uint32_t entropy)
     rng_u32(&r);
     return r ? r : 1;
 }
+
+/* Straempler addition: semitones above the root of scale degree `deg` (any integer; octaves wrap) */
+int tb3po_scale_semis(int scale, int deg)
+{
+    const scale_t *sc = &SCALES[scale >= 0 && scale < TB3PO_NSCALES ? scale : 0];
+    const int n = sc->len > 0 ? sc->len : 1;
+    int oct = deg / n, d = deg % n;
+    if (d < 0) { d += n; oct--; }
+    return sc->deg[d] + 12 * oct;
+}
+int tb3po_scale_len(int scale) { return SCALES[scale >= 0 && scale < TB3PO_NSCALES ? scale : 0].len; }

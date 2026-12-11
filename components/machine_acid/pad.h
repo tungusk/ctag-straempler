@@ -2,7 +2,7 @@
 #include <stdint.h>
 
 // PAD — a string-machine voice that can stand in for a 303 line in Acid/Groove.
-// Four voices of two detuned band-limited saws, slow attack/release, one
+// Six voices of two detuned band-limited saws, slow attack/release, one
 // lowpass, and a three-tap ensemble chorus (two LFOs, 120 degrees apart: the
 // Solina trick). It takes the same note_on / note_off the 303 gets, so a 303
 // line plays it unchanged: every note takes the next free voice and rings out
@@ -10,7 +10,7 @@
 // The four knobs keep their places: Cutoff, Reso, EnvMod = ATTACK, Decay = RELEASE.
 // Original code (no vendored source). Mono. ~35 us a 32-frame block.
 
-#define PAD_VOICES 4
+#define PAD_VOICES 6
 #define PAD_DL 1024                 // ensemble delay line, frames (23 ms)
 
 typedef struct {
@@ -20,6 +20,7 @@ typedef struct {
     float lvl[PAD_VOICES];          // > 0: the note has let go but is still swelling to this level; it fades from there
     int8_t note[PAD_VOICES];
     int held;                       // voice of the note being held, -1 none
+    uint8_t chord;                  // bit per voice: held as part of a chord (pad_chord)
     float atk, rel;                 // envelope coefficients per frame
     float a1, a2, a3, kq, ic1, ic2; // lowpass (trapezoidal SVF)
     uint8_t pot[4];
@@ -32,6 +33,9 @@ typedef struct {
 void pad_init(pad_t *p);
 void pad_note_on(pad_t *p, int note, int accent, int slide);
 void pad_note_off(pad_t *p);
+// hold these notes (up to 3) until the next chord or note_off: the last chord's
+// voices fade on the release while the new ones swell; a note in both just stays
+void pad_chord(pad_t *p, const int *notes, int n, int accent);
 void pad_all_off(pad_t *p);
 void pad_set(pad_t *p, int which, int value);       // 0 cutoff, 1 reso, 2 attack, 3 release; 0..127
 void pad_render(pad_t *p, float *out, int n);

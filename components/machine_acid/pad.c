@@ -5,7 +5,7 @@
 
 #define PAD_SR 44100.0f
 #define PAD_PH_PER_HZ (4294967296.0f / PAD_SR)
-#define PAD_LEVEL 0.12f            // per saw; four voices of two land near a 303 line's level
+#define PAD_LEVEL 0.08f            // per saw; a three-note chord lands near a 303 line's level
 
 const char *pad_pot_name(int which)
 {
@@ -79,8 +79,35 @@ void pad_note_on(pad_t *p, int note, int accent, int slide)
 
 // A 303 line's gates are half a step long, far shorter than a pad's attack: a
 // note that lets go keeps swelling to its level and only then fades (pad_render).
+void pad_chord(pad_t *p, const int *notes, int n, int accent)
+{
+    uint8_t keep = 0;
+    if (n > 3) n = 3;
+    if (p->held >= 0) { p->lvl[p->held] = p->tgt[p->held]; p->held = -1; }
+    for (int k = 0; k < n; k++) {
+        const int note = notes[k] < 0 ? 0 : notes[k] > 108 ? 108 : notes[k];
+        int v = -1;
+        for (int i = 0; i < PAD_VOICES; i++) if ((p->chord & (1u << i)) && p->note[i] == note && !(keep & (1u << i))) v = i;   // already sounding: stays
+        if (v < 0) {
+            for (int i = 0; i < PAD_VOICES; i++) {
+                if ((p->chord | keep) & (1u << i)) continue;
+                if (v < 0 || p->env[i] < p->env[v]) v = i;
+            }
+            if (v < 0) continue;
+            pad_tune(p, v, note);
+        }
+        p->tgt[v] = accent ? 1.0f : 0.7f; p->lvl[v] = 0.0f;
+        keep |= (uint8_t)(1u << v);
+    }
+    for (int i = 0; i < PAD_VOICES; i++) if ((p->chord & (1u << i)) && !(keep & (1u << i))) { p->tgt[i] = 0.0f; p->lvl[i] = 0.0f; }
+    p->chord = keep;
+    p->idle = 0;
+}
+
 void pad_note_off(pad_t *p)
 {
+    for (int i = 0; i < PAD_VOICES; i++) if (p->chord & (1u << i)) { p->tgt[i] = 0.0f; p->lvl[i] = 0.0f; }
+    p->chord = 0;
     if (p->held >= 0) p->lvl[p->held] = p->tgt[p->held];
     p->held = -1;
 }
@@ -88,7 +115,7 @@ void pad_note_off(pad_t *p)
 void pad_all_off(pad_t *p)
 {
     for (int v = 0; v < PAD_VOICES; v++) { p->tgt[v] = 0.0f; p->lvl[v] = 0.0f; }
-    p->held = -1;
+    p->held = -1; p->chord = 0;
 }
 
 // a saw with its step smoothed over the frame it falls in (polyBLEP)

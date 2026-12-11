@@ -53,7 +53,7 @@ static esp_err_t acid_start(void)
     ac.pad = heap_caps_malloc(sizeof(pad_t) * AC_VOICES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!ac.pad) ac.pad = heap_caps_malloc(sizeof(pad_t) * AC_VOICES, MALLOC_CAP_SPIRAM);
     if (!ac.pad) { ESP_LOGE(TAG, "no RAM for the pads"); return ESP_ERR_NO_MEM; }
-    for (int v = 0; v < AC_VOICES; v++) pad_init(&ac.pad[v]);
+    for (int v = 0; v < AC_VOICES; v++) { pad_init(&ac.pad[v]); ac.pbars[v] = 4; }
     ac.mute[1] = true;                         // one line to start with; B is a Setup row away
     ac.run = true;
     ac.step = -1;
@@ -92,6 +92,43 @@ static bool ac_clock_16(double *pos, double *inc)
     return true;
 }
 
+// A PAD LINE'S OWN SEQUENCE (Arlo 12-10: "not a bendy acid line"). It takes its key
+// from the other line when that is a 303 (else from its own Root / Scale rows) and
+// plays chords, never the step line:
+//   ROOT  the root, its fifth and the octave, held; it moves only when the key does
+//   PROG  a slow walk through the scale, a triad on I, VI, IV, V, `pbars` bars each
+//         (1, 2, 4, 8: the row reads 1/4 .. 1/32 of the main loop's speed)
+// The line's Octave row places it. (LINE = the old behaviour: the step line's notes.)
+const char *const ac_ps_names[AC_PS_N] = { "Root", "Prog", "Line" };
+static int32_t s_pchord[AC_VOICES];            // what is being held (a hash; 0 = nothing)
+static void ac_pad_seq(int v, int step)
+{
+    if (ac.mute[v] || ac.silent) {
+        if (ac.sounding[v]) v_off(v);
+        ac.sounding[v] = false; s_pchord[v] = 0;
+        return;
+    }
+    if (step != 0 && ac.sounding[v]) return;                     // chords change on the bar
+    const int o = 1 - v;
+    const tb3po_cfg_t *key = (ac.eng[o] == AC_ENG_303) ? &ac.line[o].gen : &ac.line[v].gen;
+    int base = 24 + 12 * (int)ac.line[v].gen.base_oct + (int)key->root + ac.host_transpose;
+    if (key->root >= 7) base -= 12;                              // G..B sit under, not over
+    int n[3], pos = 0;
+    if (ac.pseq[v] == AC_PS_PROG) {
+        static const int8_t k_prog[4] = { 0, 5, 3, 4 };           // degrees of a seven-note scale
+        const int bars = ac.pbars[v] ? ac.pbars[v] : 4, len = tb3po_scale_len(key->scale);
+        pos = (int)(((ac.last_idx >> 4) / bars) & 3);
+        int d = (k_prog[pos] * len + 3) / 7;
+        for (int k = 0; k < 3; k++) n[k] = tb3po_scale_semis(key->scale, d + 2 * k);
+        if (n[0] > 7) for (int k = 0; k < 3; k++) n[k] -= 12;     // the VI goes under the I
+        for (int k = 0; k < 3; k++) n[k] += base;
+    } else { n[0] = base; n[1] = base + 7; n[2] = base + 12; }
+    const int32_t h = 1 + n[0] + (n[1] << 8) + (n[2] << 16);
+    if (h == s_pchord[v] && ac.sounding[v]) return;
+    pad_chord(&ac.pad[v], n, 3, pos == 0);
+    s_pchord[v] = h; ac.sounding[v] = true; ac.off_in[v] = 0; ac.prev_slide[v] = false;
+}
+
 // one step of one line, the 303's way (after X0X's sequencer): a rest releases;
 // a note retriggers, or glides when the step before it carried a slide; a slide
 // or a following tie holds the gate through, anything else lets it fall half
@@ -100,6 +137,7 @@ static void ac_fire(int v, int step)
 {
     const bpart_t *bp = &ac.line[v];
     const bstep_t *st = &bp->step[step];
+    if (s_eng[v] == AC_ENG_PAD && ac.pseq[v] != AC_PS_LINE) { ac_pad_seq(v, step); return; }
     int gate = bstep_gate(st);
     if (ac.mute[v] || ac.silent) gate = G_REST;
     if (gate == G_REST) {
@@ -134,7 +172,8 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
     // a line changed voice (Setup, a preset): both let go, the new one takes the next note
     for (int v = 0; v < AC_VOICES; v++) {
         const uint8_t e = ac.eng[v] < AC_ENG_N ? ac.eng[v] : AC_ENG_303;
-        if (e != s_eng[v]) { v_all_off(v); ac.sounding[v] = false; ac.off_in[v] = 0; s_eng[v] = e; }
+        static uint8_t s_ps[AC_VOICES];
+        if (e != s_eng[v] || ac.pseq[v] != s_ps[v]) { v_all_off(v); ac.sounding[v] = false; ac.off_in[v] = 0; s_eng[v] = e; s_ps[v] = ac.pseq[v]; }
     }
 
     // knobs + CV through the shared matrix, then the pots that moved go to the voices
@@ -285,6 +324,8 @@ static cJSON *acid_preset_save(void)
         cJSON_AddNumberToObject(l, "base", g->base_oct);
         cJSON_AddBoolToObject(l, "mute", ac.mute[v]);
         cJSON_AddNumberToObject(l, "eng", ac.eng[v]);
+        cJSON_AddNumberToObject(l, "pseq", ac.pseq[v]);
+        cJSON_AddNumberToObject(l, "pbar", ac.pbars[v]);
         cJSON_AddItemToArray(ls, l);
     }
     cJSON_AddNumberToObject(o, "swing", ac.swing);
@@ -326,6 +367,8 @@ static void acid_preset_load(const cJSON *node)
         g->base_oct = (uint8_t)ac_num(l, "base", g->base_oct, 0, 4);
         if ((j = cJSON_GetObjectItemCaseSensitive(l, "mute")) && cJSON_IsBool(j)) ac.mute[v] = cJSON_IsTrue(j);
         ac.eng[v] = (uint8_t)ac_num(l, "eng", ac.eng[v], 0, AC_ENG_N - 1);
+        ac.pseq[v] = (uint8_t)ac_num(l, "pseq", ac.pseq[v], 0, AC_PS_N - 1);
+        ac.pbars[v] = (uint8_t)ac_num(l, "pbar", ac.pbars[v], 1, 8);
         tb3po_generate(&ac.line[v]);
         v++;
     }

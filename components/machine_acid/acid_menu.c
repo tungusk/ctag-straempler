@@ -321,10 +321,10 @@ static int acid_live_handler(int it_id, int event, void *ev_data)
 }
 
 // ---- Setup ------------------------------------------------------------------
-enum { R_LINE = 0, R_ENG, R_ON, R_NEW, R_DENS, R_ACC, R_SLD, R_ROOT, R_SCALE, R_BASE, R_OCT, R_POT0,
+enum { R_LINE = 0, R_ENG, R_PSEQ, R_PBARS, R_ON, R_NEW, R_DENS, R_ACC, R_SLD, R_ROOT, R_SCALE, R_BASE, R_OCT, R_POT0,
        R_SWING = R_POT0 + AC_POTS, R_RUN, R_CLK, R_MATRIX, R_N };
 static const setup_item_t ac_setup_items[R_N] = {
-    {"Line", ST_TOGGLE}, {"Voice", ST_TOGGLE}, {"Playing", ST_TOGGLE}, {"New Line", ST_TOGGLE},
+    {"Line", ST_TOGGLE}, {"Voice", ST_TOGGLE}, {"Pad Plays", ST_TOGGLE}, {"Pad Speed", ST_TOGGLE}, {"Playing", ST_TOGGLE}, {"New Line", ST_TOGGLE},
     {"Density", ST_RANGE}, {"Accents", ST_RANGE}, {"Slides", ST_RANGE},
     {"Root", ST_RANGE}, {"Scale", ST_TOGGLE}, {"Octave", ST_RANGE}, {"Range", ST_RANGE},
     {"Pot 1", ST_RANGE}, {"Pot 2", ST_RANGE}, {"Pot 3", ST_RANGE}, {"Pot 4", ST_RANGE},
@@ -340,6 +340,8 @@ static void ac_setup_val(int i, char *v, size_t n)
     switch (i) {
         case R_LINE:  snprintf(v, n, "%s", l ? "B" : "A"); return;
         case R_ENG:   snprintf(v, n, "%s", ac_eng_names[ac.eng[l] % AC_ENG_N]); return;
+        case R_PSEQ:  snprintf(v, n, "%s", ac.eng[l] == AC_ENG_PAD ? ac_ps_names[ac.pseq[l] % AC_PS_N] : "-"); return;
+        case R_PBARS: snprintf(v, n, "1/%d", 4 * (ac.pbars[l] ? ac.pbars[l] : 4)); return;   // of the main loop: the four chords take 4..32 bars
         case R_ON:    snprintf(v, n, "%s", ac.mute[l] ? "OFF" : "ON"); return;
         case R_NEW:   snprintf(v, n, "%04X", (unsigned)(g->seed & 0xFFFF)); return;
         case R_DENS:  snprintf(v, n, "%d%%", g->density); return;
@@ -371,6 +373,8 @@ static void ac_adj(int i, int dir)
     switch (i) {
         case R_LINE:  ac.sel ^= 1; return;
         case R_ENG:   ac.eng[l] = (uint8_t)((ac.eng[l] + dir + AC_ENG_N) % AC_ENG_N); return;
+        case R_PSEQ:  ac.pseq[l] = (uint8_t)((ac.pseq[l] + dir + AC_PS_N) % AC_PS_N); return;
+        case R_PBARS: { int b = ac.pbars[l] ? ac.pbars[l] : 4; b = dir > 0 ? b * 2 : b / 2; ac.pbars[l] = (uint8_t)clampi(b, 1, 8); return; }
         case R_ON:    ac.mute[l] = !ac.mute[l]; return;
         case R_NEW:   ac_new_line(l); return;
         case R_DENS:  g->density = (uint8_t)clampi(g->density + dir * 5, 5, 100); break;
