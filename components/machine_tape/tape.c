@@ -283,6 +283,7 @@ static void tape_rec_stop_locked(float n, double e, float bf)
     tp.len = ol;
     tp.in_pt = 0; tp.out_pt = ol;
     tp.tape_bf = (float)(outlen / (double)n);
+    tp.stamp_src = TPS_TAKE;                        // stamped by the clock, not guessed
     tp.tape_g0 = (float)fmod(tp.rec_b0, 4.0);
     tp.pos = fmod(over, outlen);
     tp.speed = 1.0f; tp.lock_err = 0.0f;
