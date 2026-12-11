@@ -44,6 +44,8 @@ typedef struct {
     // patterns
     gv_pat_t pat[GV_PATS];
     int8_t pat_cur, pat_next;       // playing / asked for at the next bar line (-1 = none)
+    uint8_t arr_bars;               // THE ARRANGER: 0 off, else bars a pattern (8/16/32/64) before it moves on
+    uint16_t arr_count;             // bars this pattern has played
     uint8_t chain_len;              // 1 = off; N = play patterns 1..N in turn, a bar each
     int8_t prev_step;
     int8_t  cv_beat;                // the bank slot the Beat CV last sat in (-1 = not read yet)

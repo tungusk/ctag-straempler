@@ -65,6 +65,7 @@ typedef struct {
     // LOAD SHEDDING (a host that knows the block budget sets it): rows are thinned
     // by tier when the drums would run the audio loop late. 0 none, 1 cymbals and
     // percussion, 2 + toms, 3 + open hat and rim shot. BD SD CP CH always play.
+    uint16_t host_skip;             // bit per track a host leaves out right now (Groove's arranger: the bar before a change)
     volatile uint8_t shed;
     uint8_t hdr_stop;               // UI: which header tag the cursor is on (0 = pattern, 1 = beat)
     bool cur_hdr, pat_edit;         // UI: cursor on the header tag / turning changes the pattern

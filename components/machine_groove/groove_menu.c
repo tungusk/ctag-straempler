@@ -23,10 +23,10 @@
 #include "knobstrip.h"
 #include "groove_priv.h"
 
-enum { H_DRUMS = 0, H_LINE, H_MIX, H_PAT, H_CHAIN, H_COPY, H_PASTE, H_CLEAR, H_NEWBEAT, H_DENS, H_MASTER, H_MATRIX, H_DSETUP, H_ASETUP, H_DON, H_AON, H_KIT, H_SWING, H_RUN, H_CLK, H_N };
+enum { H_DRUMS = 0, H_LINE, H_MIX, H_PAT, H_ARR, H_CHAIN, H_COPY, H_PASTE, H_CLEAR, H_NEWBEAT, H_DENS, H_MASTER, H_MATRIX, H_DSETUP, H_ASETUP, H_DON, H_AON, H_KIT, H_SWING, H_RUN, H_CLK, H_N };
 static const setup_item_t gv_items[H_N] = {
     {"Drum Grid", ST_ACTION}, {"Acid Line", ST_ACTION}, {"Mixer", ST_ACTION},
-    {"Pattern", ST_RANGE}, {"Chain", ST_RANGE}, {"Copy Pattern", ST_ACTION}, {"Paste Pattern", ST_ACTION}, {"Clear Pattern", ST_ACTION},
+    {"Pattern", ST_RANGE}, {"Arrange", ST_TOGGLE}, {"Chain", ST_RANGE}, {"Copy Pattern", ST_ACTION}, {"Paste Pattern", ST_ACTION}, {"Clear Pattern", ST_ACTION},
     {"New Beat", ST_ACTION}, {"Beat Density", ST_RANGE}, {"Master", ST_ACTION},
     {"CV Matrix", ST_ACTION}, {"Drum Setup", ST_ACTION}, {"Acid Setup", ST_ACTION},
     {"Drums", ST_TOGGLE}, {"303", ST_TOGGLE}, {"Kit", ST_TOGGLE}, {"Swing", ST_RANGE}, {"Run", ST_TOGGLE}, {"Clock Src", ST_TOGGLE},
@@ -40,6 +40,7 @@ static void gv_val(int i, char *v, size_t n)
             if (gv.pat_next >= 0 && gv.pat_next != gv.pat_cur) snprintf(v, n, "%d > %d", gv.pat_cur + 1, gv.pat_next + 1);
             else snprintf(v, n, "%d", gv.pat_cur + 1);
             break;
+        case H_ARR:   if (gv.arr_bars) snprintf(v, n, "%d bars", gv.arr_bars); else snprintf(v, n, "OFF"); break;
         case H_CHAIN: if (gv.chain_len > 1) snprintf(v, n, "1-%d", gv.chain_len); else snprintf(v, n, "OFF"); break;
         case H_NEWBEAT: snprintf(v, n, "press"); break;
         case H_COPY:  snprintf(v, n, "P%d", gv.pat_cur + 1); break;
@@ -60,6 +61,12 @@ static void gv_adj(int i, int dir)
     int v;
     switch (i) {
         case H_PAT:   gv_pat_adj(dir); break;
+        case H_ARR: {                                   // OFF, 8, 16, 32, 64 bars a pattern
+            static const uint8_t k[5] = { 0, 8, 16, 32, 64 };
+            int c = 0; for (int q = 0; q < 5; q++) if (k[q] == gv.arr_bars) c = q;
+            c = (c + dir + 5) % 5;
+            if (!gv.arr_bars && c) c = 3;               // switching on starts at 32
+            gv.arr_bars = k[c]; gv.arr_count = 0; gv_pat_tag(); machine_state_dirty(); break; }
         case H_CHAIN: v = gv.chain_len + dir; gv.chain_len = (uint8_t)(v < 1 ? 1 : v > GV_PATS ? GV_PATS : v); gv_pat_tag(); break;
         case H_DENS:  v = gv.beat_dens + dir * 5; gv.beat_dens = (uint8_t)(v < 0 ? 0 : v > 100 ? 100 : v); break;
         case H_DON:   gv.part_on[0] = !gv.part_on[0]; break;

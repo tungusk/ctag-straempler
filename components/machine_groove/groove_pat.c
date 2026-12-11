@@ -35,6 +35,7 @@ void gv_pat_tag(void)
 {
     char t[32];
     if (gv.pat_next >= 0 && gv.pat_next != gv.pat_cur) snprintf(t, sizeof(t), "P%d>%d", gv.pat_cur + 1, gv.pat_next + 1);
+    else if (gv.arr_bars) snprintf(t, sizeof(t), "P%d %d/%d", gv.pat_cur + 1, gv.arr_count + 1, gv.arr_bars);
     else if (gv.chain_len > 1) snprintf(t, sizeof(t), "P%d/%d", gv.pat_cur + 1, gv.chain_len);
     else snprintf(t, sizeof(t), "P%d", gv.pat_cur + 1);
     t[sizeof(bt.host_tag) - 1] = 0;
@@ -50,7 +51,21 @@ void gv_pat_block(void)
     gv.prev_step = (int8_t)step;
     if (!(bar_end || !bt.run)) return;
     int next = gv.pat_next;
-    if (next < 0 && bar_end && gv.chain_len > 1) next = (gv.pat_cur + 1) % gv.chain_len;
+    // THE ARRANGER (a song mode that writes itself): each pattern plays arr_bars
+    // bars, then the next one comes in, round all eight (an unused slot brings a
+    // beat from the bank). The last bar before a change plays without the kick, so
+    // the change lands. A pattern picked by hand starts the count again. While it
+    // is on the one-bar chain is ignored.
+    if (gv.arr_bars) {
+        if (bar_end) {
+            if (next >= 0) gv.arr_count = 0;
+            else if (++gv.arr_count >= gv.arr_bars) { next = (gv.pat_cur + 1) % GV_PATS; gv.arr_count = 0; }
+            bt.host_skip = (gv.arr_count == gv.arr_bars - 1) ? 1u : 0u;      // BD is track 0 in both kits
+        }
+    } else {
+        bt.host_skip = 0; gv.arr_count = 0;
+        if (next < 0 && bar_end && gv.chain_len > 1) next = (gv.pat_cur + 1) % gv.chain_len;
+    }
     gv.pat_next = -1;
     if (next < 0 || next >= GV_PATS || next == gv.pat_cur) { gv_pat_tag(); return; }
     park(&gv.pat[gv.pat_cur]);
@@ -112,6 +127,7 @@ void gv_pat_save(cJSON *o)
 {
     cJSON_AddNumberToObject(o, "pat", gv.pat_cur);
     cJSON_AddNumberToObject(o, "chain", gv.chain_len);
+    cJSON_AddNumberToObject(o, "arr", gv.arr_bars);
     cJSON *arr = cJSON_AddArrayToObject(o, "pats");
     static char buf[PAT_HEX + 1];              // UI task only
     for (int i = 0; i < GV_PATS; i++) {
@@ -132,6 +148,10 @@ void gv_pat_load(const cJSON *node)
     const cJSON *j;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "chain")) && cJSON_IsNumber(j))
         gv.chain_len = (uint8_t)(j->valueint < 1 ? 1 : j->valueint > GV_PATS ? GV_PATS : j->valueint);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "arr")) && cJSON_IsNumber(j)) {
+        const int b = j->valueint;
+        gv.arr_bars = (uint8_t)(b >= 64 ? 64 : b >= 32 ? 32 : b >= 16 ? 16 : b >= 8 ? 8 : 0);
+    }
     const cJSON *arr = cJSON_GetObjectItemCaseSensitive(node, "pats");
     if (cJSON_IsArray(arr)) {
         for (int i = 0; i < GV_PATS; i++) {
