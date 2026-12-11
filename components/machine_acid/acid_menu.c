@@ -169,9 +169,14 @@ static void draw_lane(int v)
         if (g == G_REST) continue;
         int y = ny[s];
         int w = (sld || g == G_TIE) ? CW : CW - 5;
-        if (g == G_TIE) TFT_fillRect(x + 1, y + 2, w - 1, 4, c);
-        else if (acc) { TFT_fillRect(x + 1, y - 3, w - 1, 11, c); TFT_fillRect(x + 1, y - 3, CW - 5, 3, sel ? TFT_WHITE : (color_t){140, 140, 140}); }
-        else TFT_fillRect(x + 1, y, w - 1, 8, c);
+        // rounded bars; an accent's white cap follows the top corners
+        if (g == G_TIE) TFT_fillRoundRect(x + 1, y + 2, w - 1, 4, 2, c);
+        else if (acc) {
+            TFT_fillRoundRect(x + 1, y - 3, w - 1, 11, 3, sel ? TFT_WHITE : (color_t){140, 140, 140});
+            TFT_fillRoundRect(x + 1, y, w - 1, 8, 3, c);
+            TFT_fillRect(x + 1, y, w - 1, 3, c);                 // square the join under the cap
+        }
+        else TFT_fillRoundRect(x + 1, y, w - 1, 8, 3, c);
         if (sld) {                                              // the glide: a ramp to the next note's pitch
             int n = (s + 1) % AC_STEPS;
             if (ny[n] >= 0 && ny[n] != y && s + 1 < AC_STEPS)
