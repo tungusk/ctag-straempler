@@ -15,6 +15,7 @@ typedef struct {
     bool used;
     uint16_t on[BT_KITS][BT_TRACKS], acc[BT_KITS][BT_TRACKS];
     bstep_t st[2][16];
+    uint8_t voice[2];               // each line's voice in this pattern: eng | pseq << 1 | pbars << 4 (acid_priv.h)
 } gv_pat_t;
 // the CV matrix's destinations: offsets, live on every page
 enum { GC_A_CUT = 0, GC_A_RES, GC_A_ENV, GC_A_DEC, GC_B_CUT,
