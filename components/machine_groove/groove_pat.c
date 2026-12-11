@@ -48,8 +48,13 @@ void gv_pat_block(void)
     gv.pat_next = -1;
     if (next < 0 || next >= GV_PATS || next == gv.pat_cur) { gv_pat_tag(); return; }
     park(&gv.pat[gv.pat_cur]);
+    // an unused slot: the 303 lines carry on, and the drums take a beat from the
+    // bank, so a fresh unit has eight different patterns to switch between
+    gv.bank_cur = -1;
     if (gv.pat[next].used) unpark(&gv.pat[next]);
-    gv.pat_cur = (int8_t)next;                 // (an unused slot: what was playing carries on, now as this one)
+    else gv_bank_load((next * 3 + 1) % gv_bank_n());
+    gv_bank_tag();
+    gv.pat_cur = (int8_t)next;
     gv_pat_tag();
     bt.redraw_seq++;
     machine_state_dirty();

@@ -64,3 +64,77 @@ void gv_new_beat(void)
     bt.redraw_seq++;
     machine_state_dirty();
 }
+
+// ---- the beat BANK ----------------------------------------------------------
+// Sixteen steps a row: x = hit, X = accent, . = rest. Rows by ROLE, so one beat
+// serves both kits: PC is the 808's cowbell / the 909's ride, CY the 808's
+// cymbal / the 909's crash.
+enum { R_BD, R_SD, R_CP, R_RS, R_CH, R_OH, R_LT, R_MT, R_HT, R_PC, R_CY, R_N };
+typedef struct { const char *name; const char *row[R_N]; } gv_beat_t;
+#define _ NULL
+static const gv_beat_t k_bank[] = {
+    { "House",    { "X...x...x...x...", _, "....x.......x...", _, "x.xxx.xxx.xxx.xx", "..x...x...x...x.", _, _, _, _, _ } },
+    { "Deep",     { "X...x...x...x...", "...............x", "....x.......x...", ".......x..x.....", "..x...x...x...x.", _, _, _, _, _, _ } },
+    { "Disco",    { "X...x...x...x...", "....x.......x...", "....x.......x...", _, "x.x.x.x.x.x.x.x.", "..x...x...x...x.", _, _, _, _, _ } },
+    { "Techno",   { "X...x...x...x...", _, "....x.......x...", "..x..x....x..x..", "x.x.x.x.x.x.x.x.", "..x...x...x...x.", _, _, _, _, _ } },
+    { "Rumble",   { "X...x...x...x..x", _, _, _, "XxxxXxxxXxxxXxxx", "..x...x...x...x.", _, _, _, "...x.....x......", _ } },
+    { "Detroit",  { "X...x...x...x...", _, "....x.......x...", "x..x..x..x..x...", ".xx..xx..xx..xx.", _, _, _, "......x.......x.", _, _ } },
+    { "Minimal",  { "X...x...x...x...", _, _, "......x......x..", "..x...x...x..xx.", _, _, _, _, ".....x..........", _ } },
+    { "Acid",     { "X...x...x...x.x.", _, "....x.......x...", _, "xx.xxx.xxx.xxx.x", "..x...x...x...x.", _, _, _, "x..x..x..x..x...", _ } },
+    { "Electro",  { "X.....x...x.....", "....X.......X...", _, _, "x.x.x.x.x.x.x.x.", "...............x", _, _, _, "..x.....x.......", _ } },
+    { "Planet",   { "X..x..x...x..x..", "....X.......X...", "....x.......x...", _, "xxxxxxxxxxxxxxxx", _, _, _, _, _, _ } },
+    { "Boom Bap", { "X.......x.x.....", "....X.......X...", _, _, "x.x.x.x.x.x.x.x.", _, _, _, _, _, _ } },
+    { "Hip Hop",  { "X..x......x..x..", "....X.......X...", _, _, "x.x.x.x.x.x.x.xx", _, _, _, _, _, _ } },
+    { "Trap",     { "X......x..x.....", "........X.......", _, _, "x.x.x.x.xxx.x.xx", "......x.........", _, _, _, _, _ } },
+    { "Half",     { "X.........x.....", "........X.......", _, _, "x.x.x.x.x.x.x.x.", "..............x.", _, _, _, _, _ } },
+    { "Break",    { "X.........x.....", "....X..x.x..X...", _, _, "x.x.x.x.x.x.x.x.", _, _, _, _, _, _ } },
+    { "Amen",     { "X.x.......xx....", "....X..x.x..X..x", _, _, "x.x.x.x.x.x.x.x.", _, _, _, _, "x...x...x...x...", _ } },
+    { "2-Step",   { "X......x..x.....", "....X.......X...", _, ".........x.....x", "..x...x...x...x.", _, _, _, _, _, _ } },
+    { "DnB",      { "X.........x.....", "....X.......X...", _, ".......x.x......", "x.x.x.x.x.x.x.x.", _, _, _, _, _, _ } },
+    { "Dembow",   { "X...x...x...x...", "...x..x....x..x.", _, _, "x.x.x.x.x.x.x.x.", _, _, _, _, _, _ } },
+    { "Toms",     { "X...x...x...x...", _, _, "..x..x....x..x..", "x.x.x.x.x.x.x.x.", _, "...x......x.....", "......x......x..", ".x.......x......", _, _ } },
+};
+#undef _
+#define GV_BANK_N ((int)(sizeof(k_bank) / sizeof(k_bank[0])))
+int gv_bank_n(void) { return GV_BANK_N; }
+
+void gv_bank_tag(void)
+{
+    const char *t = gv.bank_cur < 0 ? "beat" : gv.bank_cur >= GV_BANK_N ? "Random" : k_bank[gv.bank_cur].name;
+    if (strcmp(t, bt.host_beat)) { strlcpy(bt.host_beat, t, sizeof(bt.host_beat)); bt.redraw_seq++; }
+}
+
+void gv_bank_load(int i)
+{
+    if (i < 0 || i >= GV_BANK_N) return;
+    static const char *const k_role[2][R_N] = {
+        { "BD", "SD", "CP", "RS", "CH", "OH", "LT", "MT", "HT", "CB", "CY" },      // 808
+        { "BD", "SD", "CP", "RS", "CH", "OH", "LT", "MT", "HT", "RD", "CR" },      // 909
+    };
+    const gv_beat_t *b = &k_bank[i];
+    for (int kit = 0; kit < BT_KITS && kit < 2; kit++) {
+        uint16_t on[BT_TRACKS] = {0}, acc[BT_TRACKS] = {0};
+        for (int r = 0; r < R_N; r++) {
+            int t = track_named(kit, k_role[kit][r]);
+            if (t < 0 || !b->row[r]) continue;
+            for (int s = 0; s < 16 && b->row[r][s]; s++) {
+                if (b->row[r][s] == '.') continue;
+                on[t] |= (uint16_t)(1u << s);
+                if (b->row[r][s] == 'X') acc[t] |= (uint16_t)(1u << s);
+            }
+        }
+        memcpy(bt.on[kit], on, sizeof(on)); memcpy(bt.acc[kit], acc, sizeof(acc));
+    }
+    gv.bank_cur = (int8_t)i;
+    gv_bank_tag();
+    bt.redraw_seq++;
+    machine_state_dirty();
+}
+
+void gv_bank_adj(int dir)
+{
+    int i = gv.bank_cur + dir;
+    if (i < 0) i = 0;
+    if (i >= GV_BANK_N) { gv.bank_cur = (int8_t)GV_BANK_N; gv_new_beat(); gv_bank_tag(); return; }   // past the end: a fresh one each turn
+    gv_bank_load(i);
+}

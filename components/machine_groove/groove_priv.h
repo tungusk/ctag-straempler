@@ -31,6 +31,8 @@ typedef struct {
     int settle;                     // blocks before a knob may pick a fader up
     volatile float peak;            // mix peak after the master, before the limiter (1.0 = full scale); UI clears
     volatile int stack_free;        // audio task stack high-water mark, bytes (diagnostic)
+    // the drum load governor (see bt.shed): the drums' cost over the last beat
+    uint32_t gov_sum, gov_n, gov_hash; int16_t gov_budget; int8_t gov_step;
     volatile uint32_t t_us[4];      // smoothed cost: mixer knobs / drums / 303 / out+rack (diagnostic)
     volatile uint32_t blocks;       // process() calls since start (diagnostic: 1378.1/s when on time)
     bool lite_auto;                 // Groove picks the 303's light mode itself (drive on / two lines)
@@ -43,6 +45,7 @@ typedef struct {
     int8_t pat_cur, pat_next;       // playing / asked for at the next bar line (-1 = none)
     uint8_t chain_len;              // 1 = off; N = play patterns 1..N in turn, a bar each
     int8_t prev_step;
+    int8_t  bank_cur;               // the beat bank entry last loaded: -1 none, GV_BANK_N = Random
     uint8_t beat_dens;              // the beat generator's density, 0..100
     // master bus (X0X): compressor + pump, filter, limiter
     master_t mst;
@@ -60,6 +63,10 @@ void gv_pat_tag(void);
 void gv_pat_save(cJSON *o);
 void gv_pat_load(const cJSON *node);
 void gv_pat_adj(int dir);
+int  gv_bank_n(void);              // beats in the bank
+void gv_bank_load(int i);          // a bank beat into the playing pattern's drums (both kits)
+void gv_bank_adj(int dir);         // the drum page's beat tag: through the bank, then Random (each turn a new one)
+void gv_bank_tag(void);
 void gv_pat_copy(void);
 void gv_pat_paste(void);
 void gv_pat_clear(void);

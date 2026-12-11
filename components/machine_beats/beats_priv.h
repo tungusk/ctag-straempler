@@ -60,6 +60,13 @@ typedef struct {
     volatile uint8_t kick_seq;      // bumped when the BD fires; kick_vel = its velocity (a host's pump key)
     float kick_vel;
     void (*host_pat_adj)(int dir);  // a host with patterns: the header tag is a cursor stop, turn = this
+    void (*host_beat_adj)(int dir); // a host with a beat bank: a second header tag, turn = this
+    char host_beat[14];             // its text ("House", "Random")
+    // LOAD SHEDDING (a host that knows the block budget sets it): rows are thinned
+    // by tier when the drums would run the audio loop late. 0 none, 1 cymbals and
+    // percussion, 2 + toms, 3 + open hat and rim shot. BD SD CP CH always play.
+    volatile uint8_t shed;
+    uint8_t hdr_stop;               // UI: which header tag the cursor is on (0 = pattern, 1 = beat)
     bool cur_hdr, pat_edit;         // UI: cursor on the header tag / turning changes the pattern
     char host_tag[12];              // shown after the kit name in the Live header ("P3")
     volatile uint32_t redraw_seq;   // a host changed the pattern under the page: repaint the grid
@@ -75,6 +82,7 @@ void bt_engine_block(float *l, float *r, const machine_io_t *io, bool tr1, bool 
 void bt_out_block(const float *l, const float *r, int32_t out[MACHINE_BLOCK]);
 const char *bt_kit_name(int kit);
 const char *bt_track_name(int kit, int track);
+extern const uint8_t bt_tier[2][BT_TRACKS];   // load-shedding tier of each track (0 = always plays)
 const x0x_param_t *bt_param(int kit, int track, int idx);
 void bt_set(int kit, int track, int idx, int val);   // set a pot (UI side; the audio task applies it)
 int  bt_get(int kit, int track, int idx);

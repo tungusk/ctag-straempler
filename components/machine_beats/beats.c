@@ -163,11 +163,20 @@ static bool bt_clock_16(double *pos, double *inc)
     return true;
 }
 
+// tier of each track, by kit (drum808.h / drum909.h order); see bt.shed
+const uint8_t bt_tier[2][BT_TRACKS] = {
+    { 0, 0, 2, 2, 2, 3, 0, 1, 1, 3, 0 },      // BD SD LT MT HT RS CP CB CY OH CH
+    { 0, 0, 2, 2, 2, 3, 0, 0, 3, 1, 1 },      // BD SD LT MT HT RS CP CH OH CR RD
+};
+
 static void bt_fire(int kit, int step)
 {
     uint16_t m = (uint16_t)(1u << step);
+    const uint8_t (*const k_tier)[BT_TRACKS] = bt_tier;
+    const uint8_t shed = bt.shed;
     for (int t = 0; t < BT_TRACKS; t++) {
         if (!(bt.on[kit][t] & m)) continue;
+        if (shed && k_tier[kit ? 1 : 0][t] && k_tier[kit ? 1 : 0][t] <= shed) continue;
         float vel = (bt.acc[kit][t] & m) ? 1.0f : k_vel_normal[kit];
         if (kit) drum909_trigger(bt.k909, t, vel); else drum808_trigger(bt.k808, t, vel);
         if (t == 0) { bt.kick_vel = vel; bt.kick_seq++; }           // BD is track 0 in both kits

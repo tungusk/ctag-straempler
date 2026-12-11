@@ -80,15 +80,16 @@ static void draw_header(bool force)
     const clockin_t *c = clock_core();
     bool lk = c->clk.locked && clock_core_src() != CLK_SRC_OFF;
     int bpm = lk ? (int)(clock_core_beat_bpm() + 0.5f) : 0;
-    unsigned sig = (bt.run ? 1u : 0u) | (lk ? 2u : 0u) | ((unsigned)bpm << 2);
+    unsigned sig = (bt.run ? 1u : 0u) | (lk ? 2u : 0u) | ((unsigned)bpm << 4) | ((unsigned)bt.shed << 2);
     if (!force && sig == s_hdr_sig) return;
     s_hdr_sig = sig;
     TFT_setFont(DEF_SMALL_FONT, NULL);
     _bg = TFT_BLACK;
-    TFT_fillRect(170, 0, _width - 170, GY - 6, _bg);      // right of the name and a host's pattern tag
+    TFT_fillRect(236, 0, _width - 236, GY - 6, _bg);      // right of the name and a host's tags
     char b[32];
     if (!bt.run)      { _fg = (color_t){140, 145, 160}; snprintf(b, sizeof(b), "STOP"); }
     else if (!lk)     { _fg = (color_t){230, 170, 40};  snprintf(b, sizeof(b), "no clock"); }
+    else if (bt.shed) { _fg = (color_t){230, 170, 40};  snprintf(b, sizeof(b), "THIN %d", bpm); }   // rows left out to keep the audio on time
     else              { _fg = (color_t){40, 200, 90};   snprintf(b, sizeof(b), "RUN  %d", bpm); }
     TFT_print(b, _width - 6 - TFT_getStringWidth(b), 2);
     TFT_setFont(DEFAULT_FONT, NULL);
@@ -119,16 +120,26 @@ static void draw_title(void)
 {
     TFT_setFont(DEF_SMALL_FONT, NULL);
     _bg = TFT_BLACK; _fg = TFT_WHITE;
-    TFT_fillRect(0, 0, 170, GY - 6, TFT_BLACK);
-    char h[24]; snprintf(h, sizeof(h), "Beats %s", bt_kit_name(bt.kit));
+    TFT_fillRect(0, 0, 236, GY - 6, TFT_BLACK);
+    char h[24]; snprintf(h, sizeof(h), "%s", bt_kit_name(bt.kit));
     TFT_print(h, 4, 2);
     if (bt.host_tag[0]) {
         int x = 4 + TFT_getStringWidth(h) + 10, w = TFT_getStringWidth(bt.host_tag) + 8;
-        color_t bg = !bt.cur_hdr ? TFT_BLACK : bt.pat_edit ? (color_t){40, 200, 90} : TFT_WHITE;
+        const bool on0 = bt.cur_hdr && bt.hdr_stop == 0;
+        color_t bg = !on0 ? TFT_BLACK : bt.pat_edit ? (color_t){40, 200, 90} : TFT_WHITE;
         TFT_fillRect(x - 4, 0, w, GY - 7, bg);
-        _bg = bg; _fg = bt.cur_hdr ? TFT_BLACK : (color_t){170, 175, 190};
+        _bg = bg; _fg = on0 ? TFT_BLACK : (color_t){170, 175, 190};
         TFT_print(bt.host_tag, x, 2);
         _bg = TFT_BLACK;
+        if (bt.host_beat_adj) {                       // the beat tag: a bank beat's name, or Random
+            const bool on1 = bt.cur_hdr && bt.hdr_stop == 1;
+            x += w + 6; w = TFT_getStringWidth(bt.host_beat) + 8;
+            bg = !on1 ? TFT_BLACK : bt.pat_edit ? (color_t){40, 200, 90} : TFT_WHITE;
+            TFT_fillRect(x - 4, 0, w, GY - 7, bg);
+            _bg = bg; _fg = on1 ? TFT_BLACK : (color_t){235, 150, 60};
+            TFT_print(bt.host_beat, x, 2);
+            _bg = TFT_BLACK;
+        }
     }
     TFT_setFont(DEFAULT_FONT, NULL);
 }
@@ -161,7 +172,15 @@ static void move_cursor(int dir)
 {
     int ot = bt.cur_track, os = bt.cur_step;
     if (bt.cur_hdr) {                              // on the pattern tag
-        if (bt.pat_edit) { if (bt.host_pat_adj) bt.host_pat_adj(dir); draw_title(); return; }
+        if (bt.pat_edit) {
+            if (bt.hdr_stop == 1) { if (bt.host_beat_adj) bt.host_beat_adj(dir); }
+            else if (bt.host_pat_adj) bt.host_pat_adj(dir);
+            draw_title(); return;
+        }
+        // two tags in a row: [pattern] [beat], then the tracks
+        if (bt.host_beat_adj && ((bt.hdr_stop == 0 && dir > 0) || (bt.hdr_stop == 1 && dir < 0))) {
+            bt.hdr_stop ^= 1; draw_title(); return;
+        }
         bt.cur_hdr = false;
         bt.cur_track = bt.edit_track = dir > 0 ? 0 : BT_TRACKS - 1;
         bt.cur_step = -1;
@@ -169,7 +188,8 @@ static void move_cursor(int dir)
         return;
     }
     if (os < 0 && bt.host_pat_adj && ((dir < 0 && ot == 0) || (dir > 0 && ot == BT_TRACKS - 1))) {
-        bt.cur_hdr = true; bt.pat_edit = false;    // off either end of the track list: the pattern tag
+        bt.cur_hdr = true; bt.pat_edit = false;    // off either end of the track list: the header tags
+        bt.hdr_stop = (dir < 0 && bt.host_beat_adj) ? 1 : 0;
         draw_label(ot); draw_title();
         return;
     }

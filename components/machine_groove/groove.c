@@ -71,7 +71,8 @@ static esp_err_t groove_start(void)
     master_set(&gv.mst, MST_LIMIT, 0);          // the rack's soft limiter follows; this one costs a look-ahead
     master_set(&gv.mst, MST_PUMPSRC, PUMP_BOTH);
     for (int i = 0; i < MST_NPARAMS; i++) gv.mst_want[i] = -1;
-    bt.host_pat_adj = ac.host_pat_adj = gv_pat_adj;      // the P tag on the drum and 303 pages
+    bt.host_pat_adj = ac.host_pat_adj = gv_pat_adj;
+    bt.host_beat_adj = gv_bank_adj; gv.bank_cur = -1; gv_bank_tag();   // the beat tag beside it on the drum page      // the P tag on the drum and 303 pages
     gv_pat_tag();
     gv.up = true;
     {   // where the engines' state landed: I = internal RAM, P = PSRAM (slow for per-sample DSP)
@@ -155,7 +156,7 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         uint8_t pressed = prev & (~io->trig_level) & 0x03;
         prev = io->trig_level;
         ac.host_tr2_off = gv.focus != GV_F_ACID;
-        if ((pressed & 2) && gv.focus == GV_F_DRUMS) gv_new_beat();
+        if ((pressed & 2) && gv.focus == GV_F_DRUMS) { gv_new_beat(); gv.bank_cur = (int8_t)gv_bank_n(); gv_bank_tag(); }
     }
     bt.silent = !gv.part_on[0];
     ac.silent = !gv.part_on[1];
@@ -201,7 +202,33 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     }
     bt_out_block(l, r, out);                             // FX1 > FX2 > limiter
     {   int64_t t4 = GV_T(); uint32_t d[4] = { (uint32_t)(t1 - t0), (uint32_t)(t2 - t1), (uint32_t)(t3 - t2), (uint32_t)(t4 - t3) };
-        for (int i = 0; i < 4; i++) gv.t_us[i] += ((int32_t)(d[i] * 256u) - (int32_t)gv.t_us[i]) / 256; }   // x256, ~0.2 s average
+        for (int i = 0; i < 4; i++) gv.t_us[i] += ((int32_t)(d[i] * 256u) - (int32_t)gv.t_us[i]) / 256;     // x256, ~0.2 s average
+        // THE DRUM LOAD GOVERNOR. A tom costs ~100 us of the 726 us block and an
+        // 808 cymbal 230 (measured 2026-12-10), so a busy beat beside two 303s and
+        // the master runs the loop late, which is heard as scratchy dropouts. Once
+        // a beat, if the drums averaged over what the other parts leave them, one
+        // more tier of rows is left out (bt.shed). It comes back only when the
+        // pattern changes or the other parts get cheaper: giving rows back on a
+        // cost reading alone would flap, since the reading falls BECAUSE they went.
+        gv.gov_sum += d[1]; gv.gov_n++;
+        const int kit = bt.kit ? 1 : 0;
+        uint32_t h = (uint32_t)kit + 1u;
+        for (int t = 0; t < BT_TRACKS; t++) h = h * 31u + bt.on[kit][t];
+        const int budget = 600 - (int)((gv.t_us[0] + gv.t_us[2] + gv.t_us[3]) / 256u);    // 726 less the loop's own ~90 and a margin
+        if (h != gv.gov_hash || (bt.shed && budget > gv.gov_budget + 60)) { gv.gov_hash = h; bt.shed = 0; gv.gov_sum = 0; gv.gov_n = 0; gv.gov_step = (int8_t)bt.step; }
+        if ((bt.step & 3) == 0 && bt.step != gv.gov_step) {                 // a beat has gone by
+            gv.gov_step = (int8_t)bt.step;
+            if (gv.gov_n > 200 && (int)(gv.gov_sum / gv.gov_n) > budget) {
+                // the next tier that has hits in this pattern (a tier with none would thin nothing)
+                for (int tier = bt.shed + 1; tier <= 3; tier++) {
+                    bool hits = false;
+                    for (int t = 0; t < BT_TRACKS; t++) if (bt_tier[kit][t] == tier && bt.on[kit][t]) hits = true;
+                    if (hits) { bt.shed = (uint8_t)tier; gv.gov_budget = (int16_t)budget; break; }
+                }
+            }
+            gv.gov_sum = 0; gv.gov_n = 0;
+        }
+    }
 }
 
 static cJSON *groove_preset_save(void)
@@ -222,6 +249,7 @@ static cJSON *groove_preset_save(void)
     cvmtx_save(&gv.cmtx, o);
     cJSON_AddBoolToObject(o, "liten", ac.lite);                // what it is running now (read-only)
     cJSON_AddNumberToObject(o, "stk", gv.stack_free);
+    cJSON_AddNumberToObject(o, "shed", bt.shed);
     cJSON_AddNumberToObject(o, "blk", (double)gv.blocks);
 #ifdef ESP_PLATFORM
     { extern volatile uint32_t g_audio_ovh[5]; int t[5]; for (int i = 0; i < 5; i++) t[i] = (int)(g_audio_ovh[i] / 256u); cJSON_AddItemToObject(o, "ovh", cJSON_CreateIntArray(t, 5)); }
@@ -258,7 +286,8 @@ static void groove_preset_load(const cJSON *node)
             // the macro pots last would overwrite the detail pots they stand for: skip them
             if (cJSON_IsNumber(e) && i != MST_COMP1 && i != MST_DJF && i != MST_PUMP) gv.mst_want[i] = (int16_t)e->valueint;
         }
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "newbeat")) && cJSON_IsTrue(j)) gv_new_beat();
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "newbeat")) && cJSON_IsTrue(j)) { gv_new_beat(); gv.bank_cur = (int8_t)gv_bank_n(); gv_bank_tag(); }
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "bank")) && cJSON_IsNumber(j)) gv_bank_load(j->valueint);        // remote: a bank beat by number
     // remote: the hub's pattern Copy / Paste / Clear (they act on the playing pattern)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "patcopy")) && cJSON_IsTrue(j)) gv_pat_copy();
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "patpaste")) && cJSON_IsTrue(j)) gv_pat_paste();
