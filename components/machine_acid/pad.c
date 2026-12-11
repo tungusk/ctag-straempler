@@ -5,7 +5,7 @@
 
 #define PAD_SR 44100.0f
 #define PAD_PH_PER_HZ (4294967296.0f / PAD_SR)
-#define PAD_LEVEL 0.08f            // per saw; a three-note chord lands near a 303 line's level
+#define PAD_LEVEL 0.055f            // per saw; a three-note chord lands near a 303 line's level
 
 const char *pad_pot_name(int which)
 {
