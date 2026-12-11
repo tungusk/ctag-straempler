@@ -156,7 +156,7 @@ static void draw_status_fields(bool state_f, bool pos_f)
         const char *st = tp.recording ? "REC" : tp.playing ? "PLAY" : tp.play_cue ? "CUE" : "STOP";
         CLEAR_RECT(xs, 0, sw, HDR_A_H);
         TFT_print((char *)st, xs, 2);
-        snprintf(b, sizeof(b), "%.0f %s", tp.disp_bpm, tp.locked_now ? "LOCK" : tp.disp_clk ? "CLK" : "man");
+        snprintf(b, sizeof(b), "%.0f %s", tp.disp_bpm, tp.locked_now ? "LOCK" : tp.follow_now ? "SYNC" : tp.disp_clk ? "CLK" : "man");
         CLEAR_RECT(xb, 0, bw, HDR_A_H);
         TFT_print(b, _width - 6 - TFT_getStringWidth(b), 2);
     }
@@ -576,7 +576,7 @@ static unsigned head_sig(void)          // state word + bpm/clock fields (colour
 {
     return (tp.playing ? 1u : 0u) + (tp.recording ? 2u : 0u)
          + (tp.play_cue ? 1u << 20 : 0u) + (tp.locked_now ? 1u << 21 : 0u)
-         + (unsigned)tp.disp_bpm * 8u + (tp.disp_clk ? 4u : 0u) + ((unsigned)tp.rec_dest << 16);
+         + (unsigned)tp.disp_bpm * 8u + (tp.disp_clk ? 4u : 0u) + (tp.follow_now ? 1u << 22 : 0u) + ((unsigned)tp.rec_dest << 16);
 }
 // position at 0.1 s resolution so the readout visibly counts while rolling
 static unsigned pos_sig(void) { return (unsigned)((float)tp.pos * 10.0f / TP_RATE); }

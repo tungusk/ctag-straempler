@@ -69,6 +69,7 @@ enum { TPS_NONE = 0, TPS_TAKE, TPS_GUESS, TPS_FOUND };
 enum { TPA_IDLE = 0, TPA_RUN, TPA_DONE, TPA_FAIL };
 int  tape_tempo_start(void);        // UI: run the tempo finder on the loaded sample (background)
 void tape_set_loop_beats(int n);    // UI: the tape is n beats long (sets the stamp by hand)
+void tape_window_to_bars(void);     // set the play window to the whole bars that fit
 int  tape_loop_beats(void);         // beats in the tape by its stamp, 0 = none
 enum { TPR_PUNCH = 0, TPR_MOMENTARY }; // TR2 record behaviour: edge-toggle vs gate-held
 enum { TPD_TAPE = 0, TPD_CARD };      // record destination: PSRAM loop tape / long WAV to card
@@ -151,6 +152,9 @@ typedef struct {
     uint8_t  stamp_src;               // TPS_NONE | TPS_TAKE (recorded / sidecar) | TPS_GUESS (loop length) | TPS_FOUND (analysis)
     volatile int an_state;            // TPA_IDLE | TPA_RUN | TPA_DONE | TPA_FAIL
     volatile int an_progress;         // 0..100 while TPA_RUN
+    bool     follow_now;              // playing at the clock's tempo (LOCK adds the beat-phase hold)
+    char     lb_id[SAMPLE_ID_LEN];    // a hand-set Loop Beats: for this sample... (preset "lbid"/"lbf")
+    float    lb_bf;                   // ...this many frames a beat
     bool     an_want;                 // load: start the tempo finder once the load has returned
     int8_t   tr_rec;                  // record punch gate, 8 / 9 (preset "rtr", default TR2)
     float    win_move;                // K5: -1..1 window shift (0 at noon)

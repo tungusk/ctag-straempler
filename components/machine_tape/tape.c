@@ -616,6 +616,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         }
         tp.speed = (float)spd;
         tp.locked_now = held;
+        tp.follow_now = tp.playing && !tp.rec_extend && tp.sync && tp.tape_bf > 0.0f && clk;
     }
     tape_eff_window(&ein, &eout);                    // a take finalized just above moved the window
     bool empty_rec = tp.rec_extend;                  // latched at punch-in (not per-block)
@@ -927,6 +928,10 @@ static int tape_load_inner(const char *name)
     // in the background.
     tp.stamp_src = tp.tape_bf > 0.0f ? TPS_TAKE : TPS_NONE;
     tp.an_state = TPA_IDLE;
+    if (tp.tape_bf <= 0.0f && tp.lb_bf >= 2000.0f && !strcmp(name, tp.lb_id)) {
+        tp.tape_bf = tp.lb_bf; tp.tape_g0 = 0.0f;   // the beat count set by hand for this sample
+        tp.stamp_src = TPS_GUESS;
+    }
     if (tp.tape_bf <= 0.0f) {
         if (sf.frames <= tp.cap) {
             int n = 1;
@@ -939,12 +944,31 @@ static int tape_load_inner(const char *name)
     tp.take_dirty = false; tp.cropped = false;     // loaded content isn't an unsaved recording
     snprintf(tp.restore_id, sizeof(tp.restore_id), "%s", name);   // reload this on return
     tp_persist_last();                                            // survive a reboot, not just a clean leave
+    tape_window_to_bars();
     tape_rebuild_peaks(true);
     if (tp.an_want) { tp.an_want = false; tape_tempo_start(); }
     return 0;
 }
 
 // ---- tempo for a loaded sample ------------------------------------------------
+// A stamped tape whose length is not a whole number of beats (a long file cut off
+// by the tape) cannot loop on the beat: the seam lands mid-beat and there is no
+// phase to hold. Set the play window to the whole BARS that fit, from the first
+// bar line. A tape that is already whole (a take, a trimmed loop) is left alone.
+void tape_window_to_bars(void)
+{
+    if (tp.tape_bf <= 0.0f || !tp.len) return;
+    float beats = (float)tp.len / tp.tape_bf;
+    if (fabsf(beats - floorf(beats + 0.5f)) < 0.02f) return;
+    float first = fmodf(4.0f - tp.tape_g0, 4.0f) * tp.tape_bf;          // frame of the first bar line
+    int bars = (int)(((float)tp.len - first) / (4.0f * tp.tape_bf));
+    if (bars < 1) { first = 0.0f; bars = (int)((float)tp.len / (4.0f * tp.tape_bf)); }
+    if (bars < 1) return;
+    tp.in_pt = (uint32_t)(first + 0.5f);
+    tp.out_pt = (uint32_t)(first + (float)bars * 4.0f * tp.tape_bf + 0.5f);
+    if (tp.out_pt > tp.len) tp.out_pt = tp.len;
+}
+
 int tape_loop_beats(void)
 {
     return (tp.tape_bf > 0.0f && tp.len) ? (int)((float)tp.len / tp.tape_bf + 0.5f) : 0;
@@ -956,6 +980,9 @@ void tape_set_loop_beats(int n)
     if (n > 512) n = 512;
     tp.tape_bf = (float)tp.len / (float)n;
     tp.stamp_src = TPS_GUESS;
+    strlcpy(tp.lb_id, tp.restore_id, sizeof(tp.lb_id));   // remembered for this sample (autosave)
+    tp.lb_bf = tp.tape_bf;
+    machine_state_dirty();
 }
 
 static worker_t s_an;
@@ -974,6 +1001,7 @@ static void tape_tempo_task(void *pv)
         tp.tape_g0 = (float)fmod(4.0 - fmod(g, 4.0), 4.0);
         tp.tape_bf = bf;
         tp.stamp_src = TPS_FOUND;
+        tape_window_to_bars();
         // cache it the way the Deck does, so the next load (here or on a Deck) has it
         char jp[64];
         sample_resolve_aux(s_an_id, ".JSN", jp, sizeof(jp));
@@ -1514,6 +1542,9 @@ static cJSON *tape_preset_save(void)
     cJSON_AddNumberToObject(o, "fxr2", tp.fx_route);  // FX route; absent in old presets = PRE
     cJSON_AddBoolToObject(o, "osht", tp.play_oneshot);
     cJSON_AddNumberToObject(o, "ptm", tp.play_trig);
+    cJSON_AddStringToObject(o, "lbid", tp.lb_id);
+    cJSON_AddNumberToObject(o, "lbf", tp.lb_bf);
+    cJSON_AddNumberToObject(o, "win", (double)(tp.out_pt - tp.in_pt) / (tp.tape_bf > 0 ? tp.tape_bf : 1.0f));   // read-only: window, in beats
     cJSON_AddNumberToObject(o, "lbt", tape_loop_beats());        // read-only: beats in the tape by its stamp
     cJSON_AddNumberToObject(o, "ssrc", tp.stamp_src);
     cJSON_AddNumberToObject(o, "tan", tp.an_state == TPA_RUN ? tp.an_progress : -tp.an_state);
@@ -1557,6 +1588,8 @@ static void tape_preset_load(const cJSON *node)
         tp.fx_route = (j->valueint >= 0 && j->valueint < TPFX_N) ? j->valueint : TPFX_PRE;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "osht")) && cJSON_IsBool(j))   tp.play_oneshot = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "ptm")) && cJSON_IsNumber(j) && j->valueint >= 0 && j->valueint < TPT_N) tp.play_trig = (int8_t)j->valueint;
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "lbid")) && cJSON_IsString(j)) strlcpy(tp.lb_id, j->valuestring, sizeof(tp.lb_id));
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "lbf")) && cJSON_IsNumber(j)) tp.lb_bf = (float)j->valuedouble;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "setbeats")) && cJSON_IsNumber(j)) tape_set_loop_beats(j->valueint);   // remote: the tape is n beats
 }
 
