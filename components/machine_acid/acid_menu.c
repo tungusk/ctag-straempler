@@ -53,6 +53,60 @@ static void draw_strip(void)
 }
 static unsigned s_hdr_sig = ~0u, s_line_sig[AC_VOICES];
 
+// THE CURSOR. Like the drum grid, it sits either on a LABEL (turn = next label)
+// or on a step of that label's row (turn = along the row; off either end comes
+// back out). Labels, top to bottom: the pattern tag (when a host has patterns),
+// then for each line its name (press = a new generated line), NT (the notes:
+// press a step, then turn = pitch, down through TIE to REST), AC and SL (press
+// a step = accent / slide on or off).
+enum { ROW_NAME = 0, ROW_NT, ROW_AC, ROW_SL, ROWS };
+static int s_stop = 1;          // 0 = pattern tag, then 1 + line * ROWS + row
+static int s_step = -1;         // -1 = on the label
+static bool s_nedit, s_pedit;   // turning changes the step's pitch / the pattern
+static int stop_line(void) { return s_stop < 1 ? ac.sel : (s_stop - 1) / ROWS; }
+static int stop_row(void)  { return s_stop < 1 ? -1 : (s_stop - 1) % ROWS; }
+
+// the pitches a step can take: the line's scale across its octave range, as the
+// generator would choose from
+static int note_set(int v, uint8_t *out)
+{
+    static const int8_t deg[TB3PO_NSCALES][8] = {      // tb3po.c's SCALES, same order; -1 ends
+        {0, 2, 3, 5, 7, 8, 10, -1}, {0, 1, 3, 5, 7, 8, 10, -1}, {0, 2, 3, 5, 7, 8, 11, -1},
+        {0, 3, 5, 7, 10, -1},       {0, 2, 3, 5, 7, 9, 10, -1}, {0, 2, 4, 5, 7, 9, 11, -1},
+    };
+    const tb3po_cfg_t *g = &ac.line[v].gen;
+    const int8_t *d = deg[g->scale < TB3PO_NSCALES ? g->scale : 0];
+    int range = g->oct_range < 1 ? 1 : g->oct_range > 3 ? 3 : g->oct_range, n = 0;
+    int base = 12 * (g->base_oct + 1) + g->root;
+    for (int o = 0; o < range; o++)
+        for (int i = 0; d[i] >= 0; i++) { int x = base + d[i] + 12 * o; if (x >= 0 && x <= 127) out[n++] = (uint8_t)x; }
+    if (base + 12 * range <= 127) out[n++] = (uint8_t)(base + 12 * range);       // the top root
+    return n;
+}
+
+// turn on a step in pitch edit: REST < TIE < the scale's notes, low to high
+static void note_turn(int v, int step, int dir)
+{
+    uint8_t set[24];
+    int n = note_set(v, set);
+    bstep_t *st = &ac.line[v].step[step];
+    int g = bstep_gate(st), idx;
+    if (g == G_REST) idx = 0;
+    else if (g == G_TIE) idx = 1;
+    else {
+        int best = 0, bd = 999;
+        for (int i = 0; i < n; i++) { int e = (int)set[i] - (int)st->note; if (e < 0) e = -e; if (e < bd) { bd = e; best = i; } }
+        idx = best + 2;
+    }
+    idx += dir;
+    if (idx < 0) idx = 0;
+    if (idx > n + 1) idx = n + 1;
+    if (idx == 0)      st->flags = (uint8_t)((st->flags & ~BS_GATE_MASK) | G_REST);
+    else if (idx == 1) st->flags = (uint8_t)((st->flags & ~BS_GATE_MASK) | G_TIE);
+    else { st->note = set[idx - 2]; st->flags = (uint8_t)((st->flags & ~BS_GATE_MASK) | G_NOTE); }
+    machine_state_dirty();
+}
+
 static unsigned line_sig(int v)
 {
     unsigned h = ac.line[v].gen.seed * 31u + (ac.mute[v] ? 7u : 0u) + (v == ac.sel ? 3u : 0u);
@@ -125,8 +179,27 @@ static void draw_lane(int v)
         }
     }
     TFT_setFont(DEF_SMALL_FONT, NULL);
-    _bg = bgc; _fg = acc_c; TFT_print("AC", 8, ya - 3);
-    _fg = sld_c; TFT_print("SL", 8, ys - 2);
+    // row labels; the one under the cursor is inverted, and a step under the
+    // cursor gets a frame (green while its pitch is being turned)
+    const bool mine = s_stop >= 1 && stop_line() == v;
+    const int row = mine ? stop_row() : -1;
+    const color_t nt_c = sel ? (color_t){200, 205, 215} : (color_t){100, 103, 110};
+    struct { const char *t; int y; color_t c; int r; } lab[3] = {
+        { "NT", y0 + ROLL_H / 2 - 2, nt_c, ROW_NT }, { "AC", ya - 3, acc_c, ROW_AC }, { "SL", ys - 2, sld_c, ROW_SL } };
+    for (int i = 0; i < 3; i++) {
+        bool on = row == lab[i].r && s_step < 0;
+        if (on) { TFT_fillRect(6, lab[i].y - 1, 18, 11, lab[i].c); _bg = lab[i].c; _fg = TFT_BLACK; }
+        else    { _bg = bgc; _fg = lab[i].c; }
+        TFT_print((char *)lab[i].t, 8, lab[i].y);
+    }
+    _bg = bgc;
+    if (mine && s_step >= 0) {
+        int x = GX + s_step * CW;
+        color_t cc = s_nedit ? (color_t){40, 220, 100} : TFT_WHITE;
+        if (row == ROW_NT)      { TFT_drawRect(x - 1, y0 + 1, CW, ROLL_H, cc); if (s_nedit) TFT_drawRect(x, y0 + 2, CW - 2, ROLL_H - 2, cc); }
+        else if (row == ROW_AC) TFT_drawRect(x + 2, ya - 2, 12, ROW_H + 2, cc);
+        else if (row == ROW_SL) TFT_drawRect(x + 2, ys - 1, 12, ROW_H, cc);
+    }
     TFT_setFont(DEFAULT_FONT, NULL);
     s_line_sig[v] = line_sig(v);
 }
@@ -146,7 +219,7 @@ static void draw_header(bool force)
     bool lk = c->clk.locked && clock_core_src() != CLK_SRC_OFF;
     int bpm = lk ? (int)(clock_core_beat_bpm() + 0.5f) : 0;
     const tb3po_cfg_t *g = &ac.line[ac.sel].gen;
-    unsigned sig = (ac.run ? 1u : 0u) | (lk ? 2u : 0u) | ((unsigned)bpm << 2) | ((unsigned)g->root << 12) | ((unsigned)g->scale << 16) | ((unsigned)ac.sel << 20) | ((unsigned)(uint8_t)ac.host_tag[1] << 21) | ((unsigned)(uint8_t)ac.host_tag[3] << 25);
+    unsigned sig = (ac.run ? 1u : 0u) | (lk ? 2u : 0u) | ((unsigned)bpm << 2) | ((unsigned)g->root << 12) | ((unsigned)g->scale << 16) | ((unsigned)ac.sel << 20) | (s_stop == 0 ? 0x40000000u : 0u) | (s_pedit ? 0x80000000u : 0u) | ((unsigned)(uint8_t)ac.host_tag[1] << 21) | ((unsigned)(uint8_t)ac.host_tag[3] << 25);
     if (!force && sig == s_hdr_sig) return;
     s_hdr_sig = sig;
     TFT_setFont(DEF_SMALL_FONT, NULL);
@@ -154,8 +227,16 @@ static void draw_header(bool force)
     TFT_fillRect(0, 0, _width, LANE_Y0 - 8, _bg);
     char b[56];
     _fg = TFT_WHITE;
-    snprintf(b, sizeof(b), "Acid  %s: %s %s  %s", ac.sel ? "B" : "A", k_notes[g->root % 12], TB3PO_SCALE_NAMES[g->scale % TB3PO_NSCALES], ac.host_tag);
+    snprintf(b, sizeof(b), "Acid  %s: %s %s", ac.sel ? "B" : "A", k_notes[g->root % 12], TB3PO_SCALE_NAMES[g->scale % TB3PO_NSCALES]);
     TFT_print(b, 4, 2);
+    if (ac.host_tag[0]) {                      // the pattern tag: white under the cursor, green while turning
+        int x = 4 + TFT_getStringWidth(b) + 10, w = TFT_getStringWidth(ac.host_tag) + 8;
+        color_t bg = s_stop != 0 ? TFT_BLACK : s_pedit ? (color_t){40, 200, 90} : TFT_WHITE;
+        TFT_fillRect(x - 4, 0, w, LANE_Y0 - 9, bg);
+        _bg = bg; _fg = s_stop == 0 ? TFT_BLACK : (color_t){170, 175, 190};
+        TFT_print(ac.host_tag, x, 2);
+        _bg = TFT_BLACK;
+    }
     if (!ac.run)      { _fg = (color_t){140, 145, 160}; snprintf(b, sizeof(b), "STOP"); }
     else if (!lk)     { _fg = (color_t){230, 170, 40};  snprintf(b, sizeof(b), "no clock"); }
     else              { _fg = (color_t){40, 200, 90};   snprintf(b, sizeof(b), "RUN  %d", bpm); }
@@ -180,12 +261,46 @@ static int acid_live_handler(int it_id, int event, void *ev_data)
 {
     (void)it_id; (void)ev_data;
     switch (event) {
-        case EV_ENTERED_MENU: ac.focus_seq++; live_full_redraw(); break;
-        case EV_FWD: case EV_BWD:
-            ac.sel ^= 1;
+        case EV_ENTERED_MENU:
+            ac.focus_seq++;
+            if (s_stop == 0 && !ac.host_pat_adj) s_stop = 1;
+            if (s_stop >= 1) ac.sel = stop_line();
+            s_nedit = s_pedit = false;
+            live_full_redraw(); break;
+        case EV_FWD: case EV_BWD: {
+            int dir = event == EV_FWD ? 1 : -1;
+            if (s_stop == 0 && s_pedit) { if (ac.host_pat_adj) ac.host_pat_adj(dir); draw_header(true); break; }
+            if (s_step >= 0 && s_nedit) { note_turn(stop_line(), s_step, dir); draw_lane(stop_line()); break; }
+            if (s_step >= 0) {                              // along the row; off either end = back to the label
+                int ns = s_step + dir;
+                s_step = (ns < 0 || ns >= AC_STEPS) ? -1 : ns;
+                draw_lane(stop_line());
+                break;
+            }
+            int lo = ac.host_pat_adj ? 0 : 1, n = 1 + AC_VOICES * ROWS;
+            s_stop += dir;
+            if (s_stop < lo) s_stop = n - 1; else if (s_stop >= n) s_stop = lo;
+            s_pedit = false;
+            if (s_stop >= 1) ac.sel = stop_line();
             draw_lane(0); draw_lane(1); draw_header(true); draw_strip();
             break;
-        case EV_SHORT_PRESS: ac_new_line(ac.sel); break;      // the lane repaints when the line changes
+        }
+        case EV_SHORT_PRESS: {
+            int v = stop_line(), row = stop_row();
+            if (s_stop == 0) { s_pedit = !s_pedit; draw_header(true); break; }
+            if (s_step < 0) {
+                if (row == ROW_NAME) { ac_new_line(v); break; }     // the lane repaints when the line changes
+                s_step = 0; s_nedit = false; draw_lane(v); break;
+            }
+            bstep_t *st = &ac.line[v].step[s_step];
+            if (row == ROW_NT) s_nedit = !s_nedit;
+            else if (bstep_gate(st) != G_REST) {            // flags mean nothing on a rest
+                st->flags ^= (row == ROW_AC) ? BS_ACCENT : BS_SLIDE;
+                machine_state_dirty();
+            }
+            draw_lane(v);
+            break;
+        }
         case EV_TIMER_REPEATING_FAST:
         case EV_TIMER_REPEATING_SLOW:
             for (int v = 0; v < AC_VOICES; v++) if (line_sig(v) != s_line_sig[v]) draw_lane(v);

@@ -71,6 +71,7 @@ static esp_err_t groove_start(void)
     master_set(&gv.mst, MST_LIMIT, 0);          // the rack's soft limiter follows; this one costs a look-ahead
     master_set(&gv.mst, MST_PUMPSRC, PUMP_BOTH);
     for (int i = 0; i < MST_NPARAMS; i++) gv.mst_want[i] = -1;
+    bt.host_pat_adj = ac.host_pat_adj = gv_pat_adj;      // the P tag on the drum and 303 pages
     gv_pat_tag();
     gv.up = true;
     {   // where the engines' state landed: I = internal RAM, P = PSRAM (slow for per-sample DSP)

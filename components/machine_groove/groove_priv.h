@@ -58,3 +58,8 @@ void gv_pat_block(void);
 void gv_pat_tag(void);
 void gv_pat_save(cJSON *o);
 void gv_pat_load(const cJSON *node);
+void gv_pat_adj(int dir);
+void gv_pat_copy(void);
+void gv_pat_paste(void);
+void gv_pat_clear(void);
+int  gv_pat_clip(void);            // the slot the clipboard was copied from, -1 = empty

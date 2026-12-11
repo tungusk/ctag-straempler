@@ -55,6 +55,35 @@ void gv_pat_block(void)
     machine_state_dirty();
 }
 
+// turn on a pattern control (hub row, or the tag on the drum / 303 page): asks for
+// the neighbouring pattern; the change lands on the bar line (at once when stopped)
+void gv_pat_adj(int dir)
+{
+    int p = (gv.pat_next >= 0 ? gv.pat_next : gv.pat_cur) + dir;
+    gv.pat_next = (int8_t)(p < 0 ? 0 : p >= GV_PATS ? GV_PATS - 1 : p);
+    gv_pat_tag();
+}
+
+// copy / paste / clear act on the pattern PLAYING (UI task; whole rows and bytes,
+// as the page editors write them)
+static gv_pat_t s_clip;
+static int8_t s_clip_from = -1;
+int  gv_pat_clip(void) { return s_clip_from; }
+void gv_pat_copy(void) { park(&s_clip); s_clip_from = gv.pat_cur; }
+void gv_pat_paste(void)
+{
+    if (s_clip_from < 0) return;
+    unpark(&s_clip);
+    bt.redraw_seq++; machine_state_dirty();
+}
+void gv_pat_clear(void)
+{
+    memset(bt.on, 0, sizeof(bt.on)); memset(bt.acc, 0, sizeof(bt.acc));
+    for (int v = 0; v < 2; v++)
+        for (int s = 0; s < 16; s++) ac.line[v].step[s].flags = G_REST;
+    bt.redraw_seq++; machine_state_dirty();
+}
+
 // ---- preset: one hex string a slot (a cJSON number array of ~300 values a slot
 // would take tens of KB of internal heap at every autosave) -------------------
 #define PAT_HEX (BT_KITS * BT_TRACKS * 8 + 2 * 16 * 4)

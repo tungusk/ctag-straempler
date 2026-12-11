@@ -59,6 +59,8 @@ typedef struct {
     int8_t swing_off;               // added to swing (CV), result clamped 0..100
     volatile uint8_t kick_seq;      // bumped when the BD fires; kick_vel = its velocity (a host's pump key)
     float kick_vel;
+    void (*host_pat_adj)(int dir);  // a host with patterns: the header tag is a cursor stop, turn = this
+    bool cur_hdr, pat_edit;         // UI: cursor on the header tag / turning changes the pattern
     char host_tag[12];              // shown after the kit name in the Live header ("P3")
     volatile uint32_t redraw_seq;   // a host changed the pattern under the page: repaint the grid
     volatile uint32_t focus_seq;    // bumped when one of this machine's pages is entered (a host reads it)

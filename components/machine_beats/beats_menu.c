@@ -47,7 +47,7 @@ static void draw_cell(int t, int s)
     else                    f = (color_t){30, 31, 35};
     TFT_fillRect(x + 2, y + 2, CW - 4, RH - 4, f);
     if (bt.acc[kit][t] & m) TFT_fillRect(x + 5, y + 5, CW - 10, RH - 10, c);   // accent: white ring, track core
-    bool cur = (t == bt.cur_track && s == bt.cur_step);
+    bool cur = (t == bt.cur_track && s == bt.cur_step) && !bt.cur_hdr;
     TFT_drawRect(x, y, CW, RH, cur ? TFT_WHITE : TFT_BLACK);
 }
 
@@ -55,7 +55,7 @@ static void draw_label(int t)
 {
     TFT_setFont(DEF_SMALL_FONT, NULL);
     _bg = TFT_BLACK;
-    bool here = (t == bt.cur_track), pick = here && bt.cur_step < 0;
+    bool here = (t == bt.cur_track) && !bt.cur_hdr, pick = here && bt.cur_step < 0;
     _bg = pick ? k_track_col[t] : TFT_BLACK;
     _fg = pick ? TFT_BLACK : here ? TFT_WHITE : k_track_col[t];
     TFT_fillRect(0, GY + t * RH, GX - 2, RH, _bg);
@@ -110,13 +110,33 @@ static void draw_strip(void)
     kstrip_draw(&s_strip, STRIP_Y, c, k_track_col[t]);
 }
 
+// "Beats 909  P1": the pattern tag is a cursor stop when a host has patterns —
+// white when the cursor is on it, green while a turn changes the pattern
+static void draw_title(void)
+{
+    TFT_setFont(DEF_SMALL_FONT, NULL);
+    _bg = TFT_BLACK; _fg = TFT_WHITE;
+    TFT_fillRect(0, 0, 170, GY - 6, TFT_BLACK);
+    char h[24]; snprintf(h, sizeof(h), "Beats %s", bt_kit_name(bt.kit));
+    TFT_print(h, 4, 2);
+    if (bt.host_tag[0]) {
+        int x = 4 + TFT_getStringWidth(h) + 10, w = TFT_getStringWidth(bt.host_tag) + 8;
+        color_t bg = !bt.cur_hdr ? TFT_BLACK : bt.pat_edit ? (color_t){40, 200, 90} : TFT_WHITE;
+        TFT_fillRect(x - 4, 0, w, GY - 7, bg);
+        _bg = bg; _fg = bt.cur_hdr ? TFT_BLACK : (color_t){170, 175, 190};
+        TFT_print(bt.host_tag, x, 2);
+        _bg = TFT_BLACK;
+    }
+    TFT_setFont(DEFAULT_FONT, NULL);
+}
+
 static void live_full_redraw(void)
 {
     TFT_resetclipwin();
     TFT_fillScreen(TFT_BLACK);
+    draw_title();
     TFT_setFont(DEF_SMALL_FONT, NULL);
     _bg = TFT_BLACK; _fg = TFT_WHITE;
-    { char h[32]; snprintf(h, sizeof(h), "Beats %s  %s", bt_kit_name(bt.kit), bt.host_tag); TFT_print(h, 4, 2); }
     for (int s = 0; s < BT_STEPS; s++) TFT_fillRect(GX + s * CW + 2, GY - 5, CW - 4, 3, (color_t){30, 31, 35});
     for (int t = 0; t < BT_TRACKS; t++) {
         draw_label(t);
@@ -137,6 +157,19 @@ static void live_full_redraw(void)
 static void move_cursor(int dir)
 {
     int ot = bt.cur_track, os = bt.cur_step;
+    if (bt.cur_hdr) {                              // on the pattern tag
+        if (bt.pat_edit) { if (bt.host_pat_adj) bt.host_pat_adj(dir); draw_title(); return; }
+        bt.cur_hdr = false;
+        bt.cur_track = bt.edit_track = dir > 0 ? 0 : BT_TRACKS - 1;
+        bt.cur_step = -1;
+        draw_title(); draw_label(bt.cur_track); draw_strip();
+        return;
+    }
+    if (os < 0 && bt.host_pat_adj && ((dir < 0 && ot == 0) || (dir > 0 && ot == BT_TRACKS - 1))) {
+        bt.cur_hdr = true; bt.pat_edit = false;    // off either end of the track list: the pattern tag
+        draw_label(ot); draw_title();
+        return;
+    }
     if (os < 0) {
         bt.cur_track = (ot + dir + BT_TRACKS) % BT_TRACKS;
         bt.edit_track = bt.cur_track;
@@ -159,6 +192,7 @@ static int beats_live_handler(int it_id, int event, void *ev_data)
         case EV_BWD: move_cursor(-1); break;
         case EV_SHORT_PRESS: {
             int t = bt.cur_track;
+            if (bt.cur_hdr) { bt.pat_edit = !bt.pat_edit; draw_title(); break; }
             if (bt.cur_step < 0) { bt.cur_step = 0; draw_label(t); draw_cell(t, 0); break; }
             uint16_t m = (uint16_t)(1u << bt.cur_step);
             uint16_t *on = &bt.on[bt.kit][t], *acc = &bt.acc[bt.kit][t];

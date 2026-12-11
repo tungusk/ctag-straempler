@@ -35,6 +35,7 @@ typedef struct {
     int sel;                        // UI: selected voice
     float peak;
     bool host_tr2_off;              // a host has TR2 for something else right now
+    void (*host_pat_adj)(int dir);  // a host with patterns: the header tag is a cursor stop, turn = this
     char host_tag[12];              // shown in the Live header ("P3")
     bool silent;                    // a host switched the part off: every line rests, nothing renders
     int8_t ext_off[AC_VOICES][4];   // a host's CV offsets onto Cutoff / Reso / EnvMod / Decay, in pot units
