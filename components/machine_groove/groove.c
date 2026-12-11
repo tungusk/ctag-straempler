@@ -45,6 +45,12 @@ static const struct { uint8_t d; const char *trk, *pot; } k_drum_dest[BT_MODS] =
     { GC_HAT_DEC, "CH", "Decay" }, { GC_HAT_DEC, "OH", "Decay" }, { GC_HAT_DEC, "", "" },
 };
 
+static void gv_drum_step(int step, long idx)             // audio task, from the drum sequencer
+{
+    if (!gv.dsrc) return;
+    if (step < 0) gv_loop_cut(); else gv_loop_step(gv.dsrc - 1, (uint32_t)(idx >> 4), step);
+}
+
 static esp_err_t groove_start(void)
 {
     memset(&gv, 0, sizeof(gv));
@@ -53,6 +59,8 @@ static esp_err_t groove_start(void)
     e = machine_acid.start();
     if (e != ESP_OK) { machine_beats.stop(); return e; }
     gv.cv_beat = -1;
+    bt.host_step = gv_drum_step;
+    ac.drop[0] = ac.drop[1] = 35;              // off-beat chance: on in Groove (the plain Acid engine repeats exactly)
     gv_sfx_init();
     ac.mute[1] = true;                         // one line; B is still there in Acid Setup
     bt.long_target = M_ACID_LIVE;
@@ -91,8 +99,10 @@ static esp_err_t groove_start(void)
 static void groove_stop(void)
 {
     gv.up = false;
+    bt.host_step = NULL; bt.host_noseq = 0;
     machine_acid.stop();
     machine_beats.stop();
+    for (int i = 0; i < GV_LOOPS; i++) gv_loop_unload(i);
 }
 
 static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_BLOCK], const machine_io_t *io)
@@ -201,7 +211,14 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     ac.silent = !gv.part_on[1];
     float l[N], r[N], mix[N];
     int64_t t1 = GV_T();
+    bt.host_noseq = gv.dsrc && gv_loop_ok(gv.dsrc - 1);
     bt_engine_block(l, r, io, true, gv.focus == GV_F_DRUMS);   // TR1 = run/stop, taken by the drums...
+    {   // a sampled loop in place of the kit (it goes through the arranger's highpass with the drums)
+        if (!bt.host_noseq || !bt.run || bt.silent) gv_loop_cut();
+        float lp[N];
+        memset(lp, 0, sizeof(lp));
+        if (gv_loop_render(lp, N)) for (int f = 0; f < N; f++) { const float x = lp[f] * 26000.0f; l[f] += x; r[f] += x; }
+    }
     if (gv.dhp_a > 0.0f) {                                     // the arranger's build: the drums lose their bottom
         const float a = gv.dhp_a;
         float zl = gv.dhp_z[0], zr = gv.dhp_z[1];
@@ -213,7 +230,7 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     // the 303 oversamples unless that would run the loop late: drive on, or both
     // lines playing (measured 12-10: full + drive 613 us = late, lite + drive 540)
     // (with the drums switched off there is room for everything at full quality)
-    if (gv.lite_auto) ac.lite = gv.part_on[0] && (ac.pot[0][8] > 0 || ac.pot[1][8] > 0 || ac.eng[0] == AC_ENG_MOD || ac.eng[1] == AC_ENG_MOD || !ac.mute[1]);
+    if (gv.lite_auto) ac.lite = gv.part_on[0] && (ac.pot[0][8] > 0 || ac.pot[1][8] > 0 || !ac.mute[1]);
     ac.swing = (uint8_t)BT_SWING_EFF();
     // the two lines have a fader each (square law, 100 = unity); the 303 bus itself is at unity
     ac.host_gain_on = true;
@@ -301,6 +318,8 @@ static cJSON *groove_preset_save(void)
     cJSON_AddNumberToObject(o, "bdens", gv.beat_dens);
     { int t[MST_NPARAMS]; for (int i = 0; i < MST_NPARAMS; i++) t[i] = gv.mst_want[i] >= 0 ? gv.mst_want[i] : gv.mst.pot[i]; cJSON_AddItemToObject(o, "mst", cJSON_CreateIntArray(t, MST_NPARAMS)); }
     gv_pat_save(o);
+    { cJSON *la = cJSON_AddArrayToObject(o, "loops"); for (int i = 0; i < GV_LOOPS; i++) cJSON_AddItemToArray(la, cJSON_CreateString(gv_loop_name(i))); }
+    cJSON_AddNumberToObject(o, "dsrc", gv.dsrc);
     cJSON_AddBoolToObject(o, "don", gv.part_on[0]);
     cJSON_AddBoolToObject(o, "aon", gv.part_on[1]);
     cvmtx_save(&gv.cmtx, o);
@@ -356,6 +375,12 @@ static void groove_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "patpaste")) && cJSON_IsTrue(j)) gv_pat_paste();
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "patclear")) && cJSON_IsTrue(j)) gv_pat_clear();
     gv_pat_load(node);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "loops")) && cJSON_IsArray(j))
+        for (int i = 0; i < GV_LOOPS; i++) {
+            const cJSON *e = cJSON_GetArrayItem(j, i);
+            if (cJSON_IsString(e) && strcmp(e->valuestring, gv_loop_name(i))) gv_loop_load(i, e->valuestring);
+        }
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "dsrc")) && cJSON_IsNumber(j)) gv.dsrc = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > GV_LOOPS ? GV_LOOPS : j->valueint);
     gv.mod_kit = -1;
     cvmtx_rearm(&gv.mtx);
 }

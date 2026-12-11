@@ -201,11 +201,13 @@ static void bt_fill(int kit, int step)
     if (kit) drum909_trigger(bt.k909, t, vel); else drum808_trigger(bt.k808, t, vel);
 }
 
-static void bt_fire(int kit, int step)
+static void bt_fire(int kit, int step, long idx)
 {
     uint16_t m = (uint16_t)(1u << step);
-    if (bt.host_cut_from && step >= bt.host_cut_from) { bt.step = step; return; }
+    if (bt.host_cut_from && step >= bt.host_cut_from) { bt.step = step; if (bt.host_step) bt.host_step(-1, idx); return; }
+    if (bt.host_step) bt.host_step(step, idx);
     bt_fill(kit, step);
+    if (bt.host_noseq) { bt.step = step; return; }
     const uint8_t (*const k_tier)[BT_TRACKS] = bt_tier;
     const uint8_t shed = bt.shed;
     for (int t = 0; t < BT_TRACKS; t++) {
@@ -337,7 +339,7 @@ void bt_engine_block(float *l, float *r, const machine_io_t *io, bool tr1, bool 
             bt.last_idx = idx;
             if (bt.silent) { bt.step = (int)(((idx % BT_STEPS) + BT_STEPS) % BT_STEPS); continue; }
             if (f > done) { bt_render(kit, l + done, r + done, rev + done, dly + done, f - done); done = f; }
-            bt_fire(kit, (int)(((idx % BT_STEPS) + BT_STEPS) % BT_STEPS));
+            bt_fire(kit, (int)(((idx % BT_STEPS) + BT_STEPS) % BT_STEPS), (long)idx);
         }
     } else {
         bt.have_idx = false;

@@ -17,6 +17,7 @@ static void park(gv_pat_t *p)                  // the playing pattern -> a slot
     memcpy(p->on, bt.on, sizeof(p->on)); memcpy(p->acc, bt.acc, sizeof(p->acc));
     for (int v = 0; v < 2; v++) memcpy(p->st[v], ac.line[v].step, sizeof(p->st[v]));
     for (int v = 0; v < 2; v++) p->voice[v] = (uint8_t)((ac.eng[v] & 1) | ((ac.pseq[v] & 3) << 1) | ((ac.eng[v] & 2) << 2) | ((ac.pbars[v] & 15) << 4));   // eng: bits 0 and 3
+    p->dsrc = gv.dsrc;
     p->used = true;
 }
 
@@ -29,6 +30,7 @@ static void unpark(const gv_pat_t *p)          // a slot -> the engines
         ac.eng[v] = (uint8_t)((p->voice[v] & 1) | ((p->voice[v] >> 2) & 2)); ac.pseq[v] = (uint8_t)(((p->voice[v] >> 1) & 3) % AC_PS_N);
         if (p->voice[v] >> 4) ac.pbars[v] = (uint8_t)(p->voice[v] >> 4);
     }
+    gv.dsrc = p->dsrc <= GV_LOOPS ? p->dsrc : 0;
 }
 
 // The arranger's sections are not all one length: like a record, the intro, the
@@ -122,7 +124,7 @@ void gv_pat_block(void)
             const int rise = SC_E(nx) - SC_E(sc);
             const bool last = (gv.arr_count % pl) == pl - 1, pat_end = ph == 3;
             const unsigned turn = (unsigned)(pat * 4 + ph) * 2654435761u >> 30;       // 0..3, fixed for this phrase
-            bt.host_fill = 0; bt.host_cut_from = 0; gv.arr_hp0 = gv.arr_hp1 = 0.0f;
+            bt.host_fill = 0; bt.host_cut_from = 0; gv.arr_hp0 = gv.arr_hp1 = 0.0f; ac.host_fill = 0;
             // PUNCTUATION (groove_sfx.c). This runs as the bar's last 16th fires, so "the one" is a step away.
             const int sf = ac.step_frames > 100 ? ac.step_frames : 5000, bar_f = sf * 16;
             gv_sfx_tempo(sf);
@@ -148,6 +150,9 @@ void gv_pat_block(void)
                 gv.arr_hp0 = 0.0f; gv.arr_hp1 = 0.5f;                         // the first half of a two-bar climb
                 if (!gv.sfx_off) gv_sfx_riser(sf + bar_f * 2);
             }
+            // the 303 joins some of the fills: the big ones, and every other small one
+            if (bt.host_fill && (big_up || (turn & 1))) ac.host_fill = bt.host_fill;
+            ac.host_fill_var = (uint8_t)(turn + gv.arr_track);
             bt.host_fill_var = (uint8_t)((unsigned)(pat * 4 + ph) * 2654435761u >> 29);   // one of eight, fixed for this phrase
             if (!gv.sfx_off) {
                 const bool quiet = !(sc & K);
@@ -169,7 +174,7 @@ void gv_pat_block(void)
             ac.host_mute = (uint8_t)((sc & A ? 0 : 1) | (sc & B ? 0 : 2));
         }
     } else {
-        bt.host_skip = 0; bt.host_fill = 0; bt.host_cut_from = 0; gv.arr_hp0 = gv.arr_hp1 = 0.0f; gv.arr_hit = 0; ac.host_mute = 0; gv.arr_count = 0; gv.arr_total = 0; gv.arr_track = 0; s_home.have = false;
+        bt.host_skip = 0; bt.host_fill = 0; bt.host_cut_from = 0; gv.arr_hp0 = gv.arr_hp1 = 0.0f; gv.arr_hit = 0; ac.host_mute = 0; ac.host_fill = 0; gv.arr_count = 0; gv.arr_total = 0; gv.arr_track = 0; s_home.have = false;
         arr_voices(-1);                          // a pad a peak borrowed goes back
         if (next < 0 && bar_end && gv.chain_len > 1) next = (gv.pat_cur + 1) % gv.chain_len;
     }
@@ -192,7 +197,10 @@ void gv_pat_block(void)
     else if (gv.arr_bars) {
         // under the arranger a record keeps its beat: the drums and the lines carry
         // on into the new section, and the second half (main 2) brings a new 303 line
-        if (next == 4) for (int v = 0; v < 2; v++) if (!AC_IS_PAD(ac.eng[v])) ac_new_line(v);
+        // (12-11, Arlo: "it seems to not refresh the acid that often": also one line at the break and at each peak)
+        if (next == 4) { for (int v = 0; v < 2; v++) if (!AC_IS_PAD(ac.eng[v])) ac_new_line(v); }
+        else if (next == 2 || next == 6) { const int v = (!AC_IS_PAD(ac.eng[1]) && !ac.mute[1] && next == 2) ? 1 : 0; if (!AC_IS_PAD(ac.eng[v])) ac_new_line(v); }
+        else if (next == 3 && !AC_IS_PAD(ac.eng[0])) ac_new_line(0);
     }
     else gv_bank_load((next * 3 + 1) % gv_bank_n());
     gv_bank_tag();
@@ -294,7 +302,7 @@ void gv_pat_clear(void)
 
 // ---- preset: one hex string a slot (a cJSON number array of ~300 values a slot
 // would take tens of KB of internal heap at every autosave) -------------------
-#define PAT_HEX (BT_KITS * BT_TRACKS * 8 + 2 * 16 * 4)
+#define PAT_HEX (BT_KITS * BT_TRACKS * 8 + 2 * 16 * 4 + 4 + 2)      // grids, lines, voices, drum source
 static const char k_hex[] = "0123456789abcdef";
 static char *put(char *o, unsigned v, int nib) { for (int i = nib - 1; i >= 0; i--) *o++ = k_hex[(v >> (4 * i)) & 15u]; return o; }
 static int hexv(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; }
@@ -323,6 +331,7 @@ void gv_pat_save(cJSON *o)
         for (int k = 0; k < BT_KITS; k++) for (int t = 0; t < BT_TRACKS; t++) { w = put(w, p->on[k][t], 4); w = put(w, p->acc[k][t], 4); }
         for (int v = 0; v < 2; v++) for (int s = 0; s < 16; s++) { w = put(w, p->st[v][s].note, 2); w = put(w, p->st[v][s].flags, 2); }
         for (int v = 0; v < 2; v++) w = put(w, p->voice[v], 2);
+        w = put(w, p->dsrc, 2);
         *w = 0;
         cJSON_AddItemToArray(arr, cJSON_CreateString(buf));
     }
@@ -346,13 +355,14 @@ void gv_pat_load(const cJSON *node)
             gv_pat_t p; memset(&p, 0, sizeof(p));
             const char *s = cJSON_IsString(it) ? it->valuestring : NULL;
             const size_t sl = s ? strlen(s) : 0;
-            bool ok = s && (sl == PAT_HEX || sl == PAT_HEX - 4);       // (- 4: before the lines had voices; both 303)
+            bool ok = s && (sl == PAT_HEX || sl == PAT_HEX - 2 || sl == PAT_HEX - 6);       // (- 4: before the lines had voices; both 303)
             unsigned a = 0, b = 0;
             for (int k = 0; ok && k < BT_KITS; k++) for (int t = 0; ok && t < BT_TRACKS; t++) {
                 ok = get(&s, 4, &a) && get(&s, 4, &b); p.on[k][t] = (uint16_t)a; p.acc[k][t] = (uint16_t)b; }
             for (int v = 0; ok && v < 2; v++) for (int st = 0; ok && st < 16; st++) {
                 ok = get(&s, 2, &a) && get(&s, 2, &b); p.st[v][st].note = (uint8_t)a; p.st[v][st].flags = (uint8_t)b; }
-            if (ok && sl == PAT_HEX) for (int v = 0; ok && v < 2; v++) { ok = get(&s, 2, &a); p.voice[v] = (uint8_t)a; }
+            if (ok && sl >= PAT_HEX - 2) for (int v = 0; ok && v < 2; v++) { ok = get(&s, 2, &a); p.voice[v] = (uint8_t)a; }
+            if (ok && sl == PAT_HEX) { ok = get(&s, 2, &a); p.dsrc = (uint8_t)(a <= GV_LOOPS ? a : 0); }
             p.used = ok;
             gv.pat[i] = p;
         }

@@ -11,10 +11,12 @@ enum { GV_F_DRUMS = 0, GV_F_ACID, GV_F_MIX };
 enum { GVM_DRUMS = 0, GVM_ACID, GVM_MASTER, GVM_PUMP, GVM_ACIDB, GVM_N };   // ACID = 303 A; 303 B is last so the knob map and old presets keep their places
 //   // the mixer's faders (Pump = the master's PUMP pot)
 #define GV_PATS 8
+#define GV_LOOPS 4
 typedef struct {
     bool used;
     uint16_t on[BT_KITS][BT_TRACKS], acc[BT_KITS][BT_TRACKS];
     bstep_t st[2][16];
+    uint8_t dsrc;                   // the drums in this pattern: 0 = the kit, 1..GV_LOOPS = that sampled loop (groove_loop.c)
     uint8_t voice[2];               // each line's voice in this pattern: eng | pseq << 1 | pbars << 4 (acid_priv.h)
 } gv_pat_t;
 // the CV matrix's destinations: offsets, live on every page
@@ -43,6 +45,8 @@ typedef struct {
     int8_t mod_kit;                 // the kit the drum destinations were resolved for (-1 = redo)
     // patterns
     gv_pat_t pat[GV_PATS];
+    volatile uint8_t dsrc;          // the playing pattern's drum source (gv_pat_t.dsrc)
+    char loop_want[GV_LOOPS][32];   // the loops a preset names
     int8_t pat_cur, pat_next;       // playing / asked for at the next bar line (-1 = none)
     uint8_t arr_fixed;              // 1 = the arranger repeats one record; 0 = each time round is a new TRACK with a new feel
     uint8_t arr_track;              // times round the arc (0 = the record as written)
@@ -80,6 +84,15 @@ void gv_sfx_boom(int in_frames);
 void gv_sfx_ping(int in_frames, int note);
 void gv_sfx_stop(void);
 bool gv_sfx_render(float *out, int n);
+// sampled loops in place of the drums (groove_loop.c)
+int  gv_loop_load(int i, const char *id);         // UI task; "" = empty the slot
+void gv_loop_unload(int i);
+bool gv_loop_ok(int i);
+const char *gv_loop_name(int i);
+int  gv_loop_bars(int i);
+void gv_loop_step(int i, uint32_t bar, int step);
+void gv_loop_cut(void);
+bool gv_loop_render(float *out, int n);
 void gv_arr_song(void);          // the playing pattern -> a whole record (empties the other slots)
 int  gv_arr_len(int pat);         // bars the arranger gives this pattern
 void gv_pat_save(cJSON *o);

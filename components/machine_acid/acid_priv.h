@@ -16,7 +16,7 @@
 #define AC_POTS   12
 enum { ACM_CUT = 0, ACM_RES, ACM_ENV, ACM_DEC, ACM_PER };      // matrix dests per voice
 #define ACM_N (ACM_PER * AC_VOICES)
-// a line's voice. 303M is the same 303 "modded": square wave, driven, longer slide and accent decay.
+// a line's voice. 303M is the same 303 "modded": square wave, full accent, longer slide and accent decay.
 // GLASS is the pad with its other voicing (pad.h: a two-sine FM pair a voice instead of two saws).
 enum { AC_ENG_303 = 0, AC_ENG_PAD, AC_ENG_MOD, AC_ENG_GLASS, AC_ENG_N };
 #define AC_IS_PAD(e) ((e) == AC_ENG_PAD || (e) == AC_ENG_GLASS)
@@ -32,6 +32,8 @@ typedef struct {
     bool    mute[AC_VOICES];
     uint8_t eng[AC_VOICES];         // the line's voice: AC_ENG_303 / AC_ENG_PAD (pad.h)
     uint8_t pseq[AC_VOICES];        // what a pad line plays: AC_PS_ROOT / AC_PS_PROG / AC_PS_LINE
+    uint8_t drop[AC_VOICES];        // OFF-BEAT CHANCE: about half a 303 line's off-beat notes are "maybe" notes, left out this % of the time
+    uint8_t host_fill, host_fill_var;   // a host asks the 303s for a fill in this bar: 1 = the last beat, 2 = the last half
     uint8_t pbars[AC_VOICES];       // AC_PS_PROG: bars a chord (1, 2, 4, 8)
     pad_t  *pad;                    // AC_VOICES of them, internal RAM
     uint8_t swing;                  // 0..100, as Beats

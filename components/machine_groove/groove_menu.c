@@ -22,16 +22,20 @@
 #include "acid_priv.h"
 #include "knobstrip.h"
 #include "groove_priv.h"
+#include "sample_browser.h"
+#include "sample_ram.h"
 
-enum { H_DRUMS = 0, H_LINE, H_MIX, H_PAT, H_ARR, H_EVO, H_SFX, H_SONG, H_CHAIN, H_COPY, H_PASTE, H_CLEAR, H_NEWBEAT, H_DENS, H_MASTER, H_MATRIX, H_DSETUP, H_ASETUP, H_DON, H_AON, H_KIT, H_SWING, H_RUN, H_CLK, H_N };
+enum { H_DRUMS = 0, H_LINE, H_MIX, H_PAT, H_ARR, H_EVO, H_SFX, H_SONG, H_CHAIN, H_COPY, H_PASTE, H_CLEAR, H_NEWBEAT, H_DENS, H_DSRC, H_LOOP1, H_LOOP2, H_LOOP3, H_LOOP4, H_MASTER, H_MATRIX, H_DSETUP, H_ASETUP, H_DON, H_AON, H_KIT, H_SWING, H_RUN, H_CLK, H_N };
 static const setup_item_t gv_items[H_N] = {
     {"Drum Grid", ST_ACTION}, {"Acid Line", ST_ACTION}, {"Mixer", ST_ACTION},
     {"Pattern", ST_RANGE}, {"Arrange", ST_TOGGLE}, {"Next Tracks", ST_TOGGLE}, {"Arrange SFX", ST_TOGGLE}, {"Song From This", ST_ACTION}, {"Chain", ST_RANGE}, {"Copy Pattern", ST_ACTION}, {"Paste Pattern", ST_ACTION}, {"Clear Pattern", ST_ACTION},
-    {"New Beat", ST_ACTION}, {"Beat Density", ST_RANGE}, {"Master", ST_ACTION},
+    {"New Beat", ST_ACTION}, {"Beat Density", ST_RANGE},
+    {"Drums From", ST_TOGGLE}, {"Loop 1", ST_ACTION}, {"Loop 2", ST_ACTION}, {"Loop 3", ST_ACTION}, {"Loop 4", ST_ACTION}, {"Master", ST_ACTION},
     {"CV Matrix", ST_ACTION}, {"Drum Setup", ST_ACTION}, {"Acid Setup", ST_ACTION},
     {"Drums", ST_TOGGLE}, {"303", ST_TOGGLE}, {"Kit", ST_TOGGLE}, {"Swing", ST_RANGE}, {"Run", ST_TOGGLE}, {"Clock Src", ST_TOGGLE},
 };
 
+static int s_loop_pick;                  // the loop slot the browser is filling
 static void gv_val(int i, char *v, size_t n)
 {
     switch (i) {
@@ -50,6 +54,9 @@ static void gv_val(int i, char *v, size_t n)
         case H_SFX:   snprintf(v, n, "%s", gv.sfx_off ? "OFF" : "ON"); break;
         case H_EVO:   snprintf(v, n, "%s", gv.arr_fixed ? "OFF" : "ON"); break;
         case H_DENS:  snprintf(v, n, "%d", gv.beat_dens); break;
+        case H_DSRC:  if (gv.dsrc) snprintf(v, n, "Loop %d%s", gv.dsrc, gv_loop_ok(gv.dsrc - 1) ? "" : " (empty)"); else snprintf(v, n, "Kit"); break;
+        case H_LOOP1: case H_LOOP2: case H_LOOP3: case H_LOOP4:
+            if (gv_loop_ok(i - H_LOOP1)) snprintf(v, n, "%.10s %db", gv_loop_name(i - H_LOOP1), gv_loop_bars(i - H_LOOP1)); else snprintf(v, n, "-"); break;
         case H_DON:   snprintf(v, n, "%s", gv.part_on[0] ? "ON" : "OFF"); break;
         case H_AON:   snprintf(v, n, "%s", gv.part_on[1] ? "ON" : "OFF"); break;
         case H_KIT:   snprintf(v, n, "%s", bt_kit_name(bt.kit)); break;
@@ -73,6 +80,7 @@ static void gv_adj(int i, int dir)
         case H_EVO:   gv.arr_fixed = !gv.arr_fixed; machine_state_dirty(); break;
         case H_SFX:   gv.sfx_off = !gv.sfx_off; if (gv.sfx_off) gv_sfx_stop(); machine_state_dirty(); break;
         case H_CHAIN: v = gv.chain_len + dir; gv.chain_len = (uint8_t)(v < 1 ? 1 : v > GV_PATS ? GV_PATS : v); gv_pat_tag(); break;
+        case H_DSRC:  gv.dsrc = (uint8_t)((gv.dsrc + dir + GV_LOOPS + 1) % (GV_LOOPS + 1)); gv_bank_tag(); machine_state_dirty(); break;
         case H_DENS:  v = gv.beat_dens + dir * 5; gv.beat_dens = (uint8_t)(v < 0 ? 0 : v > 100 ? 100 : v); break;
         case H_DON:   gv.part_on[0] = !gv.part_on[0]; break;
         case H_AON:   gv.part_on[1] = !gv.part_on[1]; break;
@@ -96,6 +104,7 @@ static int gv_action(int i)
         case H_PASTE: gv_pat_paste(); return 0;
         case H_CLEAR: gv_pat_clear(); return 0;
         case H_SONG:  gv_arr_song(); return 0;
+        case H_LOOP1: case H_LOOP2: case H_LOOP3: case H_LOOP4: s_loop_pick = i - H_LOOP1; return M_GROOVE_LOOP;
         case H_DSETUP: return M_BEATS_SETUP;
         case H_ASETUP: return M_ACID_SETUP;
     }
@@ -109,6 +118,26 @@ static setup_menu_t gv_setup = {
     .live_target = M_BEATS_LIVE,
     .render = gv_val, .adjust = gv_adj, .action = gv_action,
 };
+
+// the sample browser, filling a loop slot (a pick loads it and makes it this pattern's drums)
+static int groove_loop_handler(int it_id, int event, void *ev_data)
+{
+    (void)it_id; (void)ev_data;
+    static char title[24];
+    if (event == EV_ENTERED_MENU) {
+        snprintf(title, sizeof(title), "Loop %d", s_loop_pick + 1);
+        sample_browser_enter_dir(false, title, gv_loop_name(s_loop_pick), SAMPLE_DIR_LOOPS);
+        return 0;
+    }
+    const int r = sample_browser_event(event);
+    if (r == 1) {
+        if (gv_loop_load(s_loop_pick, sample_browser_selected()) == 0) { gv.dsrc = (uint8_t)(s_loop_pick + 1); gv_bank_tag(); }
+        machine_state_dirty();
+        return M_GROOVE_HUB;
+    }
+    if (r == 2) return M_GROOVE_HUB;
+    return 0;
+}
 
 static int groove_hub_handler(int it_id, int event, void *ev_data)
 {
@@ -325,6 +354,7 @@ static void groove_register_pages(void *menusys)
     machine_beats.ui->register_pages(menusys);      // the grid, its Setup and FX pages
     machine_acid.ui->register_pages(menusys);       // the line, its Setup and matrix
     menusys_new_item(_ms, M_GROOVE_HUB); menusys_item_set_default_cb(_ms, M_GROOVE_HUB, groove_hub_handler);
+    menusys_new_item(_ms, M_GROOVE_LOOP); menusys_item_set_default_cb(_ms, M_GROOVE_LOOP, groove_loop_handler);
     menusys_new_item(_ms, M_GROOVE_MATRIX); menusys_item_set_default_cb(_ms, M_GROOVE_MATRIX, groove_matrix_handler);
     menusys_new_item(_ms, M_GROOVE_MASTER); menusys_item_set_default_cb(_ms, M_GROOVE_MASTER, groove_master_handler);
     menusys_new_item(_ms, M_GROOVE_MIX); menusys_item_set_default_cb(_ms, M_GROOVE_MIX, groove_mix_handler);

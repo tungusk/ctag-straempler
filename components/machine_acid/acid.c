@@ -155,6 +155,30 @@ static void ac_fire(int v, int step)
     if (AC_IS_PAD(s_eng[v]) && ac.pseq[v] != AC_PS_LINE) { ac_pad_seq(v, step); return; }
     int gate = bstep_gate(st);
     if (ac.mute[v] || ac.silent || (ac.host_mute & (1u << v))) gate = G_REST;
+    else if (!AC_IS_PAD(s_eng[v])) {
+        // a FILL: the last beat or two are 16ths around the line's first note
+        if (ac.host_fill && step >= 16 - 4 * (ac.host_fill > 1 ? 2 : 1)) {
+            static const int8_t k_f[4][8] = {
+                { 0, 0, 0, 12, 0, 0, 12, 12 }, { 0, 12, 0, 12, 0, 12, 7, 12 },
+                { 0, 0, 7, 7, 12, 12, 19, 24 }, { 12, 0, 0, 12, 0, 12, 12, 24 } };
+            int base = 48;
+            for (int s = 0; s < bp->len; s++) if (bstep_gate(&bp->step[s]) == G_NOTE) { base = bp->step[s].note; break; }
+            const int note = base + k_f[ac.host_fill_var & 3][step - 8] + (int)bp->transpose - 24 + ac.host_transpose;
+            v_on(v, note, (step & 1) || step == 15, false);
+            ac.sounding[v] = true; ac.prev_slide[v] = false;
+            ac.off_in[v] = ac.step_frames > 2 ? ac.step_frames / 2 : 1;
+            return;
+        }
+        // OFF-BEAT CHANCE: which notes are the "maybe" ones is fixed by the line (its seed), whether one plays is not
+        if (gate == G_NOTE && (step & 3) && ac.drop[v]) {
+            const uint32_t h = (bp->gen.seed ^ ((uint32_t)step * 0x9E3779B1u)) * 2654435761u;
+            if ((h >> 28) < 9) {
+                static uint32_t r = 0x51F15EEDu;
+                r = r * 1664525u + 1013904223u;
+                if ((r >> 16) % 100u < ac.drop[v]) gate = G_REST;
+            }
+        }
+    }
     if (gate == G_REST) {
         if (ac.sounding[v]) v_off(v);
         ac.sounding[v] = false; ac.prev_slide[v] = false; ac.off_in[v] = 0;
@@ -225,7 +249,8 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
         }
         if (ac.eng[v] == AC_ENG_MOD) {             // the modded 303: these four pots are the mod, whatever Setup shows
             eff[5] = 1;                            // Wave: square
-            if (eff[8] < 70) eff[8] = 70;          // Drive
+            eff[4] = 127;                          // Accent: all the way
+            // (no forced Drive: with it the line cost 100 us more and the loop ran late, 12-11)
             eff[10] = 52;                          // Slide: long
             eff[11] = 46;                          // Accent decay: long
         }
@@ -349,6 +374,7 @@ static cJSON *acid_preset_save(void)
         cJSON_AddNumberToObject(l, "eng", ac.eng[v]);
         cJSON_AddNumberToObject(l, "pseq", ac.pseq[v]);
         cJSON_AddNumberToObject(l, "pbar", ac.pbars[v]);
+        cJSON_AddNumberToObject(l, "drop", ac.drop[v]);
         cJSON_AddItemToArray(ls, l);
     }
     cJSON_AddNumberToObject(o, "swing", ac.swing);
@@ -392,6 +418,7 @@ static void acid_preset_load(const cJSON *node)
         ac.eng[v] = (uint8_t)ac_num(l, "eng", ac.eng[v], 0, AC_ENG_N - 1);
         ac.pseq[v] = (uint8_t)ac_num(l, "pseq", ac.pseq[v], 0, AC_PS_N - 1);
         ac.pbars[v] = (uint8_t)ac_num(l, "pbar", ac.pbars[v], 1, 8);
+        ac.drop[v] = (uint8_t)ac_num(l, "drop", ac.drop[v], 0, 100);
         tb3po_generate(&ac.line[v]);
         v++;
     }

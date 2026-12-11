@@ -91,6 +91,7 @@ typedef enum{
     M_ACID_MATRIX,
     M_GROOVE_HUB,
     M_GROOVE_MIX,
+    M_GROOVE_LOOP,
     M_GROOVE_MATRIX,
     M_GROOVE_MASTER,
     M_STUB_HOME,
