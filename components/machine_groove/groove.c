@@ -53,6 +53,7 @@ static esp_err_t groove_start(void)
     e = machine_acid.start();
     if (e != ESP_OK) { machine_beats.stop(); return e; }
     gv.cv_beat = -1;
+    gv_sfx_init();
     ac.mute[1] = true;                         // one line; B is still there in Acid Setup
     bt.long_target = M_ACID_LIVE;
     ac.long_target = M_GROOVE_MIX;
@@ -226,11 +227,14 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     float ld = (float)gv.level[GVM_DRUMS] + gv.lvl_off[0], la = 100.0f + gv.lvl_off[1];
     ld = ld < 0.0f ? 0.0f : ld > 127.0f ? 127.0f : ld;
     la = la < 0.0f ? 0.0f : la > 127.0f ? 127.0f : la;
+    float sfx[N];
+    const bool sfx_on = gv_sfx_render(sfx, N);
+    const float gs = sfx_on ? 32767.0f * gm : 0.0f;
     const float gd = ld * ld * sq * gm;
     const float ga = la * la * sq * gm;
     float pk = gv.peak * 32767.0f;
     for (int f = 0; f < N; f++) {
-        float a = mix[f] * ga, x = l[f] * gd + a, y = r[f] * gd + a, m;
+        float a = mix[f] * ga + (sfx_on ? sfx[f] * gs : 0.0f), x = l[f] * gd + a, y = r[f] * gd + a, m;
         m = x < 0 ? -x : x; if (m > pk) pk = m;
         m = y < 0 ? -y : y; if (m > pk) pk = m;
         l[f] = x; r[f] = y;
@@ -343,6 +347,11 @@ static void groove_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "bank")) && cJSON_IsNumber(j)) gv_bank_load(j->valueint);        // remote: a bank beat by number
     // remote: the hub's pattern Copy / Paste / Clear (they act on the playing pattern)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "song")) && cJSON_IsTrue(j)) gv_arr_song();
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "sfxtest")) && cJSON_IsNumber(j)) {      // bench: hear one on its own
+        if (j->valueint == 1) gv_sfx_riser(88200);
+        else if (j->valueint == 2) { gv_sfx_boom(1); gv_sfx_fall(1, 88200); }
+        else if (j->valueint == 3) gv_sfx_ping(1, 93);
+    }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "patcopy")) && cJSON_IsTrue(j)) gv_pat_copy();
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "patpaste")) && cJSON_IsTrue(j)) gv_pat_paste();
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "patclear")) && cJSON_IsTrue(j)) gv_pat_clear();

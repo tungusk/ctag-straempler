@@ -169,26 +169,35 @@ const uint8_t bt_tier[2][BT_TRACKS] = {
     { 0, 0, 2, 2, 2, 3, 0, 0, 3, 1, 1 },      // BD SD LT MT HT RS CP CH OH CR RD
 };
 
-// A FILL (a host asks for one: Groove's arranger). Snare and toms over the end of
-// the bar, on top of whatever the pattern has there; a hit the pattern already
-// plays on that step is left to the pattern. SD LT MT HT are tracks 1 2 3 4 in
-// both kits. Each row: the track to hit on steps 8..15 (0 = none), upper nibble
-// set = accented.
+// A FILL (a host asks for one: Groove's arranger). Eight of them, over the end of
+// the bar on top of whatever the pattern has there (a hit the pattern already plays
+// on that step is left to the pattern). A fill announces what follows and must
+// not outweigh it (Arlo 12-10): its hits are well under a normal hit and climb
+// to just under one, and half the fills are hats, rim, clap and percussion
+// rather than snare and toms. Tracks by ROLE, since the kits differ past the clap.
 static void bt_fill(int kit, int step)
 {
-    enum { S = 1, L = 2, M = 3, T = 4, X = 0x10 };
-    static const uint8_t k_fill[4][8] = {
-        { 0, 0, S, 0,   S, S, S, S | X },
-        { 0, 0, 0, T,   T, M, L, S | X },
-        { S, 0, 0, S,   S, L, S, S | X },
-        { T, 0, M, 0,   T, M, L, L | X },
+    enum { F_S = 1, F_L, F_M, F_T, F_R, F_C, F_h, F_o, F_p, F_X = 0x10 };   // snare, toms, rim, clap, closed/open hat, perc; accent
+    static const uint8_t k_trk[2][10] = {
+        { 0, 1, 2, 3, 4, 5, 6, 10, 9, 7 },      // 808: SD LT MT HT RS CP CH OH CB
+        { 0, 1, 2, 3, 4, 5, 6, 7, 8, 10 },      // 909: SD LT MT HT RS CP CH OH RD
+    };
+    static const uint8_t k_fill[8][8] = {       // steps 8..15
+        { 0,   0,   F_S, 0,     F_S, F_S, F_S, F_S | F_X },   // snare roll
+        { F_h, F_h, F_h, F_h,   F_h, F_h, F_h, F_o },          // a rush of hats, opening
+        { 0,   0,   0,   F_T,   F_T, F_M, F_L, F_L },          // toms down
+        { F_R, 0,   F_R, F_R,   0,   F_R, 0,   F_C | F_X },    // rim, landing on a clap
+        { F_p, 0,   0,   F_p,   0,   F_p, F_p, 0 },            // percussion
+        { 0,   0,   F_h, F_h,   F_C, F_h, F_h, F_S },          // hats and a clap
+        { F_S, 0,   0,   F_S,   F_h, F_h, F_S, F_o },          // snare and hats
+        { F_T, 0,   F_R, 0,     F_M, F_R, F_L, F_p },          // toms, rim, percussion
     };
     if (!bt.host_fill || step < (bt.host_fill >= 2 ? 8 : 12)) return;
-    const uint8_t f = k_fill[bt.host_fill_var & 3][step - 8];
-    const int t = f & 15;
-    if (!t || (bt.on[kit][t] & (1u << step))) return;
-    float vel = (f & X) ? 1.0f : k_vel_normal[kit] * (0.7f + 0.075f * (float)(step - 8));    // a fill climbs
-    if (vel > 1.0f) vel = 1.0f;
+    const uint8_t f = k_fill[bt.host_fill_var & 7][step - 8];
+    if (!(f & 15)) return;
+    const int t = k_trk[kit ? 1 : 0][f & 15];
+    if (bt.on[kit][t] & (1u << step)) return;
+    float vel = k_vel_normal[kit] * ((f & F_X) ? 0.9f : 0.45f + 0.04f * (float)(step - 8));
     if (kit) drum909_trigger(bt.k909, t, vel); else drum808_trigger(bt.k808, t, vel);
 }
 

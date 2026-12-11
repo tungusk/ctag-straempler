@@ -1,0 +1,137 @@
+// groove_sfx.c — the arranger's PUNCTUATION (Arlo 12-10: "slow-paced punctuation
+// sfx"). Four cheap sounds on one mono bus with its own echo, set off by the
+// arranger at section boundaries, never by the patterns:
+//   RISER   filtered noise climbing into a big rise, cut dead on the bar line
+//   FALL    the same noise coming down from the top, on the one after a drop
+//   BOOM    a sine falling from 110 to 38 Hz with a long tail, on the one of a big arrival
+//   PING    a short high sine in the line's key, into the echo (three 16ths, feeding back)
+// About 10 us a block while something sounds, nothing while silent. Original code.
+#include <string.h>
+#include "esp_heap_caps.h"
+#include "fastmath.h"
+#include "groove_priv.h"
+
+#define SFX_SR 44100.0f
+// The echo runs at a quarter of the sample rate: its line is in PSRAM, where every
+// cache line touched costs microseconds, and at full rate it cost 50 us a block
+// (measured 12-10: the loop ran late). A quarter rate is two cache lines a block,
+// and an echo that dark suits it.
+#define SFX_DL 8192                  // echo line, quarter-rate frames (PSRAM): 743 ms, three 16ths down to 61 BPM
+
+static struct {
+    uint32_t rng;
+    // noise sweep (riser / fall): a state-variable bandpass whose pitch moves a little every block
+    float lp, bp, f, fmul, amp, ainc; int n_left;
+    // boom
+    uint32_t b_ph; float b_p, b_env;
+    // ping
+    uint32_t p_ph, p_inc; float p_env;
+    // things asked for a little ahead of time (frames until they start; 0 = none)
+    int boom_in, fall_in, ping_in; int fall_len; int ping_note;
+    float *dl; uint32_t dw; int d_len; int tail;          // echo (d_len in quarter-rate frames); frames of tail still worth rendering
+    float e_acc, e_prev, e_cur; int e_k;                  // the quarter-rate echo: send being gathered, last two outputs, phase 0..3
+} sx;
+
+void gv_sfx_init(void)
+{
+    float *keep = sx.dl;
+    memset(&sx, 0, sizeof(sx));
+    sx.dl = keep;
+    if (!sx.dl) sx.dl = heap_caps_malloc(sizeof(float) * SFX_DL, MALLOC_CAP_SPIRAM);
+    if (sx.dl) memset(sx.dl, 0, sizeof(float) * SFX_DL);
+    sx.rng = 0x51F0A3u; sx.d_len = 4000;
+}
+
+// the echo's time follows the tempo: three 16ths
+void gv_sfx_tempo(int step_frames)
+{
+    int d = step_frames * 3 / 4;
+    if (d < 500) d = 500;
+    if (d > SFX_DL - 64) d = SFX_DL - 64;
+    sx.d_len = d;
+}
+
+static void sweep(float f0, float f1, float a0, float a1, int frames)
+{
+    if (frames < 64) return;
+    const float blocks = (float)frames * (1.0f / 32.0f);
+    sx.f = f0 * (6.2831853f / SFX_SR);
+    sx.fmul = fm_exp2f(fm_log2f(f1 / f0) / blocks);
+    sx.amp = a0; sx.ainc = (a1 - a0) / blocks;
+    sx.n_left = frames;
+}
+
+void gv_sfx_riser(int frames) { sweep(260.0f, 6500.0f, 0.01f, 0.13f, frames); }   // (levels a third of the first try: Arlo "too loud")
+void gv_sfx_fall(int in_frames, int frames) { sx.fall_in = in_frames > 0 ? in_frames : 1; sx.fall_len = frames; }
+void gv_sfx_boom(int in_frames) { sx.boom_in = in_frames > 0 ? in_frames : 1; }
+void gv_sfx_ping(int in_frames, int note) { sx.ping_in = in_frames > 0 ? in_frames : 1; sx.ping_note = note; }
+void gv_sfx_stop(void) { sx.n_left = 0; sx.boom_in = sx.fall_in = sx.ping_in = 0; sx.b_env = sx.p_env = 0.0f; }
+
+static inline float sfx_sin(uint32_t ph)
+{
+    const float x = (float)(int32_t)ph * (1.0f / 2147483648.0f);
+    return 4.0f * x * (1.0f - (x < 0.0f ? -x : x));
+}
+
+// adds nothing and returns false while silent
+bool gv_sfx_render(float *out, int n)
+{
+    if (sx.boom_in > 0 && (sx.boom_in -= n) <= 0) { sx.boom_in = 0; sx.b_env = 0.26f; sx.b_p = 1.0f; sx.b_ph = 0; }
+    if (sx.fall_in > 0 && (sx.fall_in -= n) <= 0) { sx.fall_in = 0; sweep(6500.0f, 180.0f, 0.11f, 0.0f, sx.fall_len); }
+    if (sx.ping_in > 0 && (sx.ping_in -= n) <= 0) {
+        sx.ping_in = 0; sx.p_env = 0.10f;
+        sx.p_inc = (uint32_t)(440.0f * fm_exp2f((float)(sx.ping_note - 69) * (1.0f / 12.0f)) * (4294967296.0f / SFX_SR));
+    }
+    const bool live = sx.n_left > 0 || sx.b_env > 1e-4f || sx.p_env > 1e-4f;
+    if (live) sx.tail = sx.d_len * 40;
+    else { if (sx.tail <= 0 || !sx.dl) return false; sx.tail -= n; }
+
+    float lp = sx.lp, bp = sx.bp;
+    const float f = sx.f > 0.95f ? 0.95f : sx.f, amp = sx.amp;
+    const bool sw = sx.n_left > 0;
+    uint32_t rng = sx.rng;
+    float be = sx.b_env, bpit = sx.b_p, pe = sx.p_env;
+    for (int i = 0; i < n; i++) {
+        float dry = 0.0f, send = 0.0f;
+        if (sw) {
+            rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+            const float x = (float)(int32_t)rng * (1.0f / 2147483648.0f);
+            lp += f * bp;
+            const float hp = x - lp - 0.35f * bp;
+            bp += f * hp;
+            const float y = bp * amp;
+            dry += y; send += y * 0.35f;
+        }
+        if (be > 1e-4f) {
+            sx.b_ph += (uint32_t)((38.0f + 72.0f * bpit) * (4294967296.0f / SFX_SR));
+            dry += sfx_sin(sx.b_ph) * be;
+            bpit *= 0.99965f; be *= 0.999955f;                // pitch settles in ~65 ms, the tail runs ~0.5 s a time constant
+        }
+        if (pe > 1e-4f) {
+            sx.p_ph += sx.p_inc;
+            const float y = sfx_sin(sx.p_ph) * pe;
+            dry += y; send += y;
+            pe *= 0.99975f;                                   // ~90 ms
+        }
+        float echo = 0.0f;
+        if (sx.dl) {
+            sx.e_acc += send;
+            if (++sx.e_k >= 4) {                              // one echo frame every four
+                sx.e_k = 0;
+                sx.e_prev = sx.e_cur;
+                sx.e_cur = sx.dl[(sx.dw - (uint32_t)sx.d_len) & (SFX_DL - 1)];
+                sx.dl[sx.dw & (SFX_DL - 1)] = sx.e_acc * 0.25f + sx.e_cur * 0.55f;
+                sx.e_acc = 0.0f; sx.dw++;
+            }
+            echo = sx.e_prev + (sx.e_cur - sx.e_prev) * (float)sx.e_k * 0.25f;
+        }
+        out[i] = dry + echo * 0.8f;
+    }
+    sx.rng = rng; sx.b_env = be; sx.b_p = bpit; sx.p_env = pe;
+    if (sw) {
+        sx.lp = lp; sx.bp = bp;
+        sx.f *= sx.fmul; sx.amp += sx.ainc;
+        if ((sx.n_left -= n) <= 0) { sx.n_left = 0; sx.lp = sx.bp = 0.0f; }
+    }
+    return true;
+}

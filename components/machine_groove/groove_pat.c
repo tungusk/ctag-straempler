@@ -104,20 +104,41 @@ void gv_pat_block(void)
             const bool last = (gv.arr_count % pl) == pl - 1, pat_end = ph == 3;
             const unsigned turn = (unsigned)(pat * 4 + ph) * 2654435761u >> 30;       // 0..3, fixed for this phrase
             bt.host_fill = 0; bt.host_cut_from = 0; gv.arr_hp0 = gv.arr_hp1 = 0.0f;
+            // PUNCTUATION (groove_sfx.c). This runs as the bar's last 16th fires, so "the one" is a step away.
+            const int sf = ac.step_frames > 100 ? ac.step_frames : 5000, bar_f = sf * 16;
+            gv_sfx_tempo(sf);
+            if (!gv.sfx_off) {
+                if (gv.arr_hit == 1) { gv_sfx_boom(sf); gv_sfx_fall(sf, bar_f * 2); }
+                else if (gv.arr_hit == 2) gv_sfx_fall(sf, bar_f * 2);
+            }
+            gv.arr_hit = 0;
             const bool big_up = rise >= 3 || (pat_end && rise > 0);
             if (last) {
                 if (rise > 0) {
                     bt.host_fill = big_up ? 2 : 1;
+                    if (big_up) gv.arr_hit = 1;
+                    if (big_up && !gv.sfx_off && !(pat_end && len >= 16)) gv_sfx_riser(sf + bar_f);
                     if (big_up) { gv.arr_hp0 = (pat_end && len >= 16) ? 0.5f : 0.0f; gv.arr_hp1 = 1.0f; }
                     if (pat_end && (nx & K)) sc &= (uint8_t)~K;               // the kick comes back on the one
                 } else if (rise < 0) {
                     bt.host_cut_from = rise <= -3 ? 8 : 12;
+                    if (rise <= -3) gv.arr_hit = 2;
                 } else if (ph == 1) bt.host_fill = 1;                         // level: a small fill at the half-way mark,
                 else if (pat_end && turn == 1) bt.host_cut_from = 12;         // now and then a one-beat gap at the end, else nothing
             } else if (pat_end && big_up && len >= 16 && (gv.arr_count % pl) == pl - 2) {
                 gv.arr_hp0 = 0.0f; gv.arr_hp1 = 0.5f;                         // the first half of a two-bar climb
+                if (!gv.sfx_off) gv_sfx_riser(sf + bar_f * 2);
             }
-            bt.host_fill_var = (uint8_t)(pat * 3 + ph);
+            bt.host_fill_var = (uint8_t)((unsigned)(pat * 4 + ph) * 2654435761u >> 29);   // one of eight, fixed for this phrase
+            if (!gv.sfx_off) {
+                const bool quiet = !(sc & K);
+                const int in_ph = gv.arr_count % pl;
+                if ((quiet && (gv.arr_count & 1) == 0) || (!quiet && pl >= 4 && in_ph == pl / 2 && (turn & 1))) {
+                    static const int8_t k_pn[4] = { 0, 7, 12, 3 };
+                    const tb3po_cfg_t *key = &ac.line[ac.eng[0] == AC_ENG_303 ? 0 : 1].gen;
+                    gv_sfx_ping(sf + sf * 4 * (int)(turn & 3), 84 + key->root + k_pn[(gv.arr_total + turn) & 3] + ac.host_transpose);
+                }
+            }
             #undef SC_E
             // hats by kit: 808 OH CH = tracks 9 10, 909 CH OH = 7 8; BD is track 0 in both
             const uint16_t hats = bt.kit ? 0x0180u : 0x0600u, all = (uint16_t)((1u << BT_TRACKS) - 1u);
@@ -129,7 +150,7 @@ void gv_pat_block(void)
             ac.host_mute = (uint8_t)((sc & A ? 0 : 1) | (sc & B ? 0 : 2));
         }
     } else {
-        bt.host_skip = 0; bt.host_fill = 0; bt.host_cut_from = 0; gv.arr_hp0 = gv.arr_hp1 = 0.0f; ac.host_mute = 0; gv.arr_count = 0; gv.arr_total = 0;
+        bt.host_skip = 0; bt.host_fill = 0; bt.host_cut_from = 0; gv.arr_hp0 = gv.arr_hp1 = 0.0f; gv.arr_hit = 0; ac.host_mute = 0; gv.arr_count = 0; gv.arr_total = 0;
         if (next < 0 && bar_end && gv.chain_len > 1) next = (gv.pat_cur + 1) % gv.chain_len;
     }
     gv.pat_next = -1;
@@ -212,6 +233,7 @@ void gv_pat_save(cJSON *o)
     cJSON_AddNumberToObject(o, "pat", gv.pat_cur);
     cJSON_AddNumberToObject(o, "chain", gv.chain_len);
     cJSON_AddNumberToObject(o, "arr", gv.arr_bars);
+    cJSON_AddBoolToObject(o, "sfx", !gv.sfx_off);
     cJSON *arr = cJSON_AddArrayToObject(o, "pats");
     static char buf[PAT_HEX + 1];              // UI task only
     for (int i = 0; i < GV_PATS; i++) {
@@ -236,6 +258,7 @@ void gv_pat_load(const cJSON *node)
         const int b = j->valueint;
         gv.arr_bars = (uint8_t)(b >= 64 ? 64 : b >= 32 ? 32 : b >= 16 ? 16 : b >= 8 ? 8 : 0);
     }
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "sfx")) && cJSON_IsBool(j)) gv.sfx_off = !cJSON_IsTrue(j);
     const cJSON *arr = cJSON_GetObjectItemCaseSensitive(node, "pats");
     if (cJSON_IsArray(arr)) {
         for (int i = 0; i < GV_PATS; i++) {

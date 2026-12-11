@@ -44,6 +44,8 @@ typedef struct {
     // patterns
     gv_pat_t pat[GV_PATS];
     int8_t pat_cur, pat_next;       // playing / asked for at the next bar line (-1 = none)
+    uint8_t sfx_off;                // the arranger's punctuation sounds switched off
+    uint8_t arr_hit;                // what the arranger owes the next bar's one: 1 = boom + fall (a big arrival), 2 = fall (a drop)
     uint8_t arr_bars;               // THE ARRANGER: 0 off, else bars a pattern (8/16/32/64) before it moves on
     uint16_t arr_count;             // bars this pattern has played
     uint32_t arr_total;             // bars since the arranger was switched on (its slow LFO's clock)
@@ -67,6 +69,15 @@ extern groove_state_t gv;
 void gv_new_beat(void);
 void gv_pat_block(void);
 void gv_pat_tag(void);
+// the arranger's punctuation (groove_sfx.c)
+void gv_sfx_init(void);
+void gv_sfx_tempo(int step_frames);
+void gv_sfx_riser(int frames);                    // noise climbing for this long, then cut
+void gv_sfx_fall(int in_frames, int frames);      // noise coming down, starting in_frames from now
+void gv_sfx_boom(int in_frames);
+void gv_sfx_ping(int in_frames, int note);
+void gv_sfx_stop(void);
+bool gv_sfx_render(float *out, int n);
 void gv_arr_song(void);          // the playing pattern -> a whole record (empties the other slots)
 int  gv_arr_len(int pat);         // bars the arranger gives this pattern
 void gv_pat_save(cJSON *o);
