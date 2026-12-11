@@ -119,10 +119,16 @@ void cvmtx_track(cvmtx_t *m, const int cvm[8])
                        : (fabsf(k - m->capt[d])   >  CVM_TAKEOVER);
         // a live knob IS the value, so CATCH has something true to cross next time
         if (m->live[d]) m->base01[d] = k;
-        if (m->live[d] && !(m->nodirty & (1u << d)) &&
-            (m->last01[d] < 0 || fabsf(k - m->last01[d]) > CVM_TAKEOVER)) {
-            m->last01[d] = k;
-            machine_state_dirty();
+        // The autosave flag judges a SMOOTHED position (~25 ms): a one-block ADC
+        // spike past the threshold used to flag twice (out and back), and a save
+        // costs audio (a resting mixer page saved every 6 s, 2026-12-10).
+        m->slow01[d] += (k - m->slow01[d]) * (1.0f / 32.0f);
+        if (m->live[d] && !(m->nodirty & (1u << d))) {
+            if (m->last01[d] < 0) m->last01[d] = m->slow01[d] = k;          // just went live: the takeover press/turn already armed a save
+            else if (fabsf(m->slow01[d] - m->last01[d]) > CVM_TAKEOVER) {
+                m->last01[d] = m->slow01[d];
+                machine_state_dirty();
+            }
         }
     }
 }

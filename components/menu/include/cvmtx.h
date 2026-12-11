@@ -79,6 +79,7 @@ typedef struct {
     float  capt[CVMTX_MAX];      // captured position at the last (re)arm
     bool   live[CVMTX_MAX];      // moved past threshold -> drives the dest
     float  last01[CVMTX_MAX];    // last committed position (dirty hysteresis)
+    float  slow01[CVMTX_MAX];    // the position, smoothed: what the autosave flag judges (an ADC spike is one block)
     float  pos01[CVMTX_MAX];     // this block's conditioned position (cvmtx_abs)
     int8_t  ovr[CVMTX_MAX];      // machine's source override, CVM_NO_OVR = none.
                                  // NOT memset-safe: 0 is a valid channel, so

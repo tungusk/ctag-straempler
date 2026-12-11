@@ -150,22 +150,51 @@ static void mix_fader(int d, bool force)
 
 // peak since the last tick, before the limiter: the bar turns amber where the
 // limiter starts to bend (~-3 dBFS) and red at full scale; a tick holds the max
+// Painted INCREMENTALLY: repainting the whole bar on every tick cost the audio
+// task about one block a second on this page (measured 2026-12-10: 19 lost in
+// 20 s here, none on the drum page). Only the rows between the old level and the
+// new one are drawn, plus the hold tick's old and new rows.
+#define MT_FS (MX_H * 4 / 5)
+#define MT_KN (MT_FS * 7 / 10)
+// rows lo..hi-1 (counted up from the bottom) as they look with the level at w
+static void meter_rows(int lo, int hi, int w)
+{
+    const int yb = MX_TOP + MX_H;
+    if (lo < 0) lo = 0;
+    if (hi > MX_H) hi = MX_H;
+    const int edge[5] = { 0, MT_KN, MT_FS, MX_H, MX_H };
+    const color_t col[3] = { {40, 200, 90}, {230, 170, 40}, {235, 60, 50} };
+    for (int z = 0; z < 3; z++) {
+        int a = lo > edge[z] ? lo : edge[z], b = hi < edge[z + 1] ? hi : edge[z + 1];
+        if (b <= a) continue;
+        int lit = (w < b ? w : b) - a;                        // lit rows of this zone
+        if (lit > 0) TFT_fillRect(MT_X, yb - a - lit, MT_W, lit, col[z]);
+        else lit = 0;
+        if (b - a - lit > 0) TFT_fillRect(MT_X, yb - b, MT_W, b - a - lit, (color_t){34, 35, 40});
+    }
+    if (lo <= MT_FS && hi > MT_FS) TFT_fillRect(MT_X - 4, yb - MT_FS, MT_W + 8, 1, (color_t){200, 200, 205});
+}
 static void mix_meter(bool force)
 {
+    static int s_hold_drawn = -1;
     float p = gv.peak; gv.peak = 0.0f;
-    int w = (int)(p * (float)(MX_H * 4 / 5));          // full scale at 80 % of the height
+    int w = (int)(p * (float)MT_FS);                   // full scale at 80 % of the height
     if (w > MX_H) w = MX_H;
     if (w >= s_meter_hold) { s_meter_hold = w; s_hold_n = 6; } else if (s_hold_n > 0 && --s_hold_n == 0) s_meter_hold = w;
-    if (!force && w == s_meter_w) return;
-    s_meter_w = w;
-    const int fs = MX_H * 4 / 5, kn = fs * 7 / 10, yb = MX_TOP + MX_H;
-    TFT_fillRect(MT_X, MX_TOP, MT_W, MX_H, (color_t){34, 35, 40});
-    int g = w < kn ? w : kn;
-    if (g > 0) TFT_fillRect(MT_X, yb - g, MT_W, g, (color_t){40, 200, 90});
-    if (w > kn) { int a = (w < fs ? w : fs) - kn; TFT_fillRect(MT_X, yb - kn - a, MT_W, a, (color_t){230, 170, 40}); }
-    if (w > fs) TFT_fillRect(MT_X, yb - w, MT_W, w - fs, (color_t){235, 60, 50});
-    TFT_fillRect(MT_X - 4, yb - fs, MT_W + 8, 1, (color_t){200, 200, 205});
-    if (s_meter_hold > 2) TFT_fillRect(MT_X, yb - s_meter_hold, MT_W, 2, TFT_WHITE);
+    const int yb = MX_TOP + MX_H;
+    if (force) { s_meter_w = 0; s_hold_drawn = -1; meter_rows(0, MX_H, 0); TFT_fillRect(MT_X - 4, yb - MT_FS, MT_W + 8, 1, (color_t){200, 200, 205}); }
+    if (w != s_meter_w) {
+        int lo = w < s_meter_w ? w : s_meter_w, hi = w < s_meter_w ? s_meter_w : w;
+        meter_rows(lo, hi, w);
+        s_meter_w = w;
+        if (s_hold_drawn >= lo - 2 && s_hold_drawn <= hi) s_hold_drawn = -1;      // painted over
+    }
+    int hold = s_meter_hold > 2 ? s_meter_hold : -1;
+    if (hold != s_hold_drawn) {
+        if (s_hold_drawn >= 0) meter_rows(s_hold_drawn, s_hold_drawn + 2, w);     // the old tick goes back to bar
+        if (hold >= 0) TFT_fillRect(MT_X, yb - hold - 2 < MX_TOP ? MX_TOP : yb - hold - 2, MT_W, 2, TFT_WHITE);
+        s_hold_drawn = hold;
+    }
 }
 
 static void mix_strip(void)

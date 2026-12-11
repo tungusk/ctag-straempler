@@ -801,6 +801,8 @@ static void dirty_poll_cb(void *arg) {
 // AUTOSAVE.JSN keeps each machine's state under its own name key, so every
 // machine remembers its settings independently across switches:
 //   { "Sampler": {...}, "Looper": {...}, "Slicer": {...} }
+static void autosave_path(const machine_t *m, char *out, size_t n) { snprintf(out, n, "/sdcard/AS_%s.JSN", m->name); }
+
 static void autosave_now(void) {
     // Between machine_activate() and EV_MACHINE_BIND the new machine runs on its
     // start() defaults; the bind is what loads its AUTOSAVE.JSN entry. A save in
@@ -817,29 +819,20 @@ static void autosave_now(void) {
     if (!m || !m->preset_save) return;
     cJSON *node = m->preset_save();
     if (!node) return;
-    cJSON *root = readJSONFileAsCJSON("/sdcard/AUTOSAVE.JSN");
-    // A NULL read on an EXISTING non-empty file means the read failed (e.g. a
-    // DMA-capable alloc failed under memory pressure) — NOT that the file is
-    // absent. Starting a fresh object here would drop every OTHER machine's
-    // saved state, so skip this save instead of clobbering them. Only mint a new
-    // container when the file genuinely isn't there yet.
-    if (!root) {
-        if (getFileSize("/sdcard/AUTOSAVE.JSN") > 2) {
-            ESP_LOGW("AUTOSAVE", "read failed on existing file — skip (won't clobber)");
-            cJSON_Delete(node);
-            return;
-        }
-        root = cJSON_CreateObject();
-    }
-    cJSON_DeleteItemFromObjectCaseSensitive(root, m->name);   // replace this machine's entry
-    cJSON_AddItemToObject(root, m->name, node);               // root now owns node
-    char *out = cJSON_PrintUnformatted(root);
+    // ONE FILE PER MACHINE (2026-12-10). The single AUTOSAVE.JSN made every save
+    // read, parse, reprint and rewrite EVERY machine's state: 210 ms with Groove's
+    // patterns in it, and about 12 audio blocks lost each time (counted). Now a
+    // save prints and writes this machine's state only. The old file is still
+    // read by the bind when a machine has no file of its own yet.
+    char path[48];
+    autosave_path(m, path, sizeof(path));
+    char *out = cJSON_PrintUnformatted(node);
+    cJSON_Delete(node);
     if (out) {
-        if (writeJSONFile("/sdcard/AUTOSAVE.JSN", out) != 0)
-            ESP_LOGE("AUTOSAVE", "write failed — previous AUTOSAVE.JSN kept");
+        if (writeJSONFile(path, out) != 0)
+            ESP_LOGE("AUTOSAVE", "write failed — previous %s kept", path);
         free(out);
     }
-    cJSON_Delete(root);
     // TIMED (2026-07-26): Arlo hears one short burst ~1 s after ANY edit gesture —
     // a knob move with no FX involved does it too, which is this timer's debounce,
     // not anything in the FX chain. Note that this function is not just a write:
@@ -1041,15 +1034,22 @@ static void menuMachineBindNow(void){
     // its name; a missing entry means "load your defaults" (NULL)
     const machine_t *m = machine_active();
     if (m && m->preset_load) {
-        cJSON *root = readJSONFileAsCJSON("/sdcard/AUTOSAVE.JSN");
+        // the machine's own file (AS_<name>.JSN); the old shared AUTOSAVE.JSN only
+        // when it has none yet
+        char own[48];
+        autosave_path(m, own, sizeof(own));
+        json_recover(own);
+        const bool has_own = getFileSize(own) > 2;
+        const char *path = has_own ? own : "/sdcard/AUTOSAVE.JSN";
+        cJSON *root = readJSONFileAsCJSON(path);
         // a NULL from a file that EXISTS is a failed read (DMA alloc, card),
         // not "no saved state": retry once, and if it still fails run on
         // defaults but keep autosave from writing them over the entry (#24)
-        if (!root && getFileSize("/sdcard/AUTOSAVE.JSN") > 2)
-            root = readJSONFileAsCJSON("/sdcard/AUTOSAVE.JSN");
-        s_bind_read_failed = !root && getFileSize("/sdcard/AUTOSAVE.JSN") > 2;
+        if (!root && getFileSize(path) > 2)
+            root = readJSONFileAsCJSON(path);
+        s_bind_read_failed = !root && getFileSize(path) > 2;
         if (s_bind_read_failed) ESP_LOGE("AUTOSAVE", "could not read saved state — autosave held off");
-        cJSON *node = root ? cJSON_GetObjectItemCaseSensitive(root, m->name) : NULL;
+        cJSON *node = !root ? NULL : has_own ? root : cJSON_GetObjectItemCaseSensitive(root, m->name);
         m->preset_load(node);
         cJSON_Delete(root);
     }

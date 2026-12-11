@@ -27,6 +27,7 @@ cJSON* readJSONFileAsCJSON(const char *fileName);
  * @param data 
  */
 int writeJSONFile(const char *fileName, const char* data);   // 0 = written; -1 = old file kept
+void json_recover(const char *f);   // after a power cut inside writeJSONFile: bring the .JBK back if the file is gone
 
 /**
  * @brief 

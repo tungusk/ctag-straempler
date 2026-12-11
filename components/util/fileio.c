@@ -143,7 +143,7 @@ static void sweepIncompleteFiles(){
     for (int i = 0; i < (int)(sizeof(dirs) / sizeof(dirs[0])); i++) sweepDir(dirs[i]);
 }
 
-static void json_recover(const char *f);
+void json_recover(const char *f);
 
 void checkSDStructure(){
     // check if directory structure exists, if not, create
@@ -267,7 +267,7 @@ static void json_sibling(const char *file, const char *ext, char *out, size_t n)
 
 // put a .JBK back when its live file is missing or empty (boot only, before
 // anything reads or rewrites the file)
-static void json_recover(const char *f)
+void json_recover(const char *f)
 {
     char bak[112];
     struct stat st;
