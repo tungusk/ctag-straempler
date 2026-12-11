@@ -322,7 +322,17 @@ float clock_core_ppb(void)             { cc_ensure(); return s_cc.ci.ppb; }
 float clock_core_int_bpm(void)         { cc_ensure(); return s_cc.int_bpm; }
 bool  clock_core_auto(void)            { cc_ensure(); return s_cc.auto_fb; }
 bool  clock_core_fallback(void)        { return s_cc.fallback; }
-float clock_core_beat_bpm(void)        { cc_ensure(); return clockin_beat_bpm(&s_cc.ci); }
+// The detector's own bpm comes from its MEDIAN period, which is quantized to whole
+// audio blocks: a true 120.000 reads 120.185 (tape_lock_test, 2026-12-09). The
+// long-run pulse length is sub-frame exact, so the beat tempo every machine reads
+// (displays, LFO and FX sync, take stamps) is built from that when it exists.
+float clock_core_beat_bpm(void)
+{
+    cc_ensure();
+    float pf = clock_core_pulse_frames(), ppb = clockin_ppb_eff(&s_cc.ci);
+    if (pf > 0.0f && ppb > 0.0f) return (float)CLK_RATE * 60.0f / (pf * ppb);
+    return clockin_beat_bpm(&s_cc.ci);
+}
 
 static void cc_relock(void)
 {
