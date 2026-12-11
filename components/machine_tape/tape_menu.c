@@ -791,6 +791,9 @@ static const setup_item_t tape_setup_items[] = {
     {"CV Matrix",  ST_ACTION},   // appended: the index-keyed switches above stay stable
     {"FX Route",   ST_TOGGLE},   // 28: pre (printed to tape) vs post (output only)
     {"Clock Lock", ST_TOGGLE},   // 29: a clock-stamped take follows the clock by speed
+    {"Loop Beats", ST_RANGE},    // 30: how many beats the tape holds (the stamp, by hand)
+    {"Find Tempo", ST_ACTION},   // 31: the Deck's tempo analysis on the loaded sample
+    {"TR1 Mode",   ST_TOGGLE},   // 32: toggle / retrig / gate
 };
 
 // (FX rack slot editor state s_cur_slot / s_setup_return declared up top)
@@ -853,6 +856,19 @@ static void tape_val(int i, char *v, size_t n)
         case 25: snprintf(v, n, "%s", tp.rec_dest == TPD_CARD ? "card (long)" : "tape (loop)"); break;
         case 26: snprintf(v, n, "%s", tp.rec_quant == TPQ_PHRASE ? "1/2/4/8 bars" : tp.rec_quant == TPQ_BAR ? "bar" : tp.rec_quant == TPQ_BEAT ? "beat" : "off"); break;
         case 29: snprintf(v, n, "%s", !tp.sync ? "off" : tp.tape_bf > 0.0f ? "on" : "on (no grid)"); break;
+        case 30: {
+            int b = tape_loop_beats();
+            if (!b) snprintf(v, n, "-");
+            else snprintf(v, n, "%d%s %.1f", b, tp.stamp_src == TPS_GUESS ? " ~" : " =", (double)(TP_RATE * 60.0f / tp.tape_bf));
+            break;
+        }
+        case 31:
+            if (tp.an_state == TPA_RUN) snprintf(v, n, "%d%%", tp.an_progress);
+            else if (tp.an_state == TPA_FAIL) snprintf(v, n, "no beat found");
+            else if (tp.an_state == TPA_DONE) snprintf(v, n, "%.2f", (double)(TP_RATE * 60.0f / tp.tape_bf));
+            else snprintf(v, n, "%s", tp.restore_id[0] ? "run >" : "-");
+            break;
+        case 32: snprintf(v, n, "%s", tp.play_trig == TPT_RETRIG ? "retrig" : tp.play_trig == TPT_GATE ? "gate" : "toggle"); break;
         case 27: {
             int on = 0;
             for (int d = 0; d < tp.mtx.n; d++) if (tp.mtx.src[d] >= 0) on++;
@@ -890,6 +906,8 @@ static void tape_adj(int i, int dir)
                  break;
         case 26: tp.rec_quant = (tp.rec_quant + 1) % TPQ_N; break;   // off -> beat -> bar -> phrase
         case 29: tp.sync = !tp.sync; break;
+        case 30: { int b = tape_loop_beats(); if (b || tp.len) tape_set_loop_beats((b ? b : 4) + dir); break; }
+        case 32: tp.play_trig = (int8_t)((tp.play_trig + (dir > 0 ? 1 : TPT_N - 1)) % TPT_N); break;
     }
 }
 
@@ -909,6 +927,7 @@ static int tape_action(int i)
         case 19: crop_drop(); break;   // same drop as the Live button (+ its note)
         case 20: if (tp_ui_stopped()) return M_TAPE_LOAD; break;   // Setup: same stop-first guard
         case 21: tape_clear(); break;
+        case 31: tape_tempo_start(); break;
         case 27: s_setup_return = 27; return M_TAPE_CV;   // CV matrix page
     }
     return 0;

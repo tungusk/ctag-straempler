@@ -19,6 +19,8 @@
 #include "fxchain.h"
 #include "menu_config.h"
 #include "recording.h"
+#include "worker.h"
+#include "bpm_analysis.h"
 #include "tape_priv.h"
 // transport gates follow the preset's TR picks (tape_priv.h tr_play / tr_rec)
 #define TP_PLAYBIT (1u << (tp.tr_play - 8))
@@ -479,6 +481,20 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         io = &io_held;
     }
 
+    // TRIGGER MODES of the transport gate. RETRIG: every hit starts the window
+    // again, now (a sampler's one-shot or a re-pitched loop from a sequencer).
+    // GATE: as RETRIG, and letting go stops. Neither waits for the bar line, and
+    // both stand aside while a take is being recorded (the toggle finishes it).
+    if (tp.play_trig != TPT_TOGGLE && !tp.recording && tp.len) {
+        if (io->trig_rising & TP_PLAYBIT) {
+            uint32_t ein, eout; tape_eff_window(&ein, &eout);
+            tp.play_cue = false;
+            tp.pos = (double)ein; tp.ovr_last = ein;
+            tp.playing = true;
+        } else if (tp.play_trig == TPT_GATE && tp.playing && (io->trig_level & TP_PLAYBIT)) {
+            tp.playing = false;                        // active low: the bit set = let go
+        }
+    } else
     // transport edges: TR1 play/stop, TR2 record punch
     if (io->trig_rising & TP_PLAYBIT) {
         if (tp.play_cue) tp.play_cue = false;      // a second press while waiting: cancel
@@ -904,10 +920,92 @@ static int tape_load_inner(const char *name)
             cJSON_Delete(root);
         }
     }
+    // NO STAMP: a file that fitted whole is taken for a LOOP — a power-of-two
+    // number of beats at a tempo between 80 and 160 — so a trimmed loop locks at
+    // once ("Loop Beats" in Setup corrects a wrong guess). A file cut off by the
+    // tape length is not a loop: the Deck's tempo analysis finds its beat instead,
+    // in the background.
+    tp.stamp_src = tp.tape_bf > 0.0f ? TPS_TAKE : TPS_NONE;
+    tp.an_state = TPA_IDLE;
+    if (tp.tape_bf <= 0.0f) {
+        if (sf.frames <= tp.cap) {
+            int n = 1;
+            while (n < 256 && 60.0f * (float)n * TP_RATE / (float)done < 80.0f) n *= 2;
+            tp.tape_bf = (float)done / (float)n;
+            tp.tape_g0 = 0.0f;
+            tp.stamp_src = TPS_GUESS;
+        } else tp.an_want = true;                   // started after the load returns (restore_id set)
+    }
     tp.take_dirty = false; tp.cropped = false;     // loaded content isn't an unsaved recording
     snprintf(tp.restore_id, sizeof(tp.restore_id), "%s", name);   // reload this on return
     tp_persist_last();                                            // survive a reboot, not just a clean leave
     tape_rebuild_peaks(true);
+    if (tp.an_want) { tp.an_want = false; tape_tempo_start(); }
+    return 0;
+}
+
+// ---- tempo for a loaded sample ------------------------------------------------
+int tape_loop_beats(void)
+{
+    return (tp.tape_bf > 0.0f && tp.len) ? (int)((float)tp.len / tp.tape_bf + 0.5f) : 0;
+}
+void tape_set_loop_beats(int n)
+{
+    if (!tp.len) return;
+    if (n < 1) n = 1;
+    if (n > 512) n = 512;
+    tp.tape_bf = (float)tp.len / (float)n;
+    tp.stamp_src = TPS_GUESS;
+}
+
+static worker_t s_an;
+static char s_an_id[SAMPLE_ID_LEN];
+static bool tp_an_busy(void) { return tp.loading || tp.save_busy || recording_is_active(); }
+
+static void tape_tempo_task(void *pv)
+{
+    (void)pv;
+    bpm_result_t res;
+    int rc = bpm_analyze(s_an_id, tp_an_busy, &s_an.run, &tp.an_progress, &res);
+    // adopt only if that sample is still the one on the tape
+    if (rc == 0 && s_an.run && !strcmp(s_an_id, tp.restore_id) && res.bpm >= 20.0f && res.bpm <= 1000.0f) {
+        float bf = TP_RATE * 60.0f / res.bpm;
+        double g = (double)res.grid / (double)bf;                       // downbeat, in beats
+        tp.tape_g0 = (float)fmod(4.0 - fmod(g, 4.0), 4.0);
+        tp.tape_bf = bf;
+        tp.stamp_src = TPS_FOUND;
+        // cache it the way the Deck does, so the next load (here or on a Deck) has it
+        char jp[64];
+        sample_resolve_aux(s_an_id, ".JSN", jp, sizeof(jp));
+        sd_lock_take();
+        cJSON *root = readJSONFileAsCJSON(jp);
+        if (!root) root = cJSON_CreateObject();
+        if (root) {
+            cJSON_DeleteItemFromObjectCaseSensitive(root, "bpm");
+            cJSON_DeleteItemFromObjectCaseSensitive(root, "grid");
+            cJSON_DeleteItemFromObjectCaseSensitive(root, "dver");
+            cJSON_DeleteItemFromObjectCaseSensitive(root, "conf");
+            cJSON_AddNumberToObject(root, "bpm", res.bpm);
+            cJSON_AddNumberToObject(root, "grid", (double)res.grid);
+            cJSON_AddNumberToObject(root, "dver", 2);
+            cJSON_AddNumberToObject(root, "conf", (double)res.conf);
+            char *s = cJSON_Print(root);
+            cJSON_Delete(root);
+            if (s) { writeJSONFile(jp, s); free(s); }
+        }
+        sd_lock_give();
+        tp.an_state = TPA_DONE;
+    } else tp.an_state = TPA_FAIL;
+    worker_exit(&s_an);
+}
+
+int tape_tempo_start(void)
+{
+    if (!tp.restore_id[0] || s_an.alive) return -1;
+    strlcpy(s_an_id, tp.restore_id, sizeof(s_an_id));
+    tp.an_progress = 0;
+    tp.an_state = TPA_RUN;
+    if (!worker_spawn(&s_an, tape_tempo_task, "tape_an", 6144, NULL, 4, NULL)) { tp.an_state = TPA_FAIL; return -1; }
     return 0;
 }
 
@@ -1373,6 +1471,7 @@ static esp_err_t tape_start(void)
 
 static void tape_stop(void)
 {
+    worker_stop(&s_an, 4000);                          // the tempo finder, if one is running
     tp.playing = false; tp.recording = false;
     tp.pending_fresh = false; tp.autosave_req = false;
     if (recording_is_active()) recording_finish();     // finalize a card take in flight
@@ -1414,6 +1513,10 @@ static cJSON *tape_preset_save(void)
     cJSON_AddBoolToObject(o, "mon", tp.monitor);
     cJSON_AddNumberToObject(o, "fxr2", tp.fx_route);  // FX route; absent in old presets = PRE
     cJSON_AddBoolToObject(o, "osht", tp.play_oneshot);
+    cJSON_AddNumberToObject(o, "ptm", tp.play_trig);
+    cJSON_AddNumberToObject(o, "lbt", tape_loop_beats());        // read-only: beats in the tape by its stamp
+    cJSON_AddNumberToObject(o, "ssrc", tp.stamp_src);
+    cJSON_AddNumberToObject(o, "tan", tp.an_state == TPA_RUN ? tp.an_progress : -tp.an_state);
     return o;
 }
 
@@ -1453,6 +1556,8 @@ static void tape_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "fxr2")) && cJSON_IsNumber(j))
         tp.fx_route = (j->valueint >= 0 && j->valueint < TPFX_N) ? j->valueint : TPFX_PRE;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "osht")) && cJSON_IsBool(j))   tp.play_oneshot = cJSON_IsTrue(j);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "ptm")) && cJSON_IsNumber(j) && j->valueint >= 0 && j->valueint < TPT_N) tp.play_trig = (int8_t)j->valueint;
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "setbeats")) && cJSON_IsNumber(j)) tape_set_loop_beats(j->valueint);   // remote: the tape is n beats
 }
 
 extern const machine_ui_t tape_menu_ui;

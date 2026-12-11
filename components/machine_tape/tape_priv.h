@@ -64,6 +64,12 @@ static inline void bank_wr(tp_bank_t *b, uint32_t i, int16_t v)
 
 enum { TPF_OFF = 0, TPF_LP, TPF_BP, TPF_HP, TPF_N };
 enum { TPS_INPUT = 0, TPS_TAPE };     // record source
+enum { TPT_TOGGLE = 0, TPT_RETRIG, TPT_GATE, TPT_N };
+enum { TPS_NONE = 0, TPS_TAKE, TPS_GUESS, TPS_FOUND };
+enum { TPA_IDLE = 0, TPA_RUN, TPA_DONE, TPA_FAIL };
+int  tape_tempo_start(void);        // UI: run the tempo finder on the loaded sample (background)
+void tape_set_loop_beats(int n);    // UI: the tape is n beats long (sets the stamp by hand)
+int  tape_loop_beats(void);         // beats in the tape by its stamp, 0 = none
 enum { TPR_PUNCH = 0, TPR_MOMENTARY }; // TR2 record behaviour: edge-toggle vs gate-held
 enum { TPD_TAPE = 0, TPD_CARD };      // record destination: PSRAM loop tape / long WAV to card
 // punch-out quantize: immediate / whole beats / whole bars / a PHRASE of 1, 2, 4, 8,
@@ -138,6 +144,14 @@ typedef struct {
     // matrix since 2026-09-08 (tape_mtx_defaults); K8 stays unwired (Drive is
     // Setup-only, Arlo 2026-07-25)
     int8_t   tr_play;                 // transport gate, 8 = TR1 / 9 = TR2 (preset "ptr", default TR1)
+    // what the transport gate DOES (preset "ptm"): toggle play/stop (default), restart
+    // from the window start on every hit, or play only while held
+    int8_t   play_trig;               // TPT_TOGGLE | TPT_RETRIG | TPT_GATE
+    // where the clock stamp (tape_bf) came from, and the tempo finder's state
+    uint8_t  stamp_src;               // TPS_NONE | TPS_TAKE (recorded / sidecar) | TPS_GUESS (loop length) | TPS_FOUND (analysis)
+    volatile int an_state;            // TPA_IDLE | TPA_RUN | TPA_DONE | TPA_FAIL
+    volatile int an_progress;         // 0..100 while TPA_RUN
+    bool     an_want;                 // load: start the tempo finder once the load has returned
     int8_t   tr_rec;                  // record punch gate, 8 / 9 (preset "rtr", default TR2)
     float    win_move;                // K5: -1..1 window shift (0 at noon)
     // clipboard
