@@ -8,7 +8,8 @@
 // each sequencer step starts its slice at the loop's own pitch. So it follows
 // the clock, the swing and the arranger's cuts at any tempo. At the loop's own
 // tempo each slice runs into the next unbroken; faster, slices are cut short
-// (a 1.5 ms crossfade); slower, a slice ends and leaves a short gap.
+// (a 1.5 ms crossfade); slower, a slice fills the wait by playing back out of
+// its own tail as it dies away (12-11: a plain gap sounded choppy).
 // Reading costs ~10 us a block. Original code.
 #include <string.h>
 #include <stdio.h>
@@ -24,7 +25,7 @@
 #define GL_XF 64                     // crossfade, frames
 
 typedef struct { int16_t *buf; volatile uint32_t frames; uint8_t bars; float gain; char name[SAMPLE_ID_LEN]; } gl_loop_t;
-typedef struct { const int16_t *buf; uint32_t pos, end; int left; float g, dg, lvl; } gl_head_t;
+typedef struct { const int16_t *buf; uint32_t pos, end, lo; int left; int8_t dir; float g, dg, lvl; } gl_head_t;
 static gl_loop_t s_loop[GV_LOOPS];
 static gl_head_t s_head[2];
 static int s_cur;                    // which head is the new one
@@ -103,7 +104,7 @@ void gv_loop_step(int i, uint32_t bar, int step)
     if (old->g > 0.0f || old->left > 0) { old->dg = -1.0f / GL_XF; old->left = 0; }       // the last slice bows out
     s_cur ^= 1;
     gl_head_t *h = &s_head[s_cur];
-    h->buf = L->buf; h->pos = start; h->end = frames; h->left = (int)sl + 8;
+    h->buf = L->buf; h->pos = start; h->lo = start; h->end = frames; h->left = (int)sl; h->dir = 1;
     h->g = 0.0f; h->dg = 1.0f / GL_XF; h->lvl = L->gain;
 }
 
@@ -132,8 +133,12 @@ bool gv_loop_render(float *out, int n)
             g += dg;
             if (g >= 1.0f) { g = 1.0f; dg = 0.0f; }
             else if (g <= 0.0f) { g = 0.0f; dg = 0.0f; break; }
-            out[i] += (float)h->buf[pos++] * h->lvl * g;
-            if (dg == 0.0f && h->left > 0 && --h->left == 0) dg = -1.0f / 256.0f;       // the slice is over and no step has come: tail off
+            out[i] += (float)h->buf[pos] * h->lvl * g;
+            if (h->dir > 0) pos++; else if (pos > h->lo) pos--; else { g = 0.0f; dg = 0.0f; break; }
+            // the slice is over and no step has come (the clock is slower than the loop):
+            // it plays back out of its own tail, dying away, so the gap is a decay and
+            // not a hole, and the next slice's hit is not heard early
+            if (h->dir > 0 && h->left > 0 && --h->left == 0) { h->dir = -1; if (pos) pos--; if (dg >= 0.0f) dg = -1.0f / 3500.0f; }
         }
         h->g = g; h->dg = dg; h->pos = pos;
     }
