@@ -225,7 +225,8 @@ static void draw_header(bool force)
     bool lk = c->clk.locked && clock_core_src() != CLK_SRC_OFF;
     int bpm = lk ? (int)(clock_core_beat_bpm() + 0.5f) : 0;
     const tb3po_cfg_t *g = &ac.line[ac.sel].gen;
-    unsigned sig = (ac.run ? 1u : 0u) | (lk ? 2u : 0u) | ((unsigned)bpm << 2) | ((unsigned)g->root << 12) | ((unsigned)g->scale << 16) | ((unsigned)ac.sel << 20) | (s_stop == 0 ? 0x40000000u : 0u) | (s_pedit ? 0x80000000u : 0u) | ((unsigned)(uint8_t)ac.host_tag[1] << 21) | ((unsigned)(uint8_t)ac.host_tag[3] << 25);
+    unsigned sig = (ac.run ? 1u : 0u) | (lk ? 2u : 0u) | ((unsigned)bpm << 2) | ((unsigned)g->root << 12) | ((unsigned)g->scale << 16) | ((unsigned)ac.sel << 20) | (s_stop == 0 ? 0x40000000u : 0u) | (s_pedit ? 0x80000000u : 0u);
+    for (const char *q = ac.host_tag; *q; q++) sig = sig * 131u + (unsigned char)*q;
     if (!force && sig == s_hdr_sig) return;
     s_hdr_sig = sig;
     TFT_setFont(DEF_SMALL_FONT, NULL);

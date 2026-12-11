@@ -103,7 +103,7 @@ const char *const ac_ps_names[AC_PS_N] = { "Root", "Prog", "Line" };
 static int32_t s_pchord[AC_VOICES];            // what is being held (a hash; 0 = nothing)
 static void ac_pad_seq(int v, int step)
 {
-    if (ac.mute[v] || ac.silent) {
+    if (ac.mute[v] || ac.silent || (ac.host_mute & (1u << v))) {
         if (ac.sounding[v]) v_off(v);
         ac.sounding[v] = false; s_pchord[v] = 0;
         return;
@@ -139,7 +139,7 @@ static void ac_fire(int v, int step)
     const bstep_t *st = &bp->step[step];
     if (s_eng[v] == AC_ENG_PAD && ac.pseq[v] != AC_PS_LINE) { ac_pad_seq(v, step); return; }
     int gate = bstep_gate(st);
-    if (ac.mute[v] || ac.silent) gate = G_REST;
+    if (ac.mute[v] || ac.silent || (ac.host_mute & (1u << v))) gate = G_REST;
     if (gate == G_REST) {
         if (ac.sounding[v]) v_off(v);
         ac.sounding[v] = false; ac.prev_slide[v] = false; ac.off_in[v] = 0;
@@ -260,7 +260,7 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
     for (int v = 0; v < AC_VOICES; v++) {
         // a muted line costs nothing once its last note has rung out (~1 s)
         static int s_quiet[AC_VOICES];
-        if ((ac.mute[v] || ac.silent) && !ac.sounding[v]) { if (s_quiet[v] < 20000) s_quiet[v]++; } else s_quiet[v] = 0;
+        if ((ac.mute[v] || ac.silent || (ac.host_mute & (1u << v))) && !ac.sounding[v]) { if (s_quiet[v] < 20000) s_quiet[v]++; } else s_quiet[v] = 0;
         if (s_quiet[v] >= (s_eng[v] == AC_ENG_PAD ? 20000 : 700)) {       // (the pad's release can run 15 s)
             if (v == 0) for (int f = 0; f < N; f++) if (ev[f] >= 0) ac.step = ev[f];
             continue;

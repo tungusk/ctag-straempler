@@ -43,8 +43,8 @@ static void draw_cell(int t, int s)
     const int kit = bt.kit;
     if (bt.acc[kit][t] & m)      f = (color_t){255, 255, 255};
     else if (bt.on[kit][t] & m)  f = c;
-    else if ((s & 3) == 0)  f = (color_t){30, 31, 36};
-    else                    f = (color_t){15, 16, 19};
+    else if ((s & 3) == 0)  f = (color_t){17, 18, 22};
+    else                    f = (color_t){8, 8, 10};
     // SQUARE cells with rounded corners; the cell goes back to black first,
     // since it is repainted in place when it changes
     TFT_fillRect(x + 1, y + 1, CW - 2, RH - 2, TFT_BLACK);
@@ -75,12 +75,18 @@ static void draw_head(void)
     s_head = st;
 }
 
+static void draw_title(void);
 static void draw_header(bool force)
 {
     const clockin_t *c = clock_core();
     bool lk = c->clk.locked && clock_core_src() != CLK_SRC_OFF;
     int bpm = lk ? (int)(clock_core_beat_bpm() + 0.5f) : 0;
     unsigned sig = (bt.run ? 1u : 0u) | (lk ? 2u : 0u) | ((unsigned)bpm << 4) | ((unsigned)bt.shed << 2);
+    // a host's tags live in the title: one that changes (an arranger's bar count) repaints the title only
+    {   static unsigned s_tsig; unsigned ts = 5381u;
+        for (const char *q = bt.host_tag; *q; q++) ts = ts * 131u + (unsigned char)*q;
+        for (const char *q = bt.host_beat; *q; q++) ts = ts * 137u + (unsigned char)*q;
+        if (ts != s_tsig) { s_tsig = ts; if (!force) draw_title(); } }
     if (!force && sig == s_hdr_sig) return;
     s_hdr_sig = sig;
     TFT_setFont(DEF_SMALL_FONT, NULL);

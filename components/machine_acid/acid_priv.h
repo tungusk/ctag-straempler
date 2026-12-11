@@ -48,6 +48,7 @@ typedef struct {
     void (*host_pat_adj)(int dir);  // a host with patterns: the header tag is a cursor stop, turn = this
     char host_tag[12];              // shown in the Live header ("P3")
     bool silent;                    // a host switched the part off: every line rests, nothing renders
+    uint8_t host_mute;              // bit per line a host rests right now (Groove's arranger); not saved
     int8_t host_transpose;          // a host's CV transpose, semitones, both lines (lands on the next note)
     int8_t ext_off[AC_VOICES][4];   // a host's CV offsets onto Cutoff / Reso / EnvMod / Decay, in pot units
     volatile uint32_t focus_seq;    // bumped when one of this machine's pages is entered (a host reads it)

@@ -39,7 +39,7 @@ void gv_pat_tag(void)
     else if (gv.chain_len > 1) snprintf(t, sizeof(t), "P%d/%d", gv.pat_cur + 1, gv.chain_len);
     else snprintf(t, sizeof(t), "P%d", gv.pat_cur + 1);
     t[sizeof(bt.host_tag) - 1] = 0;
-    if (strcmp(t, bt.host_tag)) { memcpy(bt.host_tag, t, sizeof(bt.host_tag)); memcpy(ac.host_tag, t, sizeof(ac.host_tag)); bt.redraw_seq++; }
+    if (strcmp(t, bt.host_tag)) { memcpy(bt.host_tag, t, sizeof(bt.host_tag)); memcpy(ac.host_tag, t, sizeof(ac.host_tag)); }   // (each page's header watches its tag)
 }
 
 // audio task, once a block after the engines: at the bar line (the last step has
@@ -52,18 +52,44 @@ void gv_pat_block(void)
     if (!(bar_end || !bt.run)) return;
     int next = gv.pat_next;
     // THE ARRANGER (a song mode that writes itself): each pattern plays arr_bars
-    // bars, then the next one comes in, round all eight (an unused slot brings a
-    // beat from the bank). The last bar before a change plays without the kick, so
-    // the change lands. A pattern picked by hand starts the count again. While it
-    // is on the one-bar chain is ignored.
+    // bars, then the next one comes in, round all eight. An unused slot brings a
+    // beat from the bank AND a new 303 line. Inside its bars a pattern is laid out
+    // like part of a track: four phrases, each with some parts resting (k_scene),
+    // the layout turning with the pattern number: build, main, break, peak. The
+    // last bar before a change plays without the kick, so the change lands. A
+    // pattern picked by hand starts the count again. While it is on the one-bar
+    // chain is ignored. The rests are the arranger's own (bt.host_skip,
+    // ac.host_mute): the parts' own on/off settings are not touched.
     if (gv.arr_bars) {
         if (bar_end) {
+            gv.arr_total++;
             if (next >= 0) gv.arr_count = 0;
             else if (++gv.arr_count >= gv.arr_bars) { next = (gv.pat_cur + 1) % GV_PATS; gv.arr_count = 0; }
-            bt.host_skip = (gv.arr_count == gv.arr_bars - 1) ? 1u : 0u;      // BD is track 0 in both kits
+            enum { K = 1, H = 2, D = 4, A = 8, B = 16, ALL = 31 };            // kick, hats, other drums, line A, line B
+            static const uint8_t k_scene[4][4] = {
+                { H | B,     K | H | B, K | H | D | B, ALL },                 // build
+                { ALL,       ALL,       K | H | D | A, ALL },                 // main
+                { H | A | B, A | B,     K | H | A | B, ALL },                 // break
+                { ALL,       K | D | A, ALL,           ALL },                 // peak
+            };
+            const int pat = next >= 0 ? next : gv.pat_cur;
+            uint8_t sc = k_scene[pat & 3][(gv.arr_count * 4 / gv.arr_bars) & 3];
+            if (gv.arr_count == gv.arr_bars - 1) sc &= (uint8_t)~K;
+            // hats by kit: 808 OH CH = tracks 9 10, 909 CH OH = 7 8; BD is track 0 in both
+            const uint16_t hats = bt.kit ? 0x0180u : 0x0600u, all = (uint16_t)((1u << BT_TRACKS) - 1u);
+            uint16_t skip = 0;
+            if (!(sc & K)) skip |= 1u;
+            if (!(sc & H)) skip |= hats;
+            if (!(sc & D)) skip |= (uint16_t)(all & ~(hats | 1u));
+            bt.host_skip = skip;
+            ac.host_mute = (uint8_t)((sc & A ? 0 : 1) | (sc & B ? 0 : 2));
+            // fills: the last bar of each phrase ends on one, the last bar of the pattern on a longer one
+            const int pl = gv.arr_bars / 4;
+            bt.host_fill = (uint8_t)(gv.arr_count == gv.arr_bars - 1 ? 2 : (gv.arr_count % pl) == pl - 1 ? 1 : 0);
+            bt.host_fill_var = (uint8_t)(pat * 3 + gv.arr_count / pl);
         }
     } else {
-        bt.host_skip = 0; gv.arr_count = 0;
+        bt.host_skip = 0; bt.host_fill = 0; ac.host_mute = 0; gv.arr_count = 0; gv.arr_total = 0;
         if (next < 0 && bar_end && gv.chain_len > 1) next = (gv.pat_cur + 1) % gv.chain_len;
     }
     gv.pat_next = -1;
@@ -73,7 +99,10 @@ void gv_pat_block(void)
     // bank, so a fresh unit has eight different patterns to switch between
     gv.bank_cur = -1;
     if (gv.pat[next].used) unpark(&gv.pat[next]);
-    else gv_bank_load((next * 3 + 1) % gv_bank_n());
+    else {
+        gv_bank_load((next * 3 + 1) % gv_bank_n());
+        if (gv.arr_bars) for (int v = 0; v < 2; v++) if (ac.eng[v] == AC_ENG_303) ac_new_line(v);   // the arranger: a new line too
+    }
     gv_bank_tag();
     gv.pat_cur = (int8_t)next;
     gv_pat_tag();

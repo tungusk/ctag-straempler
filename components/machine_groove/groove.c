@@ -29,6 +29,7 @@
 #include "acid_priv.h"
 #include "cvsmooth.h"
 #include "groove_priv.h"
+#include "fastmath.h"
 
 groove_state_t gv;
 static const char *const k_mix_labels[GVM_N] = { "Drums", "303 A", "Master", "Pump", "303 B" };
@@ -132,8 +133,31 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         cvmtx_track(&gv.cmtx, cvm);
         float cv[GC_N];
         for (int d = 0; d < GC_N; d++) cv[d] = cvmtx_val(&gv.cmtx, cvm, d);
+        // THE ARRANGER'S FILTER MOVES (Arlo 12-10), on top of the CV matrix:
+        //   a 303 line: a slow LFO on its cutoff, 16 bars a turn, +-20 pot units (the two lines a quarter turn apart)
+        //   a pad line: closed at the start of each pattern and opening all the way through it (-34 .. +8)
+        //   the drums:  a highpass that climbs over the last two bars before a change (30 Hz -> 1 kHz), gone on the one
+        float aoff[2] = { 0.0f, 0.0f };
+        if (gv.arr_bars) {
+            const int step = bt.step < 0 ? 0 : bt.step;
+            const float bar = (float)gv.arr_count + (float)step * (1.0f / 16.0f);
+            for (int v = 0; v < 2; v++) {
+                if (ac.eng[v] == AC_ENG_PAD) aoff[v] = -34.0f + 42.0f * bar / (float)gv.arr_bars;
+                else {
+                    const uint32_t ph = ((gv.arr_total * 16u + (uint32_t)step + (uint32_t)v * 64u) & 255u) << 24;
+                    const float x = (float)(int32_t)ph * (1.0f / 2147483648.0f);
+                    aoff[v] = 20.0f * 4.0f * x * (1.0f - (x < 0.0f ? -x : x));
+                }
+            }
+            const float nb = gv.arr_bars >= 16 ? 2.0f : 1.0f, into = bar - ((float)gv.arr_bars - nb);
+            if (into > 0.0f) {
+                const float hz = 30.0f * fm_exp2f(into / nb * 5.0f);
+                gv.dhp_a = hz * (6.2831853f / 44100.0f);
+            } else gv.dhp_a = 0.0f;
+        } else gv.dhp_a = 0.0f;
         for (int d = 0; d < 4; d++) ac.ext_off[0][d] = (int8_t)(cv[GC_A_CUT + d] * 64.0f);
         ac.ext_off[1][0] = (int8_t)(cv[GC_B_CUT] * 64.0f);
+        for (int v = 0; v < 2; v++) { float e = (float)ac.ext_off[v][0] + aoff[v]; ac.ext_off[v][0] = (int8_t)(e < -100.0f ? -100.0f : e > 100.0f ? 100.0f : e); }
         const int kit = bt.kit == BT_909;
         if (kit != gv.mod_kit) {                         // drum destinations by name, per kit
             gv.mod_kit = (int8_t)kit;
@@ -178,6 +202,12 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     float l[N], r[N], mix[N];
     int64_t t1 = GV_T();
     bt_engine_block(l, r, io, true, gv.focus == GV_F_DRUMS);   // TR1 = run/stop, taken by the drums...
+    if (gv.dhp_a > 0.0f) {                                     // the arranger's build: the drums lose their bottom
+        const float a = gv.dhp_a;
+        float zl = gv.dhp_z[0], zr = gv.dhp_z[1];
+        for (int f = 0; f < N; f++) { zl += (l[f] - zl) * a; l[f] -= zl; zr += (r[f] - zr) * a; r[f] -= zr; }
+        gv.dhp_z[0] = zl; gv.dhp_z[1] = zr;
+    } else gv.dhp_z[0] = gv.dhp_z[1] = 0.0f;
     int64_t t2 = GV_T();
     ac.run = bt.run;                                           // ...and the line follows
     // the 303 oversamples unless that would run the loop late: drive on, or both

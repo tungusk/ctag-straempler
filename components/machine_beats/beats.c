@@ -169,9 +169,33 @@ const uint8_t bt_tier[2][BT_TRACKS] = {
     { 0, 0, 2, 2, 2, 3, 0, 0, 3, 1, 1 },      // BD SD LT MT HT RS CP CH OH CR RD
 };
 
+// A FILL (a host asks for one: Groove's arranger). Snare and toms over the end of
+// the bar, on top of whatever the pattern has there; a hit the pattern already
+// plays on that step is left to the pattern. SD LT MT HT are tracks 1 2 3 4 in
+// both kits. Each row: the track to hit on steps 8..15 (0 = none), upper nibble
+// set = accented.
+static void bt_fill(int kit, int step)
+{
+    enum { S = 1, L = 2, M = 3, T = 4, X = 0x10 };
+    static const uint8_t k_fill[4][8] = {
+        { 0, 0, S, 0,   S, S, S, S | X },
+        { 0, 0, 0, T,   T, M, L, S | X },
+        { S, 0, 0, S,   S, L, S, S | X },
+        { T, 0, M, 0,   T, M, L, L | X },
+    };
+    if (!bt.host_fill || step < (bt.host_fill >= 2 ? 8 : 12)) return;
+    const uint8_t f = k_fill[bt.host_fill_var & 3][step - 8];
+    const int t = f & 15;
+    if (!t || (bt.on[kit][t] & (1u << step))) return;
+    float vel = (f & X) ? 1.0f : k_vel_normal[kit] * (0.7f + 0.075f * (float)(step - 8));    // a fill climbs
+    if (vel > 1.0f) vel = 1.0f;
+    if (kit) drum909_trigger(bt.k909, t, vel); else drum808_trigger(bt.k808, t, vel);
+}
+
 static void bt_fire(int kit, int step)
 {
     uint16_t m = (uint16_t)(1u << step);
+    bt_fill(kit, step);
     const uint8_t (*const k_tier)[BT_TRACKS] = bt_tier;
     const uint8_t shed = bt.shed;
     for (int t = 0; t < BT_TRACKS; t++) {
