@@ -45,6 +45,7 @@ typedef struct {
     int8_t mod_kit;                 // the kit the drum destinations were resolved for (-1 = redo)
     // patterns
     gv_pat_t pat[GV_PATS];
+    uint8_t clk_seen;               // the external clock as last seen: 0 unknown, 1 quiet, 2 locked (see groove_process)
     volatile uint8_t arr_dsrc;      // the arranger has dropped a loop in for this section (1..GV_LOOPS; 0 = no): it wins over dsrc and is never stored
     uint8_t arr_noloop;             // the arranger leaves the loops alone
     volatile uint8_t dsrc;          // the playing pattern's drum source (gv_pat_t.dsrc)

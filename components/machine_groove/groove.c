@@ -208,6 +208,14 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         ac.host_tr2_off = gv.focus != GV_F_ACID;
         if ((pressed & 2) && gv.focus == GV_F_DRUMS) { gv_new_beat(); gv.bank_cur = (int8_t)gv_bank_n(); gv_bank_tag(); }
     }
+    // AN EXTERNAL CLOCK IS THE TRANSPORT (Arlo 12-11): Groove starts when a patched
+    // clock locks and stops when it goes quiet. Run / TR1 still work by hand in
+    // between; the internal clock never starts or stops anything.
+    {   const int cs = clock_core_src();
+        const uint8_t now = (cs >= 0 && cs <= CLK_SRC_AUDIO) ? (clock_core()->clk.locked ? 2 : 1) : 0;
+        if (now && gv.clk_seen && now != gv.clk_seen) { bt.run = now == 2; machine_state_dirty(); }
+        gv.clk_seen = now;
+    }
     bt.silent = !gv.part_on[0];
     ac.silent = !gv.part_on[1];
     float l[N], r[N], mix[N];
