@@ -141,7 +141,7 @@ void gv_pat_block(void)
             const int rise = SC_E(nx) - SC_E(sc);
             const bool last = (gv.arr_count % pl) == pl - 1, pat_end = ph == 3;
             const unsigned turn = (unsigned)(pat * 4 + ph) * 2654435761u >> 30;       // 0..3, fixed for this phrase
-            bt.host_fill = 0; bt.host_cut_from = 0; gv.arr_hp0 = gv.arr_hp1 = 0.0f; ac.host_fill = 0;
+            bt.host_fill = 0; bt.host_build = 0; bt.host_cut_from = 0; gv.arr_hp0 = gv.arr_hp1 = 0.0f; ac.host_fill = 0;
             // PUNCTUATION (groove_sfx.c). This runs as the bar's last 16th fires, so "the one" is a step away.
             const int sf = ac.step_frames > 100 ? ac.step_frames : 5000, bar_f = sf * 16;
             gv_sfx_tempo(sf);
@@ -151,6 +151,9 @@ void gv_pat_block(void)
             }
             gv.arr_hit = 0;
             const bool big_up = rise >= 3 || (pat_end && rise > 0);
+            // now and then (three big rises in eight, a different three each track) the fill is a SNARE BUILD:
+            // the last bar, or the last two where the climb is two bars long
+            const bool sbuild = big_up && (((unsigned)(gv.arr_track * 32 + pat * 4 + ph) + 5u) * 2654435761u >> 29) < 3u;
             {   // the knob wander's intensity for the bar that starts now (groove.c)
                 const float base = !(sc & K) ? -0.5f : (pat == 3 || pat == 6) ? 0.3f : 0.0f;
                 const int left = pl - (gv.arr_count % pl), nb = pl < 4 ? pl : 4;      // bars to the phrase's end; a build is the last four at most
@@ -162,6 +165,7 @@ void gv_pat_block(void)
             if (last) {
                 if (rise > 0) {
                     bt.host_fill = big_up ? 2 : 1;
+                    if (sbuild) { bt.host_fill = 0; bt.host_build = (pat_end && len >= 16) ? 0x22 : 0x11; ac.host_fill = 2; }
                     if (big_up) gv.arr_hit = 1;
                     if (big_up && !gv.sfx_off && !(pat_end && len >= 16)) gv_sfx_riser(sf + bar_f);
                     if (big_up) { gv.arr_hp0 = (pat_end && len >= 16) ? 0.5f : 0.0f; gv.arr_hp1 = 1.0f; }
@@ -173,6 +177,7 @@ void gv_pat_block(void)
                                                                               // (12-11: the now-and-then one-beat gap is gone with the rest of the in-and-out)
             } else if (pat_end && big_up && len >= 16 && (gv.arr_count % pl) == pl - 2) {
                 gv.arr_hp0 = 0.0f; gv.arr_hp1 = 0.5f;                         // the first half of a two-bar climb
+                if (sbuild) bt.host_build = 0x21;
                 if (!gv.sfx_off) gv_sfx_riser(sf + bar_f * 2);
             }
             // the 303 joins some of the fills: the big ones, and every other small one
@@ -199,7 +204,7 @@ void gv_pat_block(void)
             ac.host_mute = (uint8_t)((sc & A ? 0 : 1) | (sc & B ? 0 : 2));
         }
     } else {
-        bt.host_skip = 0; bt.host_fill = 0; bt.host_cut_from = 0; gv.arr_hp0 = gv.arr_hp1 = 0.0f; gv.arr_hit = 0; ac.host_mute = 0; ac.host_fill = 0; gv.arr_count = 0; gv.arr_total = 0;
+        bt.host_skip = 0; bt.host_fill = 0; bt.host_build = 0; bt.host_cut_from = 0; gv.arr_hp0 = gv.arr_hp1 = 0.0f; gv.arr_hit = 0; ac.host_mute = 0; ac.host_fill = 0; gv.arr_count = 0; gv.arr_total = 0;
         gv.w_i0 = gv.w_i1 = 0.0f;
         // Arrange turned off in a later track: the record as written comes back, or the
         // feel that happened to be playing would be the record from here on

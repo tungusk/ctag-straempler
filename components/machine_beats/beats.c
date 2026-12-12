@@ -192,6 +192,17 @@ static void bt_fill(int kit, int step)
         { F_C, 0,   0,   F_C,   F_h, 0,   F_C, F_o },          // claps off the beat, a hat, opening (was snare and hats)
         { F_T, 0,   F_R, 0,     F_M, F_R, F_L, F_p },          // toms, rim, percussion
     };
+    // THE SNARE BUILD (Arlo 12-12: "a snare build that ramps up to the drop"): the whole bar, or bars
+    if (bt.host_build) {
+        const int len = bt.host_build >> 4, at = ((bt.host_build & 15) - 1) * 16 + step, of = (len ? len : 1) * 16;
+        const int every = at * 8 < of * 2 ? 4 : at * 8 < of * 5 ? 2 : 1;        // the first quarter in quarters, to five eighths in 8ths, then 16ths
+        if (step % every) return;
+        const int t = k_trk[kit ? 1 : 0][F_S];
+        if ((bt.on[kit][t] & (1u << step)) && !(bt.host_skip & (1u << t))) return;      // the pattern's own snare, if it is playing
+        const float lo = k_vel_normal[kit] * 0.3f, vel = lo + (1.0f - lo) * (float)at / (float)(of - 1);   // up to a full accent on the last hit
+        if (kit) drum909_trigger(bt.k909, t, vel); else drum808_trigger(bt.k808, t, vel);
+        return;
+    }
     if (!bt.host_fill || step < (bt.host_fill >= 2 ? 8 : 12)) return;
     const uint8_t f = k_fill[bt.host_fill_var & 7][step - 8];
     if (!(f & 15)) return;
