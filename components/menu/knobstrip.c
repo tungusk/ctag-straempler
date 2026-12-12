@@ -22,6 +22,7 @@ static unsigned cell_sig(const kstrip_cell_t *c, bool lit)
     for (const char *p = c->val; *p; p++)   h = (h ^ (unsigned char)*p) * 16777619u;
     h = (h ^ (unsigned)(c->v01 * 200.0f)) * 16777619u;
     h = (h ^ (c->live ? 1000u : (unsigned)(c->knob01 * 70.0f))) * 16777619u;
+    h = (h ^ (c->has_mod ? 1u + (unsigned)(c->mod01 * 36.0f) : 0u)) * 16777619u;      // (two pixels a step: a slow drift repaints a few times a second at most)
     return (h ^ (lit ? 1u : 0u)) * 16777619u;
 }
 
@@ -56,6 +57,11 @@ void kstrip_draw(kstrip_t *st, int y, const kstrip_cell_t cells[KSTRIP_N], color
         color_t dim = { (uint8_t)(accent.r * 5 / 9), (uint8_t)(accent.g * 5 / 9), (uint8_t)(accent.b * 5 / 9) };
         TFT_fillRect(bx, by, bw, bh, (color_t){34, 35, 40});
         if (fw > 0) TFT_fillRect(bx, by, fw, bh, lit ? accent : dim);
+        if (c->has_mod) {                                 // where the parameter is being moved to, from where the knob left it
+            float m = c->mod01 < 0 ? 0 : c->mod01 > 1 ? 1 : c->mod01;
+            int mx = (int)(m * (float)bw + 0.5f), x0 = mx < fw ? mx : fw, x1 = mx < fw ? fw : mx;
+            if (x1 > x0) TFT_fillRect(bx + x0, by + bh + 2, x1 - x0, 2, TFT_WHITE);
+        }
         if (!c->live) {                                   // where the knob is, until it catches
             float k = c->knob01 < 0 ? 0 : c->knob01 > 1 ? 1 : c->knob01;
             int kx = bx + (int)(k * (float)(bw - 2) + 0.5f);

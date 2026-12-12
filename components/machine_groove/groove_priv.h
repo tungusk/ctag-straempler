@@ -60,7 +60,7 @@ typedef struct {
     uint8_t arr_fixed;              // 1 = the arranger repeats one record; 0 = each time round is a new TRACK with a new feel
     uint8_t arr_track;              // times round the arc (0 = the record as written)
     uint8_t sfx_off;                // the arranger's punctuation sounds switched off
-    uint8_t arr_hit;                // what the arranger owes the next bar's one: 1 = boom + fall (a big arrival), 2 = fall (a drop)
+    uint8_t arr_hit;                // what the arranger owes the next bar's one: 1 = boom (a big arrival, where the riser ends), 2 = fall (a drop)
     uint8_t arr_bars;               // THE ARRANGER: 0 off, else bars a pattern (8/16/32/64) before it moves on
     uint16_t arr_count;             // bars this pattern has played
     uint32_t arr_total;             // bars since the arranger was switched on (its slow LFO's clock)

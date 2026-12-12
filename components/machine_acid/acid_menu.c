@@ -45,6 +45,8 @@ static void draw_strip(void)
         snprintf(c[i].label, sizeof(c[i].label), "%s", AC_IS_PAD(ac.eng[l]) ? pad_pot_name(d) : p->name);
         snprintf(c[i].val, sizeof(c[i].val), "%d", ac.pot[l][d]);
         c[i].v01 = (float)ac.pot[l][d] / 127.0f;
+        { int e = ac.pot[l][d] + ac.ext_off[l][d]; e = e < 0 ? 0 : e > 127 ? 127 : e;       // a host's hand on it (Groove: CV matrix, wander, arranger)
+          c[i].has_mod = e != ac.pot[l][d]; c[i].mod01 = (float)e / 127.0f; }
         bool knob = cvmtx_src(&ac.mtx, md) >= 0 && ac.mtx.mode[md] == CVM_ABS;
         c[i].knob01 = ac.mtx.pos01[md];
         c[i].live = !knob || ac.mtx.live[md];      // no knob on it: no tick to show
@@ -73,6 +75,7 @@ static int note_set(int v, uint8_t *out)
     static const int8_t deg[TB3PO_NSCALES][8] = {      // tb3po.c's SCALES, same order; -1 ends
         {0, 2, 3, 5, 7, 8, 10, -1}, {0, 1, 3, 5, 7, 8, 10, -1}, {0, 2, 3, 5, 7, 8, 11, -1},
         {0, 3, 5, 7, 10, -1},       {0, 2, 3, 5, 7, 9, 10, -1}, {0, 2, 4, 5, 7, 9, 11, -1},
+        {0, -1}, {0, 3, -1}, {0, 7, 10, -1}, {0, 1, 7, 10, -1}, {0, 2, 3, 7, -1},       // the sparse sets, each note once
     };
     const tb3po_cfg_t *g = &ac.line[v].gen;
     const int8_t *d = deg[g->scale < TB3PO_NSCALES ? g->scale : 0];

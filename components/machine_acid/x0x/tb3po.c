@@ -11,8 +11,16 @@ static const scale_t SCALES[TB3PO_NSCALES] = {     /* schwung-tb3po's SCALES, sa
     {{0, 3, 5, 7, 10, 0, 0}, 5},                     /* MinPent */
     {{0, 2, 3, 5, 7, 9, 10}, 7},                     /* Dorian */
     {{0, 2, 4, 5, 7, 9, 11}, 7},                     /* Major */
+    /* Straempler additions (Arlo 12-12, after Vitling's Endless Acid Banger): SPARSE SETS. Mostly the root,
+       which with the octave roll means root and octaves, and one to three other notes now and then. A note
+       listed twice is chosen twice as often. */
+    {{0, 0, 0, 0, 0, 0, 0}, 1},                      /* Root: the root and its octaves */
+    {{0, 0, 0, 3, 0, 0, 0}, 4},                      /* R+3: a minor third one time in four */
+    {{0, 0, 0, 7, 10, 0, 0}, 5},                     /* R57: fifth and flat seven */
+    {{0, 0, 1, 1, 7, 10, 0}, 6},                     /* Dark: flat two, fifth, flat seven */
+    {{0, 0, 2, 3, 7, 0, 0}, 5},                      /* R235: two, minor third, fifth */
 };
-const char *const TB3PO_SCALE_NAMES[TB3PO_NSCALES] = {"MIN", "PHRY", "HARM", "MPEN", "DOR", "MAJ"};
+const char *const TB3PO_SCALE_NAMES[TB3PO_NSCALES] = {"MIN", "PHRY", "HARM", "MPEN", "DOR", "MAJ", "ROOT", "R+3", "R57", "DARK", "R235"};
 
 static uint32_t rng_u32(uint32_t *r)                 /* xorshift32, as schwung-tb3po */
 {
@@ -155,3 +163,5 @@ int tb3po_scale_semis(int scale, int deg)
     return sc->deg[d] + 12 * oct;
 }
 int tb3po_scale_len(int scale) { return SCALES[scale >= 0 && scale < TB3PO_NSCALES ? scale : 0].len; }
+/* a sparse set has no chords of its own: a pad line playing chords in its key uses this scale */
+int tb3po_scale_chords(int scale) { return scale == 9 ? 1 : scale >= 6 && scale < TB3PO_NSCALES ? 0 : scale; }

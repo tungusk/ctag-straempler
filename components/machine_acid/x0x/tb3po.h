@@ -7,10 +7,11 @@
 #pragma once
 #include "pattern.h"
 
-#define TB3PO_NSCALES 6
+#define TB3PO_NSCALES 11
 extern const char *const TB3PO_SCALE_NAMES[TB3PO_NSCALES];
 int tb3po_scale_semis(int scale, int deg);   /* Straempler: degree -> semitones above the root */
 int tb3po_scale_len(int scale);
+int tb3po_scale_chords(int scale);          /* Straempler: the seven-note scale a sparse set's chords come from */
 
 void tb3po_defaults(tb3po_cfg_t *g, uint32_t seed);
 /* write a whole line (len steps) from g (g->seed) */

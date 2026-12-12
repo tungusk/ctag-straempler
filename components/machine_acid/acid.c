@@ -109,9 +109,9 @@ void ac_pad_chord(int v, int pos, int n[3])
     if (key->root >= 7) base -= 12;                              // G..B sit under, not over
     if (ac.pseq[v] == AC_PS_PROG) {
         static const int8_t k_prog[4] = { 0, 5, 3, 4 };           // degrees of a seven-note scale
-        const int len = tb3po_scale_len(key->scale);
+        const int cs = tb3po_scale_chords(key->scale), len = tb3po_scale_len(cs);     // (a sparse set borrows its parent scale's chords)
         int d = (k_prog[pos & 3] * len + 3) / 7;
-        for (int k = 0; k < 3; k++) n[k] = tb3po_scale_semis(key->scale, d + 2 * k);
+        for (int k = 0; k < 3; k++) n[k] = tb3po_scale_semis(cs, d + 2 * k);
         if (n[0] > 7) for (int k = 0; k < 3; k++) n[k] -= 12;     // the VI goes under the I
         for (int k = 0; k < 3; k++) n[k] += base;
     } else { n[0] = base; n[1] = base + 7; n[2] = base + 12; }

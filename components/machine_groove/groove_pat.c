@@ -149,7 +149,8 @@ void gv_pat_block(void)
             const int sf = ac.step_frames > 100 ? ac.step_frames : 5000, bar_f = sf * 16;
             gv_sfx_tempo(sf);
             if (!gv.sfx_off) {
-                if (gv.arr_hit == 1) { gv_sfx_boom(sf); gv_sfx_fall(sf, bar_f * 2); }
+                if (gv.arr_hit == 1) gv_sfx_boom(sf);                        // (12-12, Arlo: a whoosh only rises or only falls. The arrival had the
+                                                                             //  riser run straight into a two-bar fall; now the rise ends on the boom)
                 else if (gv.arr_hit == 2) gv_sfx_fall(sf, bar_f * 2);
             }
             gv.arr_hit = 0;
@@ -289,8 +290,8 @@ static const gv_feel_t k_feel[3] = {
     // (12-11, Arlo: "too funky ... stay on the house beats more": House took the place of
     //  Funk { 48, Garage / Electro / UK Funky, 70 45 55 2 DOR, the modded 303 }, and Hard comes last)
     { "House", 24, { "Disco", "Tech Hs", "Italo" },                    55,    35,    30,    1,     0 /*MIN*/,  0, 0, 0 },
-    { "Deep", 24, { "Dub Tek", "Deep", "Minimal" },                    40,    25,    45,    2,     0 /*MIN*/,  5, 0, 1 },   // the pad turns to glass
-    { "Hard",  0, { "Techno", "Industr", "Stomp" },                    90,    65,    15,    1,     1 /*PHRY*/, 0, 0, 0 },
+    { "Deep", 24, { "Dub Tek", "Deep", "Minimal" },                    40,    25,    45,    2,     8 /*R57*/,  5, 0, 1 },   // the pad turns to glass; a sparse line (12-12)
+    { "Hard",  0, { "Techno", "Industr", "Stomp" },                    90,    65,    15,    2,     9 /*DARK*/, 0, 0, 0 },   // (12-12: the sparse phrygian set over two octaves; was PHRY over one)
 };
 
 static void arr_next_track(void)
