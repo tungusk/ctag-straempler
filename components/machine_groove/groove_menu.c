@@ -25,12 +25,12 @@
 #include "sample_browser.h"
 #include "sample_ram.h"
 
-enum { H_DRUMS = 0, H_LINE, H_MIX, H_PAT, H_ARR, H_EVO, H_ALOOP, H_SFX, H_SONG, H_CHAIN, H_COPY, H_PASTE, H_CLEAR, H_NEWBEAT, H_DENS, H_DSRC, H_LOOP1, H_LOOP2, H_LOOP3, H_LOOP4, H_LPLAY, H_MASTER, H_MATRIX, H_DSETUP, H_ASETUP, H_DON, H_AON, H_KIT, H_SWING, H_RUN, H_CLK, H_N };
+enum { H_DRUMS = 0, H_LINE, H_MIX, H_PAT, H_ARR, H_EVO, H_ALOOP, H_SFX, H_SONG, H_CHAIN, H_COPY, H_PASTE, H_CLEAR, H_NEWBEAT, H_DENS, H_DSRC, H_LOOP1, H_LOOP2, H_LOOP3, H_LOOP4, H_LPLAY, H_INGATE, H_MASTER, H_MATRIX, H_DSETUP, H_ASETUP, H_DON, H_AON, H_KIT, H_SWING, H_RUN, H_CLK, H_N };
 static const setup_item_t gv_items[H_N] = {
     {"Drum Grid", ST_ACTION}, {"Acid Line", ST_ACTION}, {"Mixer", ST_ACTION},
     {"Pattern", ST_RANGE}, {"Arrange", ST_TOGGLE}, {"Next Tracks", ST_TOGGLE}, {"Arrange Loops", ST_TOGGLE}, {"Arrange SFX", ST_TOGGLE}, {"Song From This", ST_ACTION}, {"Chain", ST_RANGE}, {"Copy Pattern", ST_ACTION}, {"Paste Pattern", ST_ACTION}, {"Clear Pattern", ST_ACTION},
     {"New Beat", ST_ACTION}, {"Beat Density", ST_RANGE},
-    {"Drums From", ST_TOGGLE}, {"Loop 1", ST_ACTION}, {"Loop 2", ST_ACTION}, {"Loop 3", ST_ACTION}, {"Loop 4", ST_ACTION}, {"Loop Play", ST_TOGGLE}, {"Master", ST_ACTION},
+    {"Drums From", ST_TOGGLE}, {"Loop 1", ST_ACTION}, {"Loop 2", ST_ACTION}, {"Loop 3", ST_ACTION}, {"Loop 4", ST_ACTION}, {"Loop Play", ST_TOGGLE}, {"Input Gate", ST_TOGGLE}, {"Master", ST_ACTION},
     {"CV Matrix", ST_ACTION}, {"Drum Setup", ST_ACTION}, {"Acid Setup", ST_ACTION},
     {"Drums", ST_TOGGLE}, {"303", ST_TOGGLE}, {"Kit", ST_TOGGLE}, {"Swing", ST_RANGE}, {"Run", ST_TOGGLE}, {"Clock Src", ST_TOGGLE},
 };
@@ -56,6 +56,9 @@ static void gv_val(int i, char *v, size_t n)
         case H_ALOOP: snprintf(v, n, "%s", gv.arr_noloop ? "OFF" : "ON"); break;
         case H_DENS:  snprintf(v, n, "%d", gv.beat_dens); break;
         case H_LPLAY: snprintf(v, n, "%s", gv.loop_tape ? "Tape" : "Slice"); break;
+        case H_INGATE: { static const char *const k_ig[GV_IG_N] = { "Open", "Pump", "Hat C", "Hat O", "303 A", "303 B" };
+                         if (gv.level[GVM_IN]) snprintf(v, n, "%s", k_ig[gv.in_gate % GV_IG_N]); else snprintf(v, n, "%s (in 0)", k_ig[gv.in_gate % GV_IG_N]); }
+            break;
         case H_DSRC:  if (gv.dsrc) snprintf(v, n, "Loop %d%s", gv.dsrc, gv_loop_ok(gv.dsrc - 1) ? "" : " (empty)"); else snprintf(v, n, "Kit"); break;
         case H_LOOP1: case H_LOOP2: case H_LOOP3: case H_LOOP4:
             if (gv_loop_ok(i - H_LOOP1)) snprintf(v, n, "%.8s %d", gv_loop_name(i - H_LOOP1), gv_loop_bpm(i - H_LOOP1)); else snprintf(v, n, "-"); break;
@@ -84,6 +87,7 @@ static void gv_adj(int i, int dir)
         case H_SFX:   gv.sfx_off = !gv.sfx_off; if (gv.sfx_off) gv_sfx_stop(); machine_state_dirty(); break;
         case H_CHAIN: v = gv.chain_len + dir; gv.chain_len = (uint8_t)(v < 1 ? 1 : v > GV_PATS ? GV_PATS : v); gv_pat_tag(); break;
         case H_LPLAY: gv.loop_tape = !gv.loop_tape; machine_state_dirty(); break;
+        case H_INGATE: gv.in_gate = (uint8_t)((gv.in_gate + dir + GV_IG_N) % GV_IG_N); machine_state_dirty(); break;
         case H_DSRC:  gv.dsrc = (uint8_t)((gv.dsrc + dir + GV_LOOPS + 1) % (GV_LOOPS + 1)); gv_bank_tag(); machine_state_dirty(); break;
         case H_DENS:  v = gv.beat_dens + dir * 5; gv.beat_dens = (uint8_t)(v < 0 ? 0 : v > 100 ? 100 : v); break;
         case H_DON:   gv.part_on[0] = !gv.part_on[0]; break;
@@ -150,10 +154,10 @@ static int groove_hub_handler(int it_id, int event, void *ev_data)
 }
 
 // ---- Mix: three faders, a peak meter, the knobs on K5..K7 --------------------
-static const char *const k_ch[GVM_N] = { "Drums", "303 A", "Master", "Pump", "303 B" };
-static const color_t k_ch_col[GVM_N] = { {255, 0, 0}, {0, 255, 0}, {255, 255, 255}, {255, 0, 220}, {0, 120, 255} };   // saturated RGB: drums red, 303 A green, 303 B blue
+static const char *const k_ch[GVM_N] = { "Drums", "303 A", "Master", "Pump", "303 B", "Input" };
+static const color_t k_ch_col[GVM_N] = { {255, 0, 0}, {0, 255, 0}, {255, 255, 255}, {255, 0, 220}, {0, 120, 255}, {255, 200, 0} };   // saturated RGB: drums red, 303 A green, 303 B blue
 // left to right on the screen; the faders are indexed as the knob map has them
-static const uint8_t k_ch_ord[GVM_N] = { GVM_DRUMS, GVM_ACID, GVM_ACIDB, GVM_MASTER, GVM_PUMP };
+static const uint8_t k_ch_ord[GVM_N] = { GVM_DRUMS, GVM_ACID, GVM_ACIDB, GVM_IN, GVM_MASTER, GVM_PUMP };
 static int ch_slot(int d) { for (int i = 0; i < GVM_N; i++) if (k_ch_ord[i] == d) return i; return 0; }
 static kstrip_t s_strip;
 static unsigned s_ch_sig[GVM_N];
@@ -161,8 +165,8 @@ static int s_meter_w = -1; static int s_meter_hold = 0, s_hold_n = 0;
 // vertical faders, left to right as the knobs K5..K8, and the output meter on the right
 #define MX_TOP 36
 #define MX_H   124                  // fader travel, px
-#define MX_COL 51                   // column pitch
-#define MX_X0  10
+#define MX_COL 43                   // column pitch (six faders; it was 51 for five)
+#define MX_X0  6
 #define MX_FW  20                   // fader width
 #define MT_X   272                  // meter
 #define MT_W   14

@@ -8,8 +8,12 @@
 #include "beats_priv.h"
 
 enum { GV_F_DRUMS = 0, GV_F_ACID, GV_F_MIX };
-enum { GVM_DRUMS = 0, GVM_ACID, GVM_MASTER, GVM_PUMP, GVM_ACIDB, GVM_N };   // ACID = 303 A; 303 B is last so the knob map and old presets keep their places
+enum { GVM_DRUMS = 0, GVM_ACID, GVM_MASTER, GVM_PUMP, GVM_ACIDB, GVM_IN, GVM_N };   // ACID = 303 A; 303 B is last so the knob map and old presets keep their places
 //   // the mixer's faders (Pump = the master's PUMP pot)
+// THE LINE INPUT IN THE MIX (Arlo 12-11): fader GVM_IN (0 = out of circuit), summed
+// before the master, through a gate: open, ducked by the kick, or opened by the
+// steps of a hat row or a 303 line
+enum { GV_IG_OPEN = 0, GV_IG_PUMP, GV_IG_CH, GV_IG_OH, GV_IG_A, GV_IG_B, GV_IG_N };
 #define GV_PATS 8
 #define GV_LOOPS 4
 typedef struct {
@@ -72,6 +76,9 @@ typedef struct {
     uint8_t seen_kick;
     volatile float gr_db;           // gain reduction for the screen
     int sel;                        // Mix page: the fader the encoder turns
+    uint8_t in_gate;                // GV_IG_*
+    uint8_t seen_kick_in; int in_att;   // the input's own duck: kick counter last seen, attack samples left
+    float in_env, in_duck;          // step gate 0..1 (slewed); duck 0..1 (1 = fully down)
 } groove_state_t;
 
 extern groove_state_t gv;

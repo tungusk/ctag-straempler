@@ -32,8 +32,8 @@
 #include "fastmath.h"
 
 groove_state_t gv;
-static const char *const k_mix_labels[GVM_N] = { "Drums", "303 A", "Master", "Pump", "303 B" };
-static const int8_t k_mix_defaults[GVM_N] = { 4, 5, 6, 7, -1 };    // K5..K8; 303 B has no knob by default
+static const char *const k_mix_labels[GVM_N] = { "Drums", "303 A", "Master", "Pump", "303 B", "Input" };
+static const int8_t k_mix_defaults[GVM_N] = { 4, 5, 6, 7, -1, -1 };    // K5..K8; 303 B and the input have no knob by default
 static const char *const k_cv_labels[GC_N] = {
     "A Cutoff", "A Reso", "A EnvMod", "A Decay", "B Cutoff",
     "BD Decay", "BD Tune", "SD Tone", "Hat Decay",
@@ -111,7 +111,6 @@ static void groove_stop(void)
 
 static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_BLOCK], const machine_io_t *io)
 {
-    (void)in;
     enum { N = MACHINE_BLOCK / 2 };
     if (!gv.up) { memset(out, 0, MACHINE_BLOCK * sizeof(int32_t)); return; }
 
@@ -268,6 +267,33 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         m = y < 0 ? -y : y; if (m > pk) pk = m;
         l[f] = x; r[f] = y;
     }
+    // THE LINE INPUT (see GV_IG_* in groove_priv.h), after the parts' faders. The fader at 0 costs nothing.
+    if (gv.level[GVM_IN]) {
+        const float gi = (float)gv.level[GVM_IN] * (float)gv.level[GVM_IN] * sq * gm * (1.0f / 65536.0f);
+        const int mode = gv.in_gate, st = bt.step;
+        float tgt = 1.0f;                                    // stopped, or between patterns: open
+        if (bt.run && st >= 0 && st < 16) {
+            const int kit = bt.kit ? 1 : 0;
+            if (mode == GV_IG_CH) tgt = (bt.on[kit][kit ? 7 : 10] >> st) & 1u ? 1.0f : 0.0f;       // 909 CH OH = 7 8, 808 OH CH = 9 10
+            else if (mode == GV_IG_OH) tgt = (bt.on[kit][kit ? 8 : 9] >> st) & 1u ? 1.0f : 0.0f;
+            else if (mode == GV_IG_A || mode == GV_IG_B) tgt = bstep_gate(&ac.line[mode - GV_IG_A].step[st]) ? 1.0f : 0.0f;
+        }
+        if (bt.kick_seq != gv.seen_kick_in) { gv.seen_kick_in = bt.kick_seq; if (mode == GV_IG_PUMP) gv.in_att = 96; }
+        if (mode != GV_IG_PUMP) { gv.in_att = 0; gv.in_duck = 0.0f; }
+        // the duck comes back over about a step and a half, so the off-beat is clear of it
+        const float rel = 1.0f - 1.0f / (1.5f * (float)(ac.step_frames > 1000 ? ac.step_frames : 5000));
+        float e = gv.in_env, dk = gv.in_duck; int att = gv.in_att;
+        for (int f = 0; f < N; f++) {
+            e += (tgt - e) * (tgt > e ? 0.03f : 0.004f);     // opens in ~1 ms, closes in ~6: no click, and a tail
+            if (att > 0) { att--; dk += (1.0f - dk) * 0.05f; } else dk *= rel;
+            const float g = gi * e * (1.0f - dk);
+            float x = l[f] + (float)in[f * 2] * g, y = r[f] + (float)in[f * 2 + 1] * g, m;
+            m = x < 0 ? -x : x; if (m > pk) pk = m;
+            m = y < 0 ? -y : y; if (m > pk) pk = m;
+            l[f] = x; r[f] = y;
+        }
+        gv.in_env = e < 1e-6f ? 0.0f : e; gv.in_duck = dk < 1e-6f ? 0.0f : dk; gv.in_att = att;
+    }
     gv.peak = pk * (1.0f / 32767.0f);
     // master bus: compressor (keyed by the kick for PUMP), filter, limiter. Skipped
     // sample for sample while all three are off.
@@ -334,6 +360,8 @@ static cJSON *groove_preset_save(void)
     cJSON_AddNumberToObject(o, "dlvl", gv.level[GVM_DRUMS]);
     cJSON_AddNumberToObject(o, "alvl", gv.level[GVM_ACID]);
     cJSON_AddNumberToObject(o, "blvl", gv.level[GVM_ACIDB]);
+    cJSON_AddNumberToObject(o, "ilvl", gv.level[GVM_IN]);
+    cJSON_AddNumberToObject(o, "igate", gv.in_gate);
     cJSON_AddNumberToObject(o, "mlvl", gv.level[GVM_MASTER]);
     cJSON_AddNumberToObject(o, "pmp", gv.level[GVM_PUMP]);
     cJSON_AddNumberToObject(o, "bdens", gv.beat_dens);
@@ -365,7 +393,8 @@ static void groove_preset_load(const cJSON *node)
     const cJSON *j;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "drums"))) machine_beats.preset_load(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "acid")))  machine_acid.preset_load(j);
-    static const char *const k[GVM_N] = { "dlvl", "alvl", "mlvl", "pmp", "blvl" };
+    static const char *const k[GVM_N] = { "dlvl", "alvl", "mlvl", "pmp", "blvl", "ilvl" };
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "igate")) && cJSON_IsNumber(j)) gv.in_gate = (uint8_t)(j->valueint < 0 ? 0 : j->valueint >= GV_IG_N ? GV_IG_N - 1 : j->valueint);
     // a preset from before the lines had a fader each: B takes A's level
     if (!cJSON_GetObjectItemCaseSensitive(node, "blvl") && (j = cJSON_GetObjectItemCaseSensitive(node, "alvl")) && cJSON_IsNumber(j))
         gv.level[GVM_ACIDB] = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 127 ? 127 : j->valueint);
