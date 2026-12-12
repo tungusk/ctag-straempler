@@ -151,6 +151,14 @@ void gv_pat_block(void)
             }
             gv.arr_hit = 0;
             const bool big_up = rise >= 3 || (pat_end && rise > 0);
+            {   // the knob wander's intensity for the bar that starts now (groove.c)
+                const float base = !(sc & K) ? -0.5f : (pat == 3 || pat == 6) ? 0.3f : 0.0f;
+                const int left = pl - (gv.arr_count % pl), nb = pl < 4 ? pl : 4;      // bars to the phrase's end; a build is the last four at most
+                float tgt = base;
+                if (big_up && left <= nb) tgt = base + (1.0f - base) * (float)(nb - left + 1) / (float)nb;
+                gv.w_i0 = gv.w_i1;
+                gv.w_i1 = tgt < gv.w_i0 - 0.5f ? gv.w_i0 - 0.5f : tgt;                 // down is slow: two bars from the top of a build
+            }
             if (last) {
                 if (rise > 0) {
                     bt.host_fill = big_up ? 2 : 1;
@@ -192,6 +200,7 @@ void gv_pat_block(void)
         }
     } else {
         bt.host_skip = 0; bt.host_fill = 0; bt.host_cut_from = 0; gv.arr_hp0 = gv.arr_hp1 = 0.0f; gv.arr_hit = 0; ac.host_mute = 0; ac.host_fill = 0; gv.arr_count = 0; gv.arr_total = 0;
+        gv.w_i0 = gv.w_i1 = 0.0f;
         // Arrange turned off in a later track: the record as written comes back, or the
         // feel that happened to be playing would be the record from here on
         if (s_home.have && (gv.arr_track & 3)) {
@@ -373,6 +382,7 @@ void gv_pat_save(cJSON *o)
     cJSON_AddNumberToObject(o, "chain", gv.chain_len);
     cJSON_AddNumberToObject(o, "arr", gv.arr_bars);
     cJSON_AddBoolToObject(o, "sfx", !gv.sfx_off);
+    cJSON_AddNumberToObject(o, "wander", gv.wander);
     cJSON_AddBoolToObject(o, "evolve", !gv.arr_fixed);
     cJSON_AddNumberToObject(o, "track", gv.arr_track);
     cJSON_AddBoolToObject(o, "arrloop", !gv.arr_noloop);
@@ -413,6 +423,7 @@ void gv_pat_load(const cJSON *node)
         gv.arr_bars = (uint8_t)(b >= 64 ? 64 : b >= 32 ? 32 : b >= 16 ? 16 : b >= 8 ? 8 : 0);
     }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "sfx")) && cJSON_IsBool(j)) gv.sfx_off = !cJSON_IsTrue(j);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "wander")) && cJSON_IsNumber(j)) gv.wander = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 3 ? 3 : j->valueint);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "arrloop")) && cJSON_IsBool(j)) gv.arr_noloop = !cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "evolve")) && cJSON_IsBool(j)) gv.arr_fixed = !cJSON_IsTrue(j);
     const cJSON *arr = cJSON_GetObjectItemCaseSensitive(node, "pats");

@@ -34,7 +34,7 @@ static kstrip_t s_strip;
 // the four knobs, left to right (K5..K8), on the selected line
 static void draw_strip(void)
 {
-    static const uint8_t dest[KSTRIP_N] = { ACM_DEC, ACM_CUT, ACM_RES, ACM_ENV };
+    static const uint8_t dest[KSTRIP_N] = { ACM_CUT, ACM_RES, ACM_ENV, ACM_DEC };
     kstrip_cell_t c[KSTRIP_N];
     int l = ac.sel;
     for (int i = 0; i < KSTRIP_N; i++) {

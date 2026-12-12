@@ -170,6 +170,49 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         } else gv.dhp_a = 0.0f;
         for (int d = 0; d < 4; d++) ac.ext_off[0][d] = (int8_t)(cv[GC_A_CUT + d] * 64.0f);
         ac.ext_off[1][0] = (int8_t)(cv[GC_B_CUT] * 64.0f);
+        for (int d = 1; d < 4; d++) ac.ext_off[1][d] = 0;
+        // KNOB WANDER: a 100 ms tick. Each pot's drift is a random walk on its speed (damped), turned back
+        // near the ends of its span and near the ends of the pot. A pot that was just moved (knob, encoder,
+        // preset) drops its drift at once, holds still 10 s and eases back in over the next 10.
+        { static uint8_t s_wt; static uint32_t s_wr = 0x2545F491u;
+          if (++s_wt >= 34) {
+            s_wt = 0;
+            static const float k_span[4] = { 0.0f, 14.0f, 26.0f, 40.0f };
+            static const float k_part[4] = { 1.0f, 0.7f, 0.8f, 0.7f };          // Cutoff moves the most
+            for (int v = 0; v < 2; v++) for (int d = 0; d < 4; d++) {
+                float *o = &gv.w_off[v][d], *u = &gv.w_vel[v][d];
+                const int pot = ac.pot[v][d];
+                if (pot - gv.w_seen[v][d] >= 2 || gv.w_seen[v][d] - pot >= 2) { /* one unit is knob noise */ gv.w_seen[v][d] = (uint8_t)pot; gv.w_touch[v][d] = 200; *o = 0.0f; *u = 0.0f; continue; }
+                if (gv.w_touch[v][d]) gv.w_touch[v][d]--;
+                const float span = k_span[gv.wander & 3] * k_part[d];
+                if (span <= 0.0f || AC_IS_PAD(ac.eng[v])) { *o *= 0.9f; *u = 0.0f; continue; }   // off, or a pad line: back to the pot
+                if (gv.w_touch[v][d] >= 100) continue;
+                const float sc = span * (1.0f / 110.0f);
+                #define GV_WR() (s_wr ^= s_wr << 13, s_wr ^= s_wr >> 17, s_wr ^= s_wr << 5, (float)(s_wr >> 8) * (1.0f / 16777216.0f))
+                *u = *u * (gv.w_touch[v][d] ? 0.8f : 0.98f) + (GV_WR() - 0.5f) * sc;
+                *o += *u;
+                const float at = (float)pot + *o;
+                if (*o > 0.6f * span || at > 114.0f) *u -= GV_WR() * sc;
+                else if (*o < -0.6f * span || at < 13.0f) *u += GV_WR() * sc;
+                #undef GV_WR
+                if (*o > span) { *o = span; *u = 0.0f; } else if (*o < -span) { *o = -span; *u = 0.0f; }
+            }
+          }
+        }
+        // ...and the arranger's hand on the same four pots (see w_i0): not on a pad line, and not on a pot just moved
+        float woff[2][4];
+        { static const float k_lvl[4] = { 0.0f, 0.5f, 0.75f, 1.0f };
+          const float in = gv.arr_bars ? gv.w_i0 + (gv.w_i1 - gv.w_i0) * (float)(bt.step < 0 ? 0 : bt.step) * (1.0f / 16.0f) : 0.0f;
+          const float up = in > 0.0f ? in : 0.0f, lv = k_lvl[gv.wander & 3];
+          const float bias[4] = { in * (in < 0.0f ? 36.0f : 30.0f) * lv, up * 22.0f * lv, up * 16.0f * lv, in * 18.0f * lv };
+          for (int v = 0; v < 2; v++) for (int d = 0; d < 4; d++) {
+              const int t = gv.w_touch[v][d];
+              const float yield = AC_IS_PAD(ac.eng[v]) || t >= 100 ? 0.0f : 1.0f - (float)t * 0.01f;
+              woff[v][d] = gv.w_off[v][d] + bias[d] * yield;
+          }
+        }
+        aoff[0] += woff[0][0]; aoff[1] += woff[1][0];
+        for (int v = 0; v < 2; v++) for (int d = 1; d < 4; d++) { float e = (float)ac.ext_off[v][d] + woff[v][d]; ac.ext_off[v][d] = (int8_t)(e < -100.0f ? -100.0f : e > 100.0f ? 100.0f : e); }
         for (int v = 0; v < 2; v++) { float e = (float)ac.ext_off[v][0] + aoff[v]; ac.ext_off[v][0] = (int8_t)(e < -100.0f ? -100.0f : e > 100.0f ? 100.0f : e); }
         const int kit = bt.kit == BT_909;
         if (kit != gv.mod_kit) {                         // drum destinations by name, per kit
@@ -383,6 +426,7 @@ static cJSON *groove_preset_save(void)
 #ifdef ESP_PLATFORM
     cJSON_AddNumberToObject(o, "tms", (double)(esp_timer_get_time() / 1000));
 #endif
+    { int t[8]; for (int i = 0; i < 8; i++) t[i] = (int)gv.w_off[i >> 2][i & 3]; cJSON_AddItemToObject(o, "wdr", cJSON_CreateIntArray(t, 8)); cJSON_AddNumberToObject(o, "win", (int)(gv.w_i1 * 100.0f)); }   // the knob wander right now, pot units: line A cut/res/env/dec, line B (diagnostic)
     { int t[4]; for (int i = 0; i < 4; i++) t[i] = (int)(gv.t_us[i] / 256u); cJSON_AddItemToObject(o, "tus", cJSON_CreateIntArray(t, 4)); }          // audio task stack never-used bytes (diagnostic)
     return o;
 }

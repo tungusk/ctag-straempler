@@ -25,10 +25,10 @@
 #include "sample_browser.h"
 #include "sample_ram.h"
 
-enum { H_DRUMS = 0, H_LINE, H_MIX, H_PAT, H_ARR, H_EVO, H_ALOOP, H_SFX, H_SONG, H_CHAIN, H_COPY, H_PASTE, H_CLEAR, H_NEWBEAT, H_DENS, H_DSRC, H_LOOP1, H_LOOP2, H_LOOP3, H_LOOP4, H_LPLAY, H_INGATE, H_MASTER, H_MATRIX, H_DSETUP, H_ASETUP, H_DON, H_AON, H_KIT, H_SWING, H_RUN, H_CLK, H_N };
+enum { H_DRUMS = 0, H_LINE, H_MIX, H_PAT, H_ARR, H_EVO, H_ALOOP, H_SFX, H_WANDER, H_SONG, H_CHAIN, H_COPY, H_PASTE, H_CLEAR, H_NEWBEAT, H_DENS, H_DSRC, H_LOOP1, H_LOOP2, H_LOOP3, H_LOOP4, H_LPLAY, H_INGATE, H_MASTER, H_MATRIX, H_DSETUP, H_ASETUP, H_DON, H_AON, H_KIT, H_SWING, H_RUN, H_CLK, H_N };
 static const setup_item_t gv_items[H_N] = {
     {"Drum Grid", ST_ACTION}, {"Acid Line", ST_ACTION}, {"Mixer", ST_ACTION},
-    {"Pattern", ST_RANGE}, {"Arrange", ST_TOGGLE}, {"Next Tracks", ST_TOGGLE}, {"Arrange Loops", ST_TOGGLE}, {"Arrange SFX", ST_TOGGLE}, {"Song From This", ST_ACTION}, {"Chain", ST_RANGE}, {"Copy Pattern", ST_ACTION}, {"Paste Pattern", ST_ACTION}, {"Clear Pattern", ST_ACTION},
+    {"Pattern", ST_RANGE}, {"Arrange", ST_TOGGLE}, {"Next Tracks", ST_TOGGLE}, {"Arrange Loops", ST_TOGGLE}, {"Arrange SFX", ST_TOGGLE}, {"Knob Wander", ST_TOGGLE}, {"Song From This", ST_ACTION}, {"Chain", ST_RANGE}, {"Copy Pattern", ST_ACTION}, {"Paste Pattern", ST_ACTION}, {"Clear Pattern", ST_ACTION},
     {"New Beat", ST_ACTION}, {"Beat Density", ST_RANGE},
     {"Drums From", ST_TOGGLE}, {"Loop 1", ST_ACTION}, {"Loop 2", ST_ACTION}, {"Loop 3", ST_ACTION}, {"Loop 4", ST_ACTION}, {"Loop Play", ST_TOGGLE}, {"Input Gate", ST_TOGGLE}, {"Master", ST_ACTION},
     {"CV Matrix", ST_ACTION}, {"Drum Setup", ST_ACTION}, {"Acid Setup", ST_ACTION},
@@ -52,6 +52,7 @@ static void gv_val(int i, char *v, size_t n)
         case H_CLEAR: snprintf(v, n, "press"); break;
         case H_SONG:  snprintf(v, n, "press"); break;
         case H_SFX:   snprintf(v, n, "%s", gv.sfx_off ? "OFF" : "ON"); break;
+        case H_WANDER: { static const char *const k_w[4] = { "OFF", "Low", "Mid", "High" }; snprintf(v, n, "%s", k_w[gv.wander & 3]); } break;
         case H_EVO:   snprintf(v, n, "%s", gv.arr_fixed ? "OFF" : "ON"); break;
         case H_ALOOP: snprintf(v, n, "%s", gv.arr_noloop ? "OFF" : "ON"); break;
         case H_DENS:  snprintf(v, n, "%d", gv.beat_dens); break;
@@ -82,6 +83,7 @@ static void gv_adj(int i, int dir)
             c = (c + dir + 5) % 5;
             if (!gv.arr_bars && c) c = 3;               // switching on starts at 32
             gv.arr_bars = k[c]; gv.arr_count = 0; gv_pat_tag(); machine_state_dirty(); break; }
+        case H_WANDER: gv.wander = (uint8_t)((gv.wander + dir + 4) & 3); machine_state_dirty(); break;
         case H_EVO:   gv.arr_fixed = !gv.arr_fixed; machine_state_dirty(); break;
         case H_ALOOP: gv.arr_noloop = !gv.arr_noloop; if (gv.arr_noloop) gv.arr_dsrc = 0; gv_bank_tag(); machine_state_dirty(); break;
         case H_SFX:   gv.sfx_off = !gv.sfx_off; if (gv.sfx_off) gv_sfx_stop(); machine_state_dirty(); break;
@@ -391,7 +393,7 @@ const machine_ui_t groove_menu_ui = {
     .n_main = 4,
     .register_pages = groove_register_pages,
     .main_event = groove_main_event,
-    .boot_target = M_BEATS_LIVE,
+    .boot_target = M_ACID_LIVE,          // the 303 page first (Arlo 12-12)
     .setup = &gv_setup,
     .caps = MC_CLOCK | MC_FX | MC_MATRIX,
 };

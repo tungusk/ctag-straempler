@@ -79,6 +79,17 @@ typedef struct {
     uint8_t in_gate;                // GV_IG_*
     uint8_t seen_kick_in; int in_att;   // the input's own duck: kick counter last seen, attack samples left
     float in_env, in_duck;          // step gate 0..1 (slewed); duck 0..1 (1 = fully down)
+    // KNOB WANDER (Arlo 12-12, after the Endless Acid Banger): each 303 line's Cutoff / Reso / EnvMod / Decay
+    // drifts on a slow random walk around where its pot sits; a pot you move holds still for a while
+    uint8_t wander;                 // 0 off, 1..3 = how far (low / mid / high)
+    float w_off[2][4], w_vel[2][4]; // the drift, in pot units, and its speed
+    uint8_t w_seen[2][4];           // the pots as last seen
+    uint8_t w_touch[2][4];          // 100 ms ticks left of "hands on": 200..100 still, 100..0 easing back in
+    // THE WANDER KNOWS THE ARRANGEMENT (Arlo 12-12: "fades the knobs up and down intelligently leading into and
+    // out of builds"): an intensity the arranger sets a bar at a time, -1..1, this bar's start and end. Up through
+    // the bars before a big rise (cutoff, resonance, env mod and decay all climb), let down over the bars after
+    // it, low and closed while the kick rests, a little up in the peaks.
+    float w_i0, w_i1;
 } groove_state_t;
 
 extern groove_state_t gv;

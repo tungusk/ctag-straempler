@@ -18,9 +18,9 @@ acid_state_t ac;
 // page has SELECTED, the last four the OTHER one (Arlo 12-10).
 const char *const ac_mtx_labels[ACM_N] = { "Sel Cutoff", "Sel Reso", "Sel EnvMod", "Sel Decay",
                                            "Oth Cutoff", "Oth Reso", "Oth EnvMod", "Oth Decay" };
-// the four knobs play the SELECTED line (see ac process): K5 decay, K6 cutoff, K7 resonance, K8 env mod
-// ...and the four jack-only CVs play the other line the same way: CV1 decay, CV2 cutoff, CV3 resonance, CV4 env mod
-static const int8_t ac_mtx_defaults[ACM_N] = { 5, 6, 7, 4, 1, 2, 3, 0 };
+// the four knobs play the SELECTED line (see ac process): K5 cutoff, K6 resonance, K7 env mod, K8 decay (Arlo 12-12: decay to the right)
+// ...and the four jack-only CVs play the other line the same way: CV1 cutoff, CV2 resonance, CV3 env mod, CV4 decay
+static const int8_t ac_mtx_defaults[ACM_N] = { 4, 5, 6, 7, 0, 1, 2, 3 };
 static const uint8_t k_dest_pot[ACM_PER] = { 0, 1, 2, 3 };      // bass303 pot index of each dest
 static uint32_t s_rng = 0x3A5C91u;
 
