@@ -167,7 +167,7 @@ static int s_meter_w = -1; static int s_meter_hold = 0, s_hold_n = 0;
 #define MX_H   124                  // fader travel, px
 #define MX_COL 43                   // column pitch (six faders; it was 51 for five)
 #define MX_X0  6
-#define MX_FW  20                   // fader width
+#define MX_FW  28                   // fader width (20 until 12-11: Arlo "widen the bars")
 #define MT_X   272                  // meter
 #define MT_W   14
 
