@@ -391,7 +391,8 @@ static void groove_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "sfxtest")) && cJSON_IsNumber(j)) {      // bench: hear one on its own
         if (j->valueint == 1) gv_sfx_riser(88200);
         else if (j->valueint == 2) { gv_sfx_boom(1); gv_sfx_fall(1, 88200); }
-        else if (j->valueint == 3) gv_sfx_ping(1, 93);
+        else if (j->valueint == 3) gv_sfx_ping(1, 93, 0);
+        else if (j->valueint == 4) gv_sfx_ping(1, 93, 1);
     }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "patcopy")) && cJSON_IsTrue(j)) gv_pat_copy();
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "patpaste")) && cJSON_IsTrue(j)) gv_pat_paste();

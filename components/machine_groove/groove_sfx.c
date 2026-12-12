@@ -5,6 +5,9 @@
 //   FALL    the same noise coming down from the top, on the one after a drop
 //   BOOM    a sine falling from 110 to 38 Hz with a long tail, on the one of a big arrival
 //   PING    a short high sine in the line's key, into the echo (three 16ths, feeding back)
+//   TOCK    the ping's other voice (Arlo 12-11: "needs an alt sound"): an octave down, a
+//           two-operator FM pluck with a woody knock; pings take turns between the two
+// The echo feeds back 0.32 (was 0.55; Arlo 12-11: "keep but less repeats"): about three.
 // About 10 us a block while something sounds, nothing while silent. Original code.
 #include <string.h>
 #include "esp_heap_caps.h"
@@ -26,6 +29,7 @@ static struct {
     uint32_t b_ph; float b_p, b_env;
     // ping
     uint32_t p_ph, p_inc; float p_env;
+    uint32_t m_ph, m_inc; float m_idx, p_dec; uint8_t p_kind, ping_kind, turn;      // the tock's modulator; which voice sounds / is asked for
     // things asked for a little ahead of time (frames until they start; 0 = none)
     int boom_in, fall_in, ping_in; int fall_len; int ping_note;
     float *dl; uint32_t dw; int d_len; int tail;          // echo (d_len in quarter-rate frames); frames of tail still worth rendering
@@ -64,7 +68,12 @@ static void sweep(float f0, float f1, float a0, float a1, int frames)
 void gv_sfx_riser(int frames) { sweep(260.0f, 6500.0f, 0.01f, 0.13f, frames); }   // (levels a third of the first try: Arlo "too loud")
 void gv_sfx_fall(int in_frames, int frames) { sx.fall_in = in_frames > 0 ? in_frames : 1; sx.fall_len = frames; }
 void gv_sfx_boom(int in_frames) { sx.boom_in = in_frames > 0 ? in_frames : 1; }
-void gv_sfx_ping(int in_frames, int note) { sx.ping_in = in_frames > 0 ? in_frames : 1; sx.ping_note = note; }
+// kind: 0 = glass ping, 1 = tock, < 0 = take turns
+void gv_sfx_ping(int in_frames, int note, int kind)
+{
+    sx.ping_in = in_frames > 0 ? in_frames : 1; sx.ping_note = note;
+    sx.ping_kind = (uint8_t)(kind < 0 ? (sx.turn++ & 1) : kind);
+}
 void gv_sfx_stop(void) { sx.n_left = 0; sx.boom_in = sx.fall_in = sx.ping_in = 0; sx.b_env = sx.p_env = 0.0f; }
 
 static inline float sfx_sin(uint32_t ph)
@@ -79,18 +88,24 @@ bool gv_sfx_render(float *out, int n)
     if (sx.boom_in > 0 && (sx.boom_in -= n) <= 0) { sx.boom_in = 0; sx.b_env = 0.26f; sx.b_p = 1.0f; sx.b_ph = 0; }
     if (sx.fall_in > 0 && (sx.fall_in -= n) <= 0) { sx.fall_in = 0; sweep(6500.0f, 180.0f, 0.11f, 0.0f, sx.fall_len); }
     if (sx.ping_in > 0 && (sx.ping_in -= n) <= 0) {
-        sx.ping_in = 0; sx.p_env = 0.10f;
-        sx.p_inc = (uint32_t)(440.0f * fm_exp2f((float)(sx.ping_note - 69) * (1.0f / 12.0f)) * (4294967296.0f / SFX_SR));
+        sx.ping_in = 0; sx.p_kind = sx.ping_kind;
+        const float hz = 440.0f * fm_exp2f((float)(sx.ping_note - (sx.p_kind ? 81 : 69)) * (1.0f / 12.0f));
+        sx.p_inc = (uint32_t)(hz * (4294967296.0f / SFX_SR));
+        sx.m_inc = (uint32_t)(hz * 2.76f * (4294967296.0f / SFX_SR)); sx.m_ph = 0; sx.p_ph = 0;
+        sx.m_idx = sx.p_kind ? 1.4e9f : 0.0f;                 // phase swing, of 2^32 a cycle
+        sx.p_env = sx.p_kind ? 0.13f : 0.10f;
+        sx.p_dec = sx.p_kind ? 0.99962f : 0.99975f;           // ~60 ms / ~90 ms
     }
     const bool live = sx.n_left > 0 || sx.b_env > 1e-4f || sx.p_env > 1e-4f;
-    if (live) sx.tail = sx.d_len * 40;
+    if (live) sx.tail = sx.d_len * 24;
     else { if (sx.tail <= 0 || !sx.dl) return false; sx.tail -= n; }
 
     float lp = sx.lp, bp = sx.bp;
     const float f = sx.f > 0.95f ? 0.95f : sx.f, amp = sx.amp;
     const bool sw = sx.n_left > 0;
     uint32_t rng = sx.rng;
-    float be = sx.b_env, bpit = sx.b_p, pe = sx.p_env;
+    float be = sx.b_env, bpit = sx.b_p, pe = sx.p_env, mi = sx.m_idx;
+    const float pdec = sx.p_dec;
     for (int i = 0; i < n; i++) {
         float dry = 0.0f, send = 0.0f;
         if (sw) {
@@ -109,9 +124,11 @@ bool gv_sfx_render(float *out, int n)
         }
         if (pe > 1e-4f) {
             sx.p_ph += sx.p_inc;
-            const float y = sfx_sin(sx.p_ph) * pe;
+            uint32_t ph = sx.p_ph;
+            if (mi > 1.0f) { sx.m_ph += sx.m_inc; ph += (uint32_t)(int32_t)(sfx_sin(sx.m_ph) * mi); mi *= 0.9990f; }   // the knock is gone in ~25 ms
+            const float y = sfx_sin(ph) * pe;
             dry += y; send += y;
-            pe *= 0.99975f;                                   // ~90 ms
+            pe *= pdec;
         }
         float echo = 0.0f;
         if (sx.dl) {
@@ -120,14 +137,14 @@ bool gv_sfx_render(float *out, int n)
                 sx.e_k = 0;
                 sx.e_prev = sx.e_cur;
                 sx.e_cur = sx.dl[(sx.dw - (uint32_t)sx.d_len) & (SFX_DL - 1)];
-                sx.dl[sx.dw & (SFX_DL - 1)] = sx.e_acc * 0.25f + sx.e_cur * 0.55f;
+                sx.dl[sx.dw & (SFX_DL - 1)] = sx.e_acc * 0.25f + sx.e_cur * 0.32f;
                 sx.e_acc = 0.0f; sx.dw++;
             }
             echo = sx.e_prev + (sx.e_cur - sx.e_prev) * (float)sx.e_k * 0.25f;
         }
         out[i] = dry + echo * 0.8f;
     }
-    sx.rng = rng; sx.b_env = be; sx.b_p = bpit; sx.p_env = pe;
+    sx.rng = rng; sx.b_env = be; sx.b_p = bpit; sx.p_env = pe; sx.m_idx = mi;
     if (sw) {
         sx.lp = lp; sx.bp = bp;
         sx.f *= sx.fmul; sx.amp += sx.ainc;

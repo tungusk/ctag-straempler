@@ -86,7 +86,7 @@ void gv_sfx_tempo(int step_frames);
 void gv_sfx_riser(int frames);                    // noise climbing for this long, then cut
 void gv_sfx_fall(int in_frames, int frames);      // noise coming down, starting in_frames from now
 void gv_sfx_boom(int in_frames);
-void gv_sfx_ping(int in_frames, int note);
+void gv_sfx_ping(int in_frames, int note, int kind);   // kind 0 glass ping, 1 tock, -1 take turns
 void gv_sfx_stop(void);
 bool gv_sfx_render(float *out, int n);
 // sampled loops in place of the drums (groove_loop.c)

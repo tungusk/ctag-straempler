@@ -174,7 +174,7 @@ void gv_pat_block(void)
                 if ((quiet && (gv.arr_count & 1) == 0) || (!quiet && pl >= 4 && in_ph == pl / 2 && (turn & 1))) {
                     static const int8_t k_pn[4] = { 0, 7, 12, 3 };
                     const tb3po_cfg_t *key = &ac.line[!AC_IS_PAD(ac.eng[0]) ? 0 : 1].gen;
-                    gv_sfx_ping(sf + sf * 4 * (int)(turn & 3), 84 + key->root + k_pn[(gv.arr_total + turn) & 3] + ac.host_transpose);
+                    gv_sfx_ping(sf + sf * 4 * (int)(turn & 3), 84 + key->root + k_pn[(gv.arr_total + turn) & 3] + ac.host_transpose, -1);
                 }
             }
             #undef SC_E
