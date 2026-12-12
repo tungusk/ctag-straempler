@@ -157,7 +157,7 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
             const float bar = (float)gv.arr_count + (float)step * (1.0f / 16.0f);
             for (int v = 0; v < 2; v++) {
                 if (AC_IS_PAD(ac.eng[v])) aoff[v] = -34.0f + 42.0f * bar / (float)gv_arr_len(gv.pat_cur);
-                else {
+                else if (!gv.wander) {                                      // (with Knob Wander on, the wander is the movement: the two together swamped the knob, Arlo 12-12)
                     const uint32_t ph = ((gv.arr_total * 16u + (uint32_t)step + (uint32_t)v * 64u) & 255u) << 24;
                     const float x = (float)(int32_t)ph * (1.0f / 2147483648.0f);
                     aoff[v] = 20.0f * 4.0f * x * (1.0f - (x < 0.0f ? -x : x));
@@ -177,7 +177,7 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         { static uint8_t s_wt; static uint32_t s_wr = 0x2545F491u;
           if (++s_wt >= 34) {
             s_wt = 0;
-            static const float k_span[4] = { 0.0f, 14.0f, 26.0f, 40.0f };
+            static const float k_span[4] = { 0.0f, 8.0f, 16.0f, 28.0f };
             static const float k_part[4] = { 1.0f, 0.7f, 0.8f, 0.7f };          // Cutoff moves the most
             for (int v = 0; v < 2; v++) for (int d = 0; d < 4; d++) {
                 float *o = &gv.w_off[v][d], *u = &gv.w_vel[v][d];
@@ -204,11 +204,16 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         { static const float k_lvl[4] = { 0.0f, 0.5f, 0.75f, 1.0f };
           const float in = gv.arr_bars ? gv.w_i0 + (gv.w_i1 - gv.w_i0) * (float)(bt.step < 0 ? 0 : bt.step) * (1.0f / 16.0f) : 0.0f;
           const float up = in > 0.0f ? in : 0.0f, lv = k_lvl[gv.wander & 3];
-          const float bias[4] = { in * (in < 0.0f ? 36.0f : 30.0f) * lv, up * 22.0f * lv, up * 16.0f * lv, in * 18.0f * lv };
+          const float bias[4] = { in * 24.0f * lv, up * 18.0f * lv, up * 12.0f * lv, in * 14.0f * lv };
           for (int v = 0; v < 2; v++) for (int d = 0; d < 4; d++) {
               const int t = gv.w_touch[v][d];
               const float yield = AC_IS_PAD(ac.eng[v]) || t >= 100 ? 0.0f : 1.0f - (float)t * 0.01f;
-              woff[v][d] = gv.w_off[v][d] + bias[d] * yield;
+              // AN OFFSET ON THE KNOB, and the knob stays in charge (Arlo 12-12: "the knobs don't seem to be doing much
+              // any more"): the movement shrinks as the pot nears the end it is moving toward, so a knob all the way
+              // down stays down and one all the way up stays up
+              const float o = gv.w_off[v][d] + bias[d] * yield, pot = (float)ac.pot[v][d];
+              const float room = (o > 0.0f ? 127.0f - pot : pot) * (1.0f / 48.0f);
+              woff[v][d] = o * (room < 1.0f ? room : 1.0f);
           }
         }
         aoff[0] += woff[0][0]; aoff[1] += woff[1][0];
