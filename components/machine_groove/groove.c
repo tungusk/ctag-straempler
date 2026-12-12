@@ -49,7 +49,10 @@ static void gv_drum_step(int step, long idx)             // audio task, from the
 {
     const int d = GV_DSRC();
     if (!d) return;
-    if (step < 0) gv_loop_cut(); else gv_loop_step(d - 1, (uint32_t)(idx >> 4), step);
+    if (step < 0) { gv_loop_cut(); return; }
+    const clockin_t *c = clock_core();
+    const float bpm = (gv.loop_tape && c->clk.locked && clock_core_src() != CLK_SRC_OFF) ? clock_core_beat_bpm() : 0.0f;
+    gv_loop_step(d - 1, (uint32_t)(idx >> 4), step, bpm);
 }
 
 static esp_err_t groove_start(void)
@@ -318,7 +321,16 @@ static cJSON *groove_preset_save(void)
 {
     cJSON *o = cJSON_CreateObject();
     cJSON_AddItemToObject(o, "drums", machine_beats.preset_save());
-    cJSON_AddItemToObject(o, "acid", machine_acid.preset_save());
+    cJSON *an = machine_acid.preset_save();
+    {   // a pad the arranger's peak has borrowed as a second 303 is saved as the pad it is
+        // (12-11: a power-off in a peak left the line a 303 for good)
+        cJSON *ls = an ? cJSON_GetObjectItemCaseSensitive(an, "lines") : NULL;
+        for (int v = 0; v < 2 && ls; v++) {
+            cJSON *l = cJSON_GetArrayItem(ls, v), *e = l ? cJSON_GetObjectItemCaseSensitive(l, "eng") : NULL;
+            if (e && gv_arr_borrowed(v)) cJSON_SetNumberValue(e, gv_arr_borrowed(v));
+        }
+    }
+    cJSON_AddItemToObject(o, "acid", an);
     cJSON_AddNumberToObject(o, "dlvl", gv.level[GVM_DRUMS]);
     cJSON_AddNumberToObject(o, "alvl", gv.level[GVM_ACID]);
     cJSON_AddNumberToObject(o, "blvl", gv.level[GVM_ACIDB]);
@@ -329,6 +341,7 @@ static cJSON *groove_preset_save(void)
     gv_pat_save(o);
     { cJSON *la = cJSON_AddArrayToObject(o, "loops"); for (int i = 0; i < GV_LOOPS; i++) cJSON_AddItemToArray(la, cJSON_CreateString(gv_loop_name(i))); }
     cJSON_AddNumberToObject(o, "dsrc", gv.dsrc);
+    cJSON_AddBoolToObject(o, "ltape", gv.loop_tape);
     cJSON_AddBoolToObject(o, "don", gv.part_on[0]);
     cJSON_AddBoolToObject(o, "aon", gv.part_on[1]);
     cvmtx_save(&gv.cmtx, o);
@@ -389,6 +402,7 @@ static void groove_preset_load(const cJSON *node)
             const cJSON *e = cJSON_GetArrayItem(j, i);
             if (cJSON_IsString(e) && strcmp(e->valuestring, gv_loop_name(i))) gv_loop_load(i, e->valuestring);
         }
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "ltape")) && cJSON_IsBool(j)) gv.loop_tape = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "dsrc")) && cJSON_IsNumber(j)) gv.dsrc = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > GV_LOOPS ? GV_LOOPS : j->valueint);
     gv.mod_kit = -1;
     cvmtx_rearm(&gv.mtx);

@@ -64,6 +64,7 @@ static struct { bool have; gv_pat_t pat; uint8_t swing; tb3po_cfg_t gen[2]; } s_
 // as a second 303 instead, on its own step line, and goes back to being the pad
 // when the peak is over.
 static uint8_t s_dual_was[2];                  // the pad voice each line had before a peak borrowed it (0 = not borrowed)
+uint8_t gv_arr_borrowed(int v) { return s_dual_was[v & 1]; }
 static void arr_voices(int pat)
 {
     static const uint8_t k_dual[GV_PATS] = { 0, 0, 0, 1, 0, 0, 1, 0 };

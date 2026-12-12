@@ -10,6 +10,11 @@
 // tempo each slice runs into the next unbroken; faster, slices are cut short
 // (a 1.5 ms crossfade); slower, a slice fills the wait by playing back out of
 // its own tail as it dies away (12-11: a plain gap sounded choppy).
+//
+// TAPE play (gv.loop_tape, 12-11 later): the slices are read at clock tempo /
+// loop tempo, as a tape would be, so each one lasts exactly its step: nothing is
+// cut short and nothing has to be filled, and the pitch moves with the tempo.
+// The slicing stays (it is what keeps the swing and the arranger's cuts).
 // Reading costs ~10 us a block. Original code.
 #include <string.h>
 #include <stdio.h>
@@ -24,15 +29,17 @@
 #define GL_MAX_FRAMES (44100 * 9)    // 9 s: eight bars down to 107 BPM, four down to 54. 794 KB.
 #define GL_XF 64                     // crossfade, frames
 
-typedef struct { int16_t *buf; volatile uint32_t frames; uint8_t bars; float gain; char name[SAMPLE_ID_LEN]; } gl_loop_t;
-typedef struct { const int16_t *buf; uint32_t pos, end, lo; int left; int8_t dir; float g, dg, lvl; } gl_head_t;
+typedef struct { int16_t *buf; volatile uint32_t frames; uint8_t bars; float gain, bpm; char name[SAMPLE_ID_LEN]; } gl_loop_t;
+typedef struct { const int16_t *buf; uint32_t pos, end, lo, hi, frac, inc; int8_t dir; float g, dg, lvl; } gl_head_t;   // frac, inc: 16.16 of a frame; hi = where the slice ends (0 = already past it)
 static gl_loop_t s_loop[GV_LOOPS];
 static gl_head_t s_head[2];
 static int s_cur;                    // which head is the new one
+static float s_rate = 1.0f;          // tape play: the reading speed, eased from step to step
 
 const char *gv_loop_name(int i) { return (i >= 0 && i < GV_LOOPS && s_loop[i].frames) ? s_loop[i].name : ""; }
 bool gv_loop_ok(int i) { return i >= 0 && i < GV_LOOPS && s_loop[i].frames > 0; }
 int gv_loop_bars(int i) { return gv_loop_ok(i) ? s_loop[i].bars : 0; }
+int gv_loop_bpm(int i) { return gv_loop_ok(i) ? (int)(s_loop[i].bpm + 0.5f) : 0; }
 
 void gv_loop_unload(int i)
 {
@@ -86,14 +93,15 @@ int gv_loop_load(int i, const char *id)
     int pk = 1;                                  // every loop plays at the same peak, whatever it was recorded at
     for (uint32_t k = 0; k < got_all; k++) { const int a = buf[k] < 0 ? -buf[k] : buf[k]; if (a > pk) pk = a; }
     s_loop[i].gain = 0.9f / (float)pk;
-    s_loop[i].buf = buf; s_loop[i].bars = (uint8_t)bars;
+    s_loop[i].buf = buf; s_loop[i].bars = (uint8_t)bars; s_loop[i].bpm = (float)bars * 240.0f / secs;
     strlcpy(s_loop[i].name, id, sizeof(s_loop[i].name));
     s_loop[i].frames = got_all;                  // last: now the audio task may use it
     return 0;
 }
 
-// audio task: the sequencer has reached `step` (0..15) of bar `bar`; start that slice
-void gv_loop_step(int i, uint32_t bar, int step)
+// audio task: the sequencer has reached `step` (0..15) of bar `bar`; start that slice.
+// bpm = the clock's tempo for tape play; 0 = read at the loop's own speed
+void gv_loop_step(int i, uint32_t bar, int step, float bpm)
 {
     if (!gv_loop_ok(i) || step < 0) return;
     const gl_loop_t *L = &s_loop[i];
@@ -101,17 +109,22 @@ void gv_loop_step(int i, uint32_t bar, int step)
     const uint32_t k = (bar % L->bars) * 16u + (uint32_t)step;
     const uint32_t start = (uint32_t)(((uint64_t)k * frames) / slices), sl = frames / slices;
     gl_head_t *old = &s_head[s_cur];
-    if (old->g > 0.0f || old->left > 0) { old->dg = -1.0f / GL_XF; old->left = 0; }       // the last slice bows out
+    if (old->g > 0.0f || old->hi) { old->dg = -1.0f / GL_XF; old->hi = 0; }               // the last slice bows out
+    float want = (bpm > 20.0f && L->bpm > 20.0f) ? bpm / L->bpm : 1.0f;
+    if (want < 0.5f) want = 0.5f; else if (want > 2.0f) want = 2.0f;                      // past an octave either way it is the slicing again
+    if (bpm <= 0.0f || s_rate == 1.0f) s_rate = want;                                    // from plain play: at once
+    else s_rate += 0.25f * (want - s_rate);                                               // a jittery clock must not wobble the pitch
     s_cur ^= 1;
     gl_head_t *h = &s_head[s_cur];
-    h->buf = L->buf; h->pos = start; h->lo = start; h->end = frames; h->left = (int)sl; h->dir = 1;
+    h->buf = L->buf; h->pos = start; h->lo = start; h->hi = start + sl; h->end = frames; h->dir = 1;
+    h->frac = 0; h->inc = (uint32_t)(s_rate * 65536.0f + 0.5f);
     h->g = 0.0f; h->dg = 1.0f / GL_XF; h->lvl = L->gain;
 }
 
 // audio task: fade whatever is playing (a cut, a pattern that is not a loop, a stop)
 void gv_loop_cut(void)
 {
-    for (int k = 0; k < 2; k++) if (s_head[k].g > 0.0f) { s_head[k].dg = -1.0f / GL_XF; s_head[k].left = 0; }
+    for (int k = 0; k < 2; k++) if (s_head[k].g > 0.0f) { s_head[k].dg = -1.0f / GL_XF; s_head[k].hi = 0; }
 }
 
 // adds the loop to out (mono, +-1); false = nothing sounding
@@ -127,20 +140,29 @@ bool gv_loop_render(float *out, int n)
         if (!live) { h->g = 0.0f; h->dg = 0.0f; h->buf = NULL; continue; }
         any = true;
         float g = h->g, dg = h->dg;
-        uint32_t pos = h->pos;
+        uint32_t pos = h->pos, frac = h->frac;
+        const uint32_t inc = h->inc, end = h->end;
+        const int16_t *const buf = h->buf;
+        const float lvl = h->lvl;
         for (int i = 0; i < n; i++) {
-            if (pos >= h->end) { g = 0.0f; dg = 0.0f; break; }
+            if (pos >= end) { g = 0.0f; dg = 0.0f; break; }
             g += dg;
             if (g >= 1.0f) { g = 1.0f; dg = 0.0f; }
             else if (g <= 0.0f) { g = 0.0f; dg = 0.0f; break; }
-            out[i] += (float)h->buf[pos] * h->lvl * g;
-            if (h->dir > 0) pos++; else if (pos > h->lo) pos--; else { g = 0.0f; dg = 0.0f; break; }
-            // the slice is over and no step has come (the clock is slower than the loop):
-            // it plays back out of its own tail, dying away, so the gap is a decay and
-            // not a hole, and the next slice's hit is not heard early
-            if (h->dir > 0 && h->left > 0 && --h->left == 0) { h->dir = -1; if (pos) pos--; if (dg >= 0.0f) dg = -1.0f / 3500.0f; }
+            const float a = (float)buf[pos], b = (float)buf[pos + 1 < end ? pos + 1 : pos];
+            out[i] += (a + (b - a) * (float)frac * (1.0f / 65536.0f)) * lvl * g;
+            if (h->dir > 0) {
+                frac += inc; pos += frac >> 16; frac &= 0xffffu;
+                // the slice is over and no step has come (the clock is slower than the loop,
+                // or this is a swung step): it plays back out of its own tail, dying away, so
+                // the gap is a decay and not a hole, and the next slice's hit is not heard early
+                if (h->hi && pos >= h->hi) { h->hi = 0; h->dir = -1; pos = pos ? pos - 1 : 0; frac = 0; if (dg >= 0.0f) dg = -1.0f / 3500.0f; }
+            } else {
+                frac += inc; const uint32_t d = frac >> 16; frac &= 0xffffu;
+                if (pos >= h->lo + d && pos >= d) pos -= d; else { g = 0.0f; dg = 0.0f; break; }
+            }
         }
-        h->g = g; h->dg = dg; h->pos = pos;
+        h->g = g; h->dg = dg; h->pos = pos; h->frac = frac;
     }
     return any;
 }

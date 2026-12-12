@@ -48,6 +48,7 @@ typedef struct {
     uint8_t clk_seen;               // the external clock as last seen: 0 unknown, 1 quiet, 2 locked (see groove_process)
     volatile uint8_t arr_dsrc;      // the arranger has dropped a loop in for this section (1..GV_LOOPS; 0 = no): it wins over dsrc and is never stored
     uint8_t arr_noloop;             // the arranger leaves the loops alone
+    uint8_t loop_tape;              // loops are read at the clock's tempo, as tape (pitch follows); 0 = sliced at their own pitch
     volatile uint8_t dsrc;          // the playing pattern's drum source (gv_pat_t.dsrc)
     char loop_want[GV_LOOPS][32];   // the loops a preset names
     int8_t pat_cur, pat_next;       // playing / asked for at the next bar line (-1 = none)
@@ -94,7 +95,9 @@ void gv_loop_unload(int i);
 bool gv_loop_ok(int i);
 const char *gv_loop_name(int i);
 int  gv_loop_bars(int i);
-void gv_loop_step(int i, uint32_t bar, int step);
+void gv_loop_step(int i, uint32_t bar, int step, float bpm);
+int  gv_loop_bpm(int i);
+uint8_t gv_arr_borrowed(int v);                  // the pad voice the arranger's peak has borrowed from line v (0 = none)
 void gv_loop_cut(void);
 bool gv_loop_render(float *out, int n);
 void gv_arr_song(void);          // the playing pattern -> a whole record (empties the other slots)
