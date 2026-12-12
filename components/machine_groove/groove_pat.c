@@ -12,11 +12,15 @@
 #include "acid_priv.h"
 #include "groove_priv.h"
 
+static uint8_t s_dual_was[2];                  // the pad voice each line had before a peak borrowed it (0 = not borrowed)
 static void park(gv_pat_t *p)                  // the playing pattern -> a slot
 {
     memcpy(p->on, bt.on, sizeof(p->on)); memcpy(p->acc, bt.acc, sizeof(p->acc));
     for (int v = 0; v < 2; v++) memcpy(p->st[v], ac.line[v].step, sizeof(p->st[v]));
-    for (int v = 0; v < 2; v++) p->voice[v] = (uint8_t)((ac.eng[v] & 1) | ((ac.pseq[v] & 3) << 1) | ((ac.eng[v] & 2) << 2) | ((ac.pbars[v] & 15) << 4));   // eng: bits 0 and 3
+    // (a pad a peak has borrowed as a 303 is stored as the pad it is: stored as the 303, a restart in a peak
+    //  or the next time round made the line a 303 for good and the strings never came back, 12-12)
+    for (int v = 0; v < 2; v++) { const uint8_t e = s_dual_was[v] ? s_dual_was[v] : ac.eng[v];
+        p->voice[v] = (uint8_t)((e & 1) | ((ac.pseq[v] & 3) << 1) | ((e & 2) << 2) | ((ac.pbars[v] & 15) << 4)); }   // eng: bits 0 and 3
     p->dsrc = gv.dsrc;
     p->used = true;
 }
@@ -63,7 +67,6 @@ static struct { bool have; gv_pat_t pat; uint8_t swing; tb3po_cfg_t gen[2]; } s_
 // backs off after a build"): in the two peak sections a line that is a pad plays
 // as a second 303 instead, on its own step line, and goes back to being the pad
 // when the peak is over.
-static uint8_t s_dual_was[2];                  // the pad voice each line had before a peak borrowed it (0 = not borrowed)
 uint8_t gv_arr_borrowed(int v) { return s_dual_was[v & 1]; }
 static void arr_voices(int pat)
 {
