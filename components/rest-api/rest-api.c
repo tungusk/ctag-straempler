@@ -2506,10 +2506,60 @@ static esp_err_t mod_delete_handler(httpd_req_t *req)
     return ESP_FAIL;
 }
 
+// ─── /log: the serial log over the network (12-12) ─────────────────────────────
+// A fault that only says itself on the serial port (an SD error, a failed save) is
+// invisible here, and attaching the cable reboots the module. GET /log?on=1 starts
+// keeping the log's last 6 KB in a ring, GET /log reads it, /log?on=0 stops. Off at
+// boot. A line that arrives while another is being stored is dropped, not waited for.
+#include <stdatomic.h>
+#include <stdarg.h>
+#include "esp_log.h"
+#define WLOG_SZ 6144
+static char *s_wlog; static volatile uint32_t s_wlog_w; static atomic_flag s_wlog_busy = ATOMIC_FLAG_INIT;
+static vprintf_like_t s_wlog_prev;
+static int wlog_vprintf(const char *fmt, va_list ap)
+{
+    va_list cp; va_copy(cp, ap);
+    if (s_wlog && !atomic_flag_test_and_set(&s_wlog_busy)) {
+        static char line[200];
+        int n = vsnprintf(line, sizeof(line), fmt, cp);
+        if (n > (int)sizeof(line) - 1) n = sizeof(line) - 1;
+        for (int i = 0; i < n; i++) s_wlog[s_wlog_w++ % WLOG_SZ] = line[i];
+        atomic_flag_clear(&s_wlog_busy);
+    }
+    va_end(cp);
+    return s_wlog_prev ? s_wlog_prev(fmt, ap) : vprintf(fmt, ap);
+}
+static esp_err_t log_handler(httpd_req_t *req)
+{
+    char v[4];
+    if (get_query_param(req, "on", v, sizeof(v))) {
+        if (v[0] == '1' && !s_wlog) {
+            char *b = heap_caps_calloc(1, WLOG_SZ, MALLOC_CAP_SPIRAM);
+            if (b) { s_wlog_w = 0; s_wlog = b; if (!s_wlog_prev) s_wlog_prev = esp_log_set_vprintf(wlog_vprintf); }
+        } else if (v[0] == '0' && s_wlog) { char *b = s_wlog; s_wlog = NULL; vTaskDelay(2); free(b); }
+        return send_json(req, s_wlog ? "{\"on\":true}" : "{\"on\":false}");
+    }
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    if (!s_wlog) { httpd_resp_sendstr(req, "(off: GET /log?on=1)\n"); return ESP_OK; }
+    const uint32_t w = s_wlog_w, from = w > WLOG_SZ ? w - WLOG_SZ : 0;
+    char chunk[256];
+    for (uint32_t i = from; i < w; ) {
+        int n = 0;
+        while (i < w && n < (int)sizeof(chunk)) chunk[n++] = s_wlog[i++ % WLOG_SZ];
+        httpd_resp_send_chunk(req, chunk, n);
+    }
+    httpd_resp_send_chunk(req, NULL, 0);
+    return ESP_OK;
+}
+
 // ─── bounce: record the machine output bus to a pool take ────────────────────
 static esp_err_t bounce_start_handler(httpd_req_t *req)
 {
-    audio_bounce_start();
+    char v[8];
+    if (get_query_param(req, "secs", v, sizeof(v)) && atoi(v) > 0) audio_bounce_start_for((uint32_t)atoi(v) * 1378u);   // ?secs=N: stops itself
+    else audio_bounce_start();
     return send_json(req, audio_bounce_active() ? "{\"ok\":true}" : "{\"ok\":false,\"err\":\"busy\"}");
 }
 static esp_err_t bounce_stop_handler(httpd_req_t *req)
@@ -2519,9 +2569,11 @@ static esp_err_t bounce_stop_handler(httpd_req_t *req)
 }
 static esp_err_t bounce_state_handler(httpd_req_t *req)
 {
-    char buf[80];
-    snprintf(buf, sizeof(buf), "{\"active\":%s,\"drops\":%u}",
-             audio_bounce_active() ? "true" : "false", (unsigned)recording_get_drops());
+    char buf[160];
+    int w, fin, cl, en; uint32_t ch;
+    recording_last_result(&w, &fin, &cl, &en, &ch);
+    snprintf(buf, sizeof(buf), "{\"active\":%s,\"drops\":%u,\"last\":{\"write\":%d,\"finish\":%d,\"close\":%d,\"errno\":%d,\"chunks\":%u}}",
+             audio_bounce_active() ? "true" : "false", (unsigned)recording_get_drops(), w, fin, cl, en, (unsigned)ch);
     return send_json(req, buf);
 }
 
@@ -2911,6 +2963,7 @@ static httpd_uri_t uris[] = {
     { .uri = "/bounce/start",  .method = HTTP_POST, .handler = bounce_start_handler },
     { .uri = "/bounce/stop",   .method = HTTP_POST, .handler = bounce_stop_handler },
     { .uri = "/bounce/state",  .method = HTTP_GET,  .handler = bounce_state_handler },
+    { .uri = "/log",           .method = HTTP_GET,  .handler = log_handler },
     { .uri = "/bcast/state",   .method = HTTP_GET,  .handler = bcast_state_handler },
     { .uri = "/bcast/enable",  .method = HTTP_GET,  .handler = bcast_enable_handler },
     { .uri = "/ws/midi",       .method = HTTP_GET,  .handler = midi_ws_handler, .is_websocket = true },

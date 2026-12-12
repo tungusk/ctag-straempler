@@ -165,6 +165,7 @@ int audio_midi_note(void) { return s_midi_cur; }
 // active, the audio task feeds the recorder `out` (post-process, pre clock-out)
 // instead of the line input, so "sample the radio" etc. lands a REC_ take.
 static volatile bool s_bounce = false;
+static volatile uint32_t s_bounce_left;
 static volatile bool s_bounce_live = false;   // the bounce's take has started (audio task)
 void audio_bounce_start(void) {
     // an ARMED take counts as busy too: starting here would fire the Sampler's
@@ -179,11 +180,36 @@ void audio_bounce_start(void) {
 }
 void audio_bounce_stop(void) {
     if (!s_bounce) return;
+    // THE STOP GOES THROUGH THE AUDIO TASK (12-12), as a bounce that ends by itself does: it ends the take
+    // after its next block, and the flag and the prefix are put back once the writer has finished.
+    // Stopped from here instead (recording_stop, s_bounce and the prefix at once) the take's last write
+    // timed out on the card (sdmmc 0x107) about nine times in ten and the take was left with no header
+    // and no sidecar, so nothing listed it. Measured, 12-12: 1 good of 9 before, 7 of 7 after. Why the
+    // old order upsets the card is NOT known.
+    if (recording_is_active()) { s_bounce_left = 1; return; }
+    if (recording_is_prepared()) { recording_cancel_prepared(); s_bounce = false; return; }     // armed, never started
+    s_bounce_left = 0;
     recording_stop();
     s_bounce = false;
     recording_set_prefix("REC");                     // restore for sampler takes
 }
 bool audio_bounce_active(void) { return s_bounce; }
+// a bounce that ends by itself after this many audio blocks (0 = runs until audio_bounce_stop)
+void audio_bounce_start_for(uint32_t blocks) { audio_bounce_start(); s_bounce_left = s_bounce ? blocks : 0; }
+// A bounce a machine starts ON A MOMENT OF ITS OWN (Groove: the bar line). arm opens the file and parks the
+// writer (UI task); go and end are bare stores, safe from the audio task.
+bool audio_bounce_arm(void) {
+    if (s_bounce || recording_is_active() || recording_is_prepared()) return false;
+    recording_set_enabled(true);
+    recording_set_prefix("BNC");
+    s_bounce_live = false; s_bounce_left = 0;
+    recording_prepare(-1);
+    if (!recording_is_prepared()) { recording_set_prefix("REC"); return false; }
+    s_bounce = true;
+    return true;
+}
+void audio_bounce_go(void)  { if (s_bounce) recording_trigger(); }
+void audio_bounce_end(void) { if (s_bounce && recording_is_active()) recording_finish(); }
 
 // ---- broadcast: stream the OUTPUT bus live over a dedicated socket ----------
 // A raw TCP server on BC_PORT (NOT the shared httpd — a forever-streaming handler
@@ -719,6 +745,7 @@ static void audio_task(void *pvParams)
         // overwrites a channel), so a bounce is the pure musical signal
         if (recording_is_active() && s_bounce)
             recording_push(out);
+        if (s_bounce && s_bounce_left && recording_is_active() && --s_bounce_left == 0) recording_finish();
         // a bounce that ended ON ITS OWN (card full, write error) left s_bounce
         // set: later Sampler takes then recorded the output tap as BNC_ and a
         // new bounce was refused until a stop (1.6). Drop it once its take ends.

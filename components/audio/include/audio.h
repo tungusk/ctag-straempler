@@ -53,6 +53,10 @@ void audio_output_mute(bool on);
 
 void audio_bounce_start(void);
 void audio_bounce_stop(void);
+void audio_bounce_start_for(uint32_t blocks);   // ends by itself after this many audio blocks
+bool audio_bounce_arm(void);    // open the file and wait (UI task); false = busy
+void audio_bounce_go(void);     // start the armed take (audio-task safe)
+void audio_bounce_end(void);    // end the take (audio-task safe)
 bool audio_bounce_active(void);
 
 // broadcast — a dedicated socket server (port 8000) streams the live output bus

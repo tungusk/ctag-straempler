@@ -14,6 +14,7 @@ enum { GVM_DRUMS = 0, GVM_ACID, GVM_MASTER, GVM_PUMP, GVM_ACIDB, GVM_IN, GVM_N }
 // before the master, through a gate: open, ducked by the kick, or opened by the
 // steps of a hat row or a 303 line
 enum { GV_IG_OPEN = 0, GV_IG_PUMP, GV_IG_CH, GV_IG_OH, GV_IG_A, GV_IG_B, GV_IG_N };
+enum { GV_REC_OFF = 0, GV_REC_ARMED, GV_REC_ON, GV_REC_ENDING };
 #define GV_PATS 8
 #define GV_LOOPS 4
 typedef struct {
@@ -90,12 +91,17 @@ typedef struct {
     // the bars before a big rise (cutoff, resonance, env mod and decay all climb), let down over the bars after
     // it, low and closed while the kick rests, a little up in the peaks.
     float w_i0, w_i1;
+    // RECORD TO CARD (Arlo 12-11: "record this to card as it plays"): the core's output bounce (a BNC_ take in
+    // usr/REC), started and ended on a bar line so a take is a whole number of bars
+    volatile uint8_t rec;           // GV_REC_*
+    volatile uint16_t rec_bars;     // bars recorded so far
 } groove_state_t;
 
 extern groove_state_t gv;
 #define GV_DSRC() (gv.arr_dsrc ? gv.arr_dsrc : gv.dsrc)     // what the drums are right now
 
 void gv_new_beat(void);
+void gv_rec_toggle(void);        // the hub's Record row (UI task)
 void gv_pat_block(void);
 void gv_pat_tag(void);
 // the arranger's punctuation (groove_sfx.c)

@@ -36,3 +36,5 @@ void recording_set_enabled(bool en);
 bool recording_get_enabled(void);
 void recording_set_arm_monitor(bool en);
 bool recording_get_arm_monitor(void);
+
+void recording_last_result(int *write_err, int *finish_rc, int *close_err, int *err_no, uint32_t *chunks);   // how the last take ended

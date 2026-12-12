@@ -29,6 +29,8 @@
 #include "acid_priv.h"
 #include "cvsmooth.h"
 #include "groove_priv.h"
+#include "recording.h"
+#include "audio.h"
 #include "fastmath.h"
 
 groove_state_t gv;
@@ -109,6 +111,18 @@ static void groove_stop(void)
     for (int i = 0; i < GV_LOOPS; i++) gv_loop_unload(i);
 }
 
+// Record: press = armed, the take starts on the next bar line; press again = it ends on the next bar
+// line. With the transport stopped both happen at once.
+void gv_rec_toggle(void)
+{
+    switch (gv.rec) {
+        case GV_REC_OFF:    if (audio_bounce_arm()) { gv.rec_bars = 0; gv.rec = GV_REC_ARMED; } break;
+        case GV_REC_ARMED:  audio_bounce_stop(); gv.rec = GV_REC_OFF; break;       // not started yet: the empty file goes
+        case GV_REC_ON:     gv.rec = GV_REC_ENDING; break;
+        default: break;
+    }
+}
+
 static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_BLOCK], const machine_io_t *io)
 {
     enum { N = MACHINE_BLOCK / 2 };
@@ -121,6 +135,14 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
 
     int64_t t0 = GV_T();
     gv.blocks++;
+    if (gv.rec) {                                        // the bar line: the block in which step 0 comes up
+        static int8_t s_rstep = -1;
+        const bool one = (bt.step == 0 && s_rstep != 0) || !bt.run;
+        s_rstep = (int8_t)bt.step;
+        if (!audio_bounce_active()) gv.rec = GV_REC_OFF;                     // it ended by itself (card full, write error)
+        else if (gv.rec == GV_REC_ARMED) { if (one && recording_is_prepared()) { audio_bounce_go(); gv.rec = GV_REC_ON; } }
+        else if (one) { if (gv.rec == GV_REC_ENDING) { audio_bounce_end(); gv.rec = GV_REC_OFF; } else if (bt.run) gv.rec_bars++; }
+    }
     // the Mix page's faders on K5..K7 (CATCH: a knob picks a fader up when it crosses it)
     static uint8_t s_ctl;
     if ((s_ctl++ & 3) == 0) {                            // control rate, as the engines
@@ -431,7 +453,7 @@ static cJSON *groove_preset_save(void)
 #ifdef ESP_PLATFORM
     cJSON_AddNumberToObject(o, "tms", (double)(esp_timer_get_time() / 1000));
 #endif
-    { int t[8]; for (int i = 0; i < 8; i++) t[i] = (int)gv.w_off[i >> 2][i & 3]; cJSON_AddItemToObject(o, "wdr", cJSON_CreateIntArray(t, 8)); cJSON_AddNumberToObject(o, "win", (int)(gv.w_i1 * 100.0f)); }   // the knob wander right now, pot units: line A cut/res/env/dec, line B (diagnostic)
+    { int t[8]; for (int i = 0; i < 8; i++) t[i] = (int)gv.w_off[i >> 2][i & 3]; cJSON_AddItemToObject(o, "wdr", cJSON_CreateIntArray(t, 8)); cJSON_AddNumberToObject(o, "recst", gv.rec); cJSON_AddNumberToObject(o, "recbars", gv.rec_bars); cJSON_AddNumberToObject(o, "win", (int)(gv.w_i1 * 100.0f)); }   // the knob wander right now, pot units: line A cut/res/env/dec, line B (diagnostic)
     { int t[4]; for (int i = 0; i < 4; i++) t[i] = (int)(gv.t_us[i] / 256u); cJSON_AddItemToObject(o, "tus", cJSON_CreateIntArray(t, 4)); }          // audio task stack never-used bytes (diagnostic)
     return o;
 }
@@ -466,6 +488,7 @@ static void groove_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "bank")) && cJSON_IsNumber(j)) gv_bank_load(j->valueint);        // remote: a bank beat by number
     // remote: the hub's pattern Copy / Paste / Clear (they act on the playing pattern)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "song")) && cJSON_IsTrue(j)) gv_arr_song();
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "rec")) && cJSON_IsBool(j) && (cJSON_IsTrue(j) != (gv.rec == GV_REC_ARMED || gv.rec == GV_REC_ON))) gv_rec_toggle();   // remote: as the hub row
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "sfxtest")) && cJSON_IsNumber(j)) {      // bench: hear one on its own
         if (j->valueint == 1) gv_sfx_riser(88200);
         else if (j->valueint == 2) { gv_sfx_boom(1); gv_sfx_fall(1, 88200); }

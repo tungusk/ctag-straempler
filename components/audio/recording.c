@@ -9,6 +9,7 @@
 #include "freertos/queue.h"
 #include <stdatomic.h>
 #include <string.h>
+#include <errno.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <dirent.h>
@@ -47,6 +48,9 @@ static TaskHandle_t rec_task_handle = NULL;
 static int rec_target_vid = 0;
 static char rec_last_fname[48] = {0};
 static volatile uint32_t rec_drops = 0;   // dropped capture chunks (visible!)
+// how the last take ended, for /bounce/state (a failed save is otherwise only a serial log line)
+static volatile int rec_res_write, rec_res_fin, rec_res_close, rec_res_errno; static volatile uint32_t rec_res_chunks;
+void recording_last_result(int *w, int *fin, int *cl, int *en, uint32_t *chunks) { *w = rec_res_write; *fin = rec_res_fin; *cl = rec_res_close; *en = rec_res_errno; *chunks = rec_res_chunks; }
 static char rec_prefix[8] = "REC";        // take-name prefix (bounce sets "BNC")
 
 void recording_set_prefix(const char *p) { if (p && p[0]) strlcpy(rec_prefix, p, sizeof(rec_prefix)); }
@@ -192,6 +196,7 @@ static void rec_writer_task(void *pvParams)
             size_t n = fwrite(batch, sizeof(int32_t), words, f);
             sd_lock_give();
             if (n != words) {
+                rec_res_errno = errno;
                 // full card / IO error: stop consuming, keep what we have
                 write_err = true;
                 atomic_store(&rec_active, false);
@@ -203,8 +208,12 @@ static void rec_writer_task(void *pvParams)
     }
 
     sd_lock_take();
-    sampwav_finish(f);            // patch RIFF + data sizes from real length
+    errno = 0;
+    int fin_rc = sampwav_finish(f);            // patch RIFF + data sizes from real length
+    int fin_errno = errno;
     int close_err = fclose(f);
+    rec_res_write = write_err; rec_res_fin = fin_rc; rec_res_close = close_err; rec_res_chunks = (uint32_t)chunks_written;
+    if (!write_err) rec_res_errno = fin_rc ? fin_errno : close_err ? errno : 0;
     // nothing captured: a header-only WAV probes as valid with 0 frames and
     // sat in usr/REC for good (review #7). A partial take with chunks is kept.
     if (chunks_written == 0) remove(fname);
