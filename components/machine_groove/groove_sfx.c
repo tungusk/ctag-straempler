@@ -6,7 +6,8 @@
 //   BOOM    a sine falling from 110 to 38 Hz with a long tail, on the one of a big arrival
 //   PING    a short high sine in the line's key, into the echo (three 16ths, feeding back)
 //   TOCK    the ping's other voice (Arlo 12-11: "needs an alt sound"): an octave down, a
-//           two-operator FM pluck with a woody knock; pings take turns between the two
+//           two-operator FM pluck with a woody knock; the arranger uses it while the kick plays
+//           and the glass ping while it rests
 // The echo feeds back 0.32 (was 0.55; Arlo 12-11: "keep but less repeats"): about three.
 // About 10 us a block while something sounds, nothing while silent. Original code.
 #include <string.h>

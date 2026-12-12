@@ -173,7 +173,7 @@ const uint8_t bt_tier[2][BT_TRACKS] = {
 // the bar on top of whatever the pattern has there (a hit the pattern already plays
 // on that step is left to the pattern). A fill announces what follows and must
 // not outweigh it (Arlo 12-10): its hits are well under a normal hit and climb
-// to just under one, and half the fills are hats, rim, clap and percussion
+// to just under one, and half the fills are clap, rim, hats and percussion
 // rather than snare and toms. Tracks by ROLE, since the kits differ past the clap.
 static void bt_fill(int kit, int step)
 {
@@ -184,12 +184,12 @@ static void bt_fill(int kit, int step)
     };
     static const uint8_t k_fill[8][8] = {       // steps 8..15
         { 0,   0,   F_S, 0,     F_S, F_S, F_S, F_S | F_X },   // snare roll
-        { F_h, F_h, F_h, F_h,   F_h, F_h, F_h, F_o },          // a rush of hats, opening
+        { 0,   0,   F_C, 0,     F_C, 0,   F_C, F_C | F_X },    // claps, closing up (Arlo 12-11: "use the claps for a fill"; was a rush of hats)
         { 0,   0,   0,   F_T,   F_T, F_M, F_L, F_L },          // toms down
         { F_R, 0,   F_R, F_R,   0,   F_R, 0,   F_C | F_X },    // rim, landing on a clap
         { F_p, 0,   0,   F_p,   0,   F_p, F_p, 0 },            // percussion
-        { 0,   0,   F_h, F_h,   F_C, F_h, F_h, F_S },          // hats and a clap
-        { F_S, 0,   0,   F_S,   F_h, F_h, F_S, F_o },          // snare and hats
+        { 0,   0,   0,   F_C,   0,   F_C, F_C, F_C | F_X },    // a clap roll into the one (was hats and a clap)
+        { F_C, 0,   0,   F_C,   F_h, 0,   F_C, F_o },          // claps off the beat, a hat, opening (was snare and hats)
         { F_T, 0,   F_R, 0,     F_M, F_R, F_L, F_p },          // toms, rim, percussion
     };
     if (!bt.host_fill || step < (bt.host_fill >= 2 ? 8 : 12)) return;

@@ -121,14 +121,17 @@ void gv_pat_block(void)
             else if (++gv.arr_count >= gv_arr_len(gv.pat_cur)) { next = (gv.pat_cur + 1) % GV_PATS; gv.arr_count = 0; arr_wrap = next == 0; }
             enum { K = 1, H = 2, D = 4, A = 8, B = 16, ALL = 31 };            // kick, hats, other drums, line A, line B
             static const uint8_t k_scene[GV_PATS][4] = {
-                { H | B,         K | H | B,     K | H | D | B, K | H | D | A | B },   // intro
+                // (12-11, Arlo: "too alternatey", of parts coming in and out: a section now changes
+                //  at its half-way mark at most, and the mains and peaks play straight through.
+                //  Before, most phrases rested something different.)
+                { K | H | B,     K | H | B,     K | H | D | B, K | H | D | B },       // intro
                 { ALL,           ALL,           ALL,           ALL },                 // main
-                { H | A | B,     A | B,         K | H | A | B, ALL },                 // break
-                { ALL,           ALL,           K | H | D | A, ALL },                 // peak
-                { K | H | D | A, ALL,           ALL,           K | H | A | B },       // main 2
-                { B,             A | B,         H | A | B,     K | H | A | B },       // breakdown
-                { ALL,           ALL,           K | H | D | A, ALL },                 // peak 2
-                { ALL,           K | H | D | B, K | H | B,     H | B },               // outro
+                { H | A | B,     H | A | B,     K | H | A | B, K | H | A | B },       // break
+                { ALL,           ALL,           ALL,           ALL },                 // peak
+                { ALL,           ALL,           ALL,           ALL },                 // main 2
+                { A | B,         A | B,         K | H | A | B, K | H | A | B },       // breakdown
+                { ALL,           ALL,           ALL,           ALL },                 // peak 2
+                { ALL,           ALL,           K | H | D | B, K | H | D | B },       // outro
             };
             #define SC_E(c) (((c) & K ? 3 : 0) + ((c) & H ? 1 : 0) + ((c) & D ? 2 : 0) + ((c) & A ? 2 : 0) + ((c) & B ? 1 : 0))
             const int pat = (next >= 0 ? next : gv.pat_cur) % GV_PATS;
@@ -158,8 +161,8 @@ void gv_pat_block(void)
                 } else if (rise < 0) {
                     bt.host_cut_from = rise <= -3 ? 8 : 12;
                     if (rise <= -3) gv.arr_hit = 2;
-                } else if (ph == 1) bt.host_fill = 1;                         // level: a small fill at the half-way mark,
-                else if (pat_end && turn == 1) bt.host_cut_from = 12;         // now and then a one-beat gap at the end, else nothing
+                } else if (ph == 1) bt.host_fill = 1;                         // level: a small fill at the half-way mark, else nothing
+                                                                              // (12-11: the now-and-then one-beat gap is gone with the rest of the in-and-out)
             } else if (pat_end && big_up && len >= 16 && (gv.arr_count % pl) == pl - 2) {
                 gv.arr_hp0 = 0.0f; gv.arr_hp1 = 0.5f;                         // the first half of a two-bar climb
                 if (!gv.sfx_off) gv_sfx_riser(sf + bar_f * 2);
@@ -174,7 +177,7 @@ void gv_pat_block(void)
                 if ((quiet && (gv.arr_count & 1) == 0) || (!quiet && pl >= 4 && in_ph == pl / 2 && (turn & 1))) {
                     static const int8_t k_pn[4] = { 0, 7, 12, 3 };
                     const tb3po_cfg_t *key = &ac.line[!AC_IS_PAD(ac.eng[0]) ? 0 : 1].gen;
-                    gv_sfx_ping(sf + sf * 4 * (int)(turn & 3), 84 + key->root + k_pn[(gv.arr_total + turn) & 3] + ac.host_transpose, -1);
+                    gv_sfx_ping(sf + sf * 4 * (int)(turn & 3), 84 + key->root + k_pn[(gv.arr_total + turn) & 3] + ac.host_transpose, quiet ? 0 : 1);   // the glass ping over a rest, the tock over the beat (12-11: taking turns was "too alternatey")
                 }
             }
             #undef SC_E
@@ -266,9 +269,11 @@ void gv_pat_paste(void)
 typedef struct { const char *name; uint8_t swing; const char *beat[3]; uint8_t dens, acc, sld, oct, scale; int8_t root; uint8_t mod303, glass; } gv_feel_t;
 static const gv_feel_t k_feel[3] = {
     //          swing (48 = 62%)                                   density accents slides octaves scale      root
-    { "Funk", 48, { "Garage", "Electro", "UK Funky" },                 70,    45,    55,    2,     4 /*DOR*/,  0, 1, 0 },   // the modded 303
-    { "Hard",  0, { "Techno", "Industr", "Stomp" },                    90,    65,    15,    1,     1 /*PHRY*/, 0, 0, 0 },
+    // (12-11, Arlo: "too funky ... stay on the house beats more": House took the place of
+    //  Funk { 48, Garage / Electro / UK Funky, 70 45 55 2 DOR, the modded 303 }, and Hard comes last)
+    { "House", 24, { "Disco", "Tech Hs", "Italo" },                    55,    35,    30,    1,     0 /*MIN*/,  0, 0, 0 },
     { "Deep", 24, { "Dub Tek", "Deep", "Minimal" },                    40,    25,    45,    2,     0 /*MIN*/,  5, 0, 1 },   // the pad turns to glass
+    { "Hard",  0, { "Techno", "Industr", "Stomp" },                    90,    65,    15,    1,     1 /*PHRY*/, 0, 0, 0 },
 };
 
 static void arr_next_track(void)
