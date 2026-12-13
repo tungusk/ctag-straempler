@@ -114,9 +114,9 @@ static void codec_write_reg(uint16_t word)
 
 // WM8731 R5 Digital Audio Path, bit 3 DACMU: the DAC's own soft mute. The codec is the I2S MASTER and
 // keeps converting whatever is on the data pin while the ESP32 restarts, so a restart mutes it here
-// first; the ULP program resets and re-initialises the codec on the next boot (un-muted, 0x0A00).
-// Only for use just before a restart: the bus is shared with the ULP's ADC loop, a write can be
-// spoiled, and a reboot is what puts a spoiled one right.
+// first. The ULP's codec setup does NOT clear it on a software reset, so the audio task un-mutes in
+// its first seconds (audio.c). The bus is shared with the ULP's ADC loop and a write can be spoiled:
+// each call writes three times, and the un-mute is repeated.
 void codec_dac_mute(bool on)
 {
     const uint16_t word = (uint16_t)((5u << 9) | (on ? 0x08u : 0x00u));

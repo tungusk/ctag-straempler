@@ -657,6 +657,12 @@ static void audio_task(void *pvParams)
 
     for (;;)
     {
+        // UN-MUTE THE DAC after a restart (12-12): audio_restart_mute() sets the codec's own soft mute before
+        // esp_restart(), and the ULP's codec setup does not clear it on a software reset, so the unit came
+        // back silent with its meters moving. Written a few times over the first seconds: the bus is shared
+        // with the ULP's ADC loop and one write can be spoiled.
+        { static uint16_t s_unmute; if (s_unmute < 4000 && (++s_unmute == 200 || s_unmute == 700 || s_unmute == 2000 || s_unmute == 4000)) codec_dac_mute(false); }
+
         int64_t ov0 = esp_timer_get_time();
         s_audio_blocks++;
         // get control data
