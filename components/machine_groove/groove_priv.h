@@ -25,6 +25,7 @@ enum { GT_DFX_RATE = 0,   // drum FX: chance base per level, of 256 (a move is l
        GT_DFX_SD,         // drum FX: snare tone drift, %
        GT_W_SPAN,         // knob wander: random drift, % of the built-in spans
        GT_W_BIAS,         // knob wander: the arranger's push into and out of builds, %
+       GT_LFO,            // knob wander: how often a 303 line's cutoff goes onto a tempo LFO for a few bars, % of the built-in chance
        GT_SFX_LVL,        // arrange SFX level, %
        GT_SFX_ECHO,       // SFX echo feedback, %
        GT_BUILD,          // snare builds: how many big rises in 8 get one
@@ -55,6 +56,9 @@ typedef struct {
     uint32_t gov_sum, gov_n, gov_hash; int16_t gov_budget; int8_t gov_step; uint8_t gov_skip, gov_quiet, gov_back;
     volatile uint32_t t_us[4];      // smoothed cost: mixer knobs / drums / 303 / out+rack (diagnostic)
     volatile uint16_t t_wst[9];     // the costliest 16-block stretch since the last read (mean per block): the four stages, then pat, bar, drum FX move, build, fill ("wst")
+    volatile uint16_t t_rush;       // times the fast load guard stepped in since the last read ("rush")
+    struct { float ph, beats, depth, amt; uint8_t bars; } lfo[2];     // the wander's LFO, a line each: phase 0..1, beats a cycle, pot units, fade 0..1, bars left
+    uint16_t lfo_n;                 // LFO spells started (diagnostic)
     volatile uint16_t t_over;       // 16-block stretches averaging over 640 us since the last read
     volatile uint32_t blocks;       // process() calls since start (diagnostic: 1378.1/s when on time)
     bool lite_auto;                 // Groove picks the 303's light mode itself (drive on / two lines)

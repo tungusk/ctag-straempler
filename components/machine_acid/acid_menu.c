@@ -26,7 +26,8 @@
 #define LANE_GAP 6
 #define STRIP_Y (240 - KSTRIP_H)
 
-static const color_t k_col[AC_VOICES] = { {0, 255, 0}, {0, 120, 255} };   // saturated RGB: drums are red, line A green, line B blue
+static const color_t k_col[AC_VOICES] = { {0, 255, 0}, {50, 185, 255} };     // (12-13, Arlo: the blue as bright as the green; it was {0,120,255})
+//   // saturated RGB: drums are red, line A green, line B blue
 static const char *const k_notes[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
 static int s_head = -2;
 static kstrip_t s_strip;
@@ -214,7 +215,9 @@ static void draw_lane(int v)
     const int ya = y0 + ROLL_H + 2, ys = ya + ROW_H + 1;        // accent row, slide row
     const color_t dim = {36, 37, 42}, beat = {70, 72, 78};
     const color_t acc_c = ac.mute[v] ? (color_t){90, 60, 55} : sel ? (color_t){255, 0, 0} : (color_t){130, 0, 0};
-    const color_t sld_c = ac.mute[v] ? (color_t){85, 78, 50} : sel ? (color_t){255, 220, 0} : (color_t){130, 112, 0};
+    // the slide marks: yellow-green on line A, pale blue on line B so each lane keeps to its own colour (Arlo 12-13)
+    const color_t sld_c = ac.mute[v] ? (color_t){85, 78, 50} : v ? (sel ? (color_t){170, 225, 255} : (color_t){85, 112, 128})
+                                                                 : (sel ? (color_t){255, 220, 0} : (color_t){130, 112, 0});
     int ny[AC_STEPS];                                           // each step's block top, -1 = rest
     for (int s = 0; s < AC_STEPS; s++) {
         const bstep_t *st = &bp->step[s];

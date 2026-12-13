@@ -139,8 +139,14 @@ void gv_pat_block(void)
             #define SC_E(c) (((c) & K ? 3 : 0) + ((c) & H ? 1 : 0) + ((c) & D ? 2 : 0) + ((c) & A ? 2 : 0) + ((c) & B ? 1 : 0))
             const int pat = (next >= 0 ? next : gv.pat_cur) % GV_PATS;
             const int len = gv_arr_len(pat), pl = len / 4, ph = (gv.arr_count / pl) & 3;
-            uint8_t sc = k_scene[pat][ph];
-            const uint8_t nx = ph < 3 ? k_scene[pat][ph + 1] : k_scene[(pat + 1) % GV_PATS][0];
+            // (12-13, Arlo: "ok to have the kick drum disappear sometimes in the breakdowns and transitions".) By track
+            // and section, one time in four the break or breakdown keeps the kick out a phrase longer, one in four it
+            // stays out to the end and comes back on the next section's one; and see the level transitions below.
+            const unsigned kq = ((unsigned)gv.arr_track * 5u + (unsigned)pat + 3u) * 2654435761u >> 30;
+            #define SC_AT(h_) ((uint8_t)(k_scene[pat][h_] & (((pat == 2 || pat == 5) && ((kq == 1 && (h_) == 2) || (kq == 2 && (h_) >= 2))) ? ~K : 0xFF)))
+            uint8_t sc = SC_AT(ph);
+            const uint8_t nx = ph < 3 ? SC_AT(ph + 1) : k_scene[(pat + 1) % GV_PATS][0];
+            #undef SC_AT
             const int rise = SC_E(nx) - SC_E(sc);
             const bool last = (gv.arr_count % pl) == pl - 1, pat_end = ph == 3;
             const unsigned turn = (unsigned)(pat * 4 + ph) * 2654435761u >> 30;       // 0..3, fixed for this phrase
@@ -173,11 +179,12 @@ void gv_pat_block(void)
                     if (big_up) gv.arr_hit = 1;
                     if (big_up && !gv.sfx_off && !(pat_end && len >= 16)) gv_sfx_riser(sf + bar_f);
                     if (big_up) { gv.arr_hp0 = (pat_end && len >= 16) ? 0.5f : 0.0f; gv.arr_hp1 = 1.0f; }
-                    if (pat_end && (nx & K)) sc &= (uint8_t)~K;               // the kick comes back on the one
+                    if ((pat_end || (big_up && (kq & 1))) && (nx & K)) sc &= (uint8_t)~K;   // the kick comes back on the one
                 } else if (rise < 0) {
                     bt.host_cut_from = rise <= -3 ? 8 : 12;
                     if (rise <= -3) gv.arr_hit = 2;
-                } else if (ph == 1) bt.host_fill = 1;                         // level: a small fill at the half-way mark, else nothing
+                } else if (pat_end && (kq & 1) && (nx & K)) sc &= (uint8_t)~K;   // a level change of section: half the time the kick sits the last bar out
+                else if (ph == 1) bt.host_fill = 1;                         // level: a small fill at the half-way mark, else nothing
                                                                               // (12-11: the now-and-then one-beat gap is gone with the rest of the in-and-out)
             } else if (pat_end && big_up && len >= 16 && (gv.arr_count % pl) == pl - 2) {
                 gv.arr_hp0 = 0.0f; gv.arr_hp1 = 0.5f;                         // the first half of a two-bar climb

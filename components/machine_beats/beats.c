@@ -210,6 +210,7 @@ static void bt_fill(int kit, int step)
     if (!(f & 15)) return;
     const int t = k_trk[kit ? 1 : 0][f & 15];
     if (bt.on[kit][t] & (1u << step)) return;
+    if (bt.host_shed && bt_tier[kit ? 1 : 0][t] && bt_tier[kit ? 1 : 0][t] <= bt.host_shed) return;
     float vel = k_vel_normal[kit] * ((f & F_X) ? 0.9f : 0.45f + 0.04f * (float)(step - 8));
     if (kit) drum909_trigger(bt.k909, t, vel); else drum808_trigger(bt.k808, t, vel);
 }
@@ -222,7 +223,7 @@ static void bt_fire(int kit, int step, long idx)
     bt_fill(kit, step);
     if (bt.host_noseq) { bt.step = step; return; }
     const uint8_t (*const k_tier)[BT_TRACKS] = bt_tier;
-    const uint8_t shed = bt.shed;
+    const uint8_t shed = bt.shed > bt.host_shed ? bt.shed : bt.host_shed;
     for (int t = 0; t < BT_TRACKS; t++) {
         if (!(bt.on[kit][t] & m)) continue;
         if (bt.host_skip & (1u << t)) continue;

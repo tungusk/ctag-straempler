@@ -77,6 +77,7 @@ typedef struct {
     uint8_t host_cut_from;          // a host's ANTI-FILL: from this step (1..15) to the bar line the drums say nothing; 0 = no cut
     uint16_t host_skip;             // bit per track a host leaves out right now (Groove's arranger: the bar before a change)
     volatile uint8_t shed;
+    volatile uint8_t host_shed;         // a host short of time RIGHT NOW asks for tiers to be left out, fills included (Groove's fast guard)
     uint8_t hdr_stop;               // UI: which header tag the cursor is on (0 = pattern, 1 = beat)
     bool cur_hdr, pat_edit;         // UI: cursor on the header tag / turning changes the pattern
     char host_tag[12];              // shown after the kit name in the Live header ("P3")

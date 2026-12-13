@@ -161,7 +161,7 @@ static int groove_hub_handler(int it_id, int event, void *ev_data)
 
 // ---- Mix: three faders, a peak meter, the knobs on K5..K7 --------------------
 static const char *const k_ch[GVM_N] = { "Drums", "303 A", "Master", "Pump", "303 B", "Input" };
-static const color_t k_ch_col[GVM_N] = { {255, 0, 0}, {0, 255, 0}, {255, 255, 255}, {255, 0, 220}, {0, 120, 255}, {255, 200, 0} };   // saturated RGB: drums red, 303 A green, 303 B blue
+static const color_t k_ch_col[GVM_N] = { {255, 0, 0}, {0, 255, 0}, {255, 255, 255}, {255, 0, 220}, {50, 185, 255}, {255, 200, 0} };   // saturated RGB: drums red, 303 A green, 303 B blue
 // left to right on the screen; the faders are indexed as the knob map has them
 static const uint8_t k_ch_ord[GVM_N] = { GVM_DRUMS, GVM_ACID, GVM_ACIDB, GVM_IN, GVM_MASTER, GVM_PUMP };
 static int ch_slot(int d) { for (int i = 0; i < GVM_N; i++) if (k_ch_ord[i] == d) return i; return 0; }
