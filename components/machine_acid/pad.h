@@ -7,7 +7,10 @@
 // Solina trick). It takes the same note_on / note_off the 303 gets, so a 303
 // line plays it unchanged: every note takes the next free voice and rings out
 // on its release, so a moving line stacks up into a chord in the line's scale.
-// The four knobs keep their places: Cutoff, Reso, EnvMod = ATTACK, Decay = RELEASE.
+// The four knobs: Cutoff, Reso, then MOTION (a slow sweep of the cutoff: deeper and faster as it turns up)
+// and SPREAD (how far apart the two saws of a voice are tuned; on Glass, how fast the tone turns).
+// Attack and release are settings of the line (pad_set_env), not knobs (Arlo 12-13: the knobs should work
+// on the sound of the long droning notes).
 // Original code (no vendored source). Mono. ~35 us a 32-frame block.
 
 #define PAD_VOICES 6
@@ -24,6 +27,8 @@ typedef struct {
     float atk, rel;                 // envelope coefficients per frame
     float a1, a2, a3, kq, ic1, ic2; // lowpass (trapezoidal SVF)
     uint8_t pot[4];
+    uint8_t atk_v, rel_v;           // attack / release, 0..127 (pad_set_env)
+    uint32_t mph;                   // MOTION's LFO phase
     uint8_t wave;                   // 0 = two detuned saws a voice (strings); 1 = GLASS: a sine bent by a sine an octave up
     float dl[PAD_DL];
     uint32_t w, lfo_slow, lfo_fast;
@@ -38,6 +43,8 @@ void pad_note_off(pad_t *p);
 // voices fade on the release while the new ones swell; a note in both just stays
 void pad_chord(pad_t *p, const int *notes, int n, int accent);
 void pad_all_off(pad_t *p);
-void pad_set(pad_t *p, int which, int value);       // 0 cutoff, 1 reso, 2 attack, 3 release; 0..127
+void pad_set(pad_t *p, int which, int value);       // 0 cutoff, 1 reso, 2 motion, 3 spread; 0..127
+void pad_set_env(pad_t *p, int attack, int release); // 0..127 each: 2 ms .. 1.5 s, 30 ms .. 6 s
+void pad_motion(pad_t *p, int n);                   // once a block, before pad_render: moves the cutoff
 void pad_render(pad_t *p, float *out, int n);
 const char *pad_pot_name(int which);

@@ -9,32 +9,62 @@
 
 const char *pad_pot_name(int which)
 {
-    static const char *const k[4] = { "Cutoff", "Reso", "Attack", "Release" };
+    static const char *const k[4] = { "Cutoff", "Reso", "Motion", "Spread" };
     return which >= 0 && which < 4 ? k[which] : "";
 }
 
+static void pad_filter(pad_t *p, float fc);
+static inline float pad_lfo(uint32_t ph);
+static void pad_tune(pad_t *p, int v, int note);
+
 static void pad_coefs(pad_t *p)
 {
-    // cutoff 150 Hz .. 8 kHz; g = tan(pi fc / sr) by its series (good to 8 kHz)
-    const float fc = 150.0f * fm_exp2f((float)p->pot[0] * (5.75f / 127.0f));
+    // cutoff 150 Hz .. 8 kHz
+    pad_filter(p, 150.0f * fm_exp2f((float)p->pot[0] * (5.75f / 127.0f)));
+    // attack 2 ms .. 1.5 s, release 30 ms .. 6 s (time constants)
+    const float ta = 0.002f * fm_exp2f((float)p->atk_v * (9.5f / 127.0f));
+    const float tr = 0.030f * fm_exp2f((float)p->rel_v * (7.6f / 127.0f));
+    p->atk = 1.0f / (1.0f + ta * PAD_SR);
+    p->rel = 1.0f / (1.0f + tr * PAD_SR);
+}
+
+// the lowpass at fc; g = tan(pi fc / sr) by its series (good to 8 kHz)
+static void pad_filter(pad_t *p, float fc)
+{
     const float w = 3.14159265f * fc / PAD_SR;
     const float g = w * (1.0f + w * w * (1.0f / 3.0f));
     p->kq = 1.4f - 1.25f * (float)p->pot[1] * (1.0f / 127.0f);          // 1/Q: 1.4 .. 0.15
     p->a1 = 1.0f / (1.0f + g * (g + p->kq));
     p->a2 = g * p->a1;
     p->a3 = g * p->a2;
-    // attack 2 ms .. 1.5 s, release 30 ms .. 6 s (time constants)
-    const float ta = 0.002f * fm_exp2f((float)p->pot[2] * (9.5f / 127.0f));
-    const float tr = 0.030f * fm_exp2f((float)p->pot[3] * (7.6f / 127.0f));
-    p->atk = 1.0f / (1.0f + ta * PAD_SR);
-    p->rel = 1.0f / (1.0f + tr * PAD_SR);
+}
+
+// MOTION: a slow sine on the cutoff, 0.05 Hz and no depth at zero up to 0.6 Hz over two octaves each way.
+// Once a block (the coefficients are cheap: one exp2, one divide).
+void pad_motion(pad_t *p, int n)
+{
+    if (!p->pot[2] || p->idle >= PAD_DL * 2) return;
+    const float k = (float)p->pot[2] * (1.0f / 127.0f);
+    p->mph += (uint32_t)(0.05f * fm_exp2f(k * 3.6f) * PAD_PH_PER_HZ) * (uint32_t)n;
+    float fc = 150.0f * fm_exp2f((float)p->pot[0] * (5.75f / 127.0f) + 2.0f * k * pad_lfo(p->mph));
+    pad_filter(p, fc < 80.0f ? 80.0f : fc > 9000.0f ? 9000.0f : fc);
+}
+
+void pad_set_env(pad_t *p, int attack, int release)
+{
+    attack = attack < 0 ? 0 : attack > 127 ? 127 : attack;
+    release = release < 0 ? 0 : release > 127 ? 127 : release;
+    if (p->atk_v == attack && p->rel_v == release) return;
+    p->atk_v = (uint8_t)attack; p->rel_v = (uint8_t)release;
+    pad_coefs(p);
 }
 
 void pad_init(pad_t *p)
 {
     memset(p, 0, sizeof(*p));
     p->held = -1;
-    p->pot[0] = 80; p->pot[1] = 20; p->pot[2] = 70; p->pot[3] = 90;
+    p->pot[0] = 80; p->pot[1] = 20; p->pot[2] = 0; p->pot[3] = 63;
+    p->atk_v = 70; p->rel_v = 90;
     for (int v = 0; v < PAD_VOICES; v++) { p->note[v] = -1; p->inc[v][0] = p->inc[v][1] = 1u << 20; p->rinc[v][0] = p->rinc[v][1] = 1.0f / (float)(1u << 20); }
     p->tap[0] = p->tap[1] = p->tap[2] = 300.0f;
     p->idle = PAD_DL * 2;
@@ -47,15 +77,18 @@ void pad_set(pad_t *p, int which, int value)
     value = value < 0 ? 0 : value > 127 ? 127 : value;
     if (p->pot[which] == value) return;
     p->pot[which] = (uint8_t)value;
-    pad_coefs(p);
+    if (which == 3) { for (int v = 0; v < PAD_VOICES; v++) if (p->note[v] >= 0) pad_tune(p, v, p->note[v]); }   // SPREAD: the notes that are sounding move too
+    else pad_coefs(p);
 }
 
 static void pad_tune(pad_t *p, int v, int note)
 {
-    // an octave above the line (a 303 line sits in the bass), the pair +-6 cents apart
+    // an octave above the line (a 303 line sits in the bass), the pair SPREAD apart: +-1.4 cents at zero,
+    // +-6 at the middle (what it always was), +-27 at full
     const float hz = 440.0f * fm_exp2f((float)(note + 12 - 69) * (1.0f / 12.0f));
+    const float d = 0.0008f * fm_exp2f((float)p->pot[3] * (4.3f / 127.0f));
     // (GLASS: the second oscillator is the modulator, an octave up and a hair sharp so the tone slowly turns)
-    const float a = hz * (p->wave ? 1.0f : 1.0035f) * PAD_PH_PER_HZ, b = hz * (p->wave ? 2.003f : 0.9965f) * PAD_PH_PER_HZ;
+    const float a = hz * (p->wave ? 1.0f : 1.0f + d) * PAD_PH_PER_HZ, b = hz * (p->wave ? 2.0f + d * 0.86f : 1.0f - d) * PAD_PH_PER_HZ;
     p->inc[v][0] = (uint32_t)a; p->inc[v][1] = (uint32_t)b;
     p->rinc[v][0] = 1.0f / a;   p->rinc[v][1] = 1.0f / b;
     p->note[v] = (int8_t)note;

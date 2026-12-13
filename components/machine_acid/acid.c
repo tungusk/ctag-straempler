@@ -53,7 +53,7 @@ static esp_err_t acid_start(void)
     ac.pad = heap_caps_malloc(sizeof(pad_t) * AC_VOICES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!ac.pad) ac.pad = heap_caps_malloc(sizeof(pad_t) * AC_VOICES, MALLOC_CAP_SPIRAM);
     if (!ac.pad) { ESP_LOGE(TAG, "no RAM for the pads"); return ESP_ERR_NO_MEM; }
-    for (int v = 0; v < AC_VOICES; v++) { pad_init(&ac.pad[v]); ac.pbars[v] = 4; }
+    for (int v = 0; v < AC_VOICES; v++) { pad_init(&ac.pad[v]); ac.pbars[v] = 4; ac.penv[v][0] = 70; ac.penv[v][1] = 90; }
     ac.mute[1] = true;                         // one line to start with; B is a Setup row away
     ac.run = true;
     ac.step = -1;
@@ -82,7 +82,7 @@ static inline void v_off(int v)
 { if (AC_IS_PAD(s_eng[v])) pad_note_off(&ac.pad[v]); else bass303_note_off(ac.v[v]); }
 static inline void v_all_off(int v) { pad_all_off(&ac.pad[v]); bass303_all_off(ac.v[v]); }
 static inline void v_render(int v, float *out, int n)
-{ if (AC_IS_PAD(s_eng[v])) pad_render(&ac.pad[v], out, n); else bass303_render(ac.v[v], out, n); }
+{ if (AC_IS_PAD(s_eng[v])) { pad_motion(&ac.pad[v], n); pad_render(&ac.pad[v], out, n); } else bass303_render(ac.v[v], out, n); }
 
 static bool ac_clock_16(double *pos, double *inc)
 {
@@ -259,7 +259,8 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
             eff[11] = 46;                          // Accent decay: long
         }
         ac.pad[v].wave = ac.eng[v] == AC_ENG_GLASS;
-        for (int d = 0; d < ACM_PER; d++) pad_set(&ac.pad[v], d, eff[k_dest_pot[d]]);      // Cutoff, Reso, EnvMod = attack, Decay = release
+        for (int d = 0; d < ACM_PER; d++) pad_set(&ac.pad[v], d, eff[k_dest_pot[d]]);      // Cutoff, Reso, EnvMod = motion, Decay = spread
+        pad_set_env(&ac.pad[v], ac.penv[v][0], ac.penv[v][1]);
         for (int i = 0; i < AC_POTS && i < bass303_nparams(); i++)
             if (eff[i] != ac.applied[v][i]) { bass303_set(ac.v[v], i, eff[i]); ac.applied[v][i] = (uint8_t)eff[i]; }
     }
@@ -385,6 +386,8 @@ static cJSON *acid_preset_save(void)
         cJSON_AddNumberToObject(l, "pseq", ac.pseq[v]);
         cJSON_AddNumberToObject(l, "pbar", ac.pbars[v]);
         cJSON_AddNumberToObject(l, "drop", ac.drop[v]);
+        cJSON_AddNumberToObject(l, "patk", ac.penv[v][0]);
+        cJSON_AddNumberToObject(l, "prel", ac.penv[v][1]);
         cJSON_AddItemToArray(ls, l);
     }
     cJSON_AddNumberToObject(o, "swing", ac.swing);
@@ -430,6 +433,12 @@ static void acid_preset_load(const cJSON *node)
         ac.pseq[v] = (uint8_t)ac_num(l, "pseq", ac.pseq[v], 0, AC_PS_N - 1);
         ac.pbars[v] = (uint8_t)ac_num(l, "pbar", ac.pbars[v], 1, 8);
         ac.drop[v] = (uint8_t)ac_num(l, "drop", ac.drop[v], 0, 100);
+        // (a preset from before 12-13 kept a pad's attack and release in the EnvMod and Decay pots: they move over once)
+        if (!cJSON_GetObjectItemCaseSensitive(l, "patk") && cJSON_GetObjectItemCaseSensitive(l, "pots") && cJSON_GetObjectItemCaseSensitive(l, "eng")) {
+            ac.penv[v][0] = ac.pot[v][2]; ac.penv[v][1] = ac.pot[v][3];
+        }
+        ac.penv[v][0] = (uint8_t)ac_num(l, "patk", ac.penv[v][0], 0, 127);
+        ac.penv[v][1] = (uint8_t)ac_num(l, "prel", ac.penv[v][1], 0, 127);
         // (only when its generator settings changed: a body naming one line's mute or voice, or the web card's
         // empty entry for the other line, must not write over a line edited by hand - 12-13)
         if (memcmp(&g0, g, sizeof(g0)) != 0) tb3po_generate(&ac.line[v]);

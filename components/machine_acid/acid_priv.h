@@ -35,6 +35,7 @@ typedef struct {
     uint8_t drop[AC_VOICES];        // OFF-BEAT CHANCE: about half a 303 line's off-beat notes are "maybe" notes, left out this % of the time
     uint8_t host_fill, host_fill_var;   // a host asks the 303s for a fill in this bar: 1 = the last beat, 2 = the last half
     uint8_t pbars[AC_VOICES];       // AC_PS_PROG: bars a chord (1, 2, 4, 8)
+    uint8_t penv[AC_VOICES][2];     // a pad voice's attack / release, 0..127 (preset "patk" / "prel")
     pad_t  *pad;                    // AC_VOICES of them, internal RAM
     uint8_t swing;                  // 0..100, as Beats
     bool lite;                      // the engine's light mode: no oversampling (a host short of CPU sets it)
