@@ -152,6 +152,15 @@ void pad_all_off(pad_t *p)
     p->held = -1; p->chord = 0;
 }
 
+void pad_silence(pad_t *p)
+{
+    for (int v = 0; v < PAD_VOICES; v++) { p->env[v] = p->tgt[v] = p->lvl[v] = 0.0f; }
+    p->held = -1; p->chord = 0;
+    p->ic1 = p->ic2 = 0.0f;
+    memset(p->dl, 0, sizeof(p->dl));
+    p->idle = PAD_DL * 2;
+}
+
 // a sine-ish LFO from a phase: parabola, -1..1
 static inline float pad_lfo(uint32_t ph)
 {

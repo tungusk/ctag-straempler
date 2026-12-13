@@ -43,6 +43,7 @@ void pad_note_off(pad_t *p);
 // voices fade on the release while the new ones swell; a note in both just stays
 void pad_chord(pad_t *p, const int *notes, int n, int accent);
 void pad_all_off(pad_t *p);
+void pad_silence(pad_t *p);                         // everything to rest at once: voices, filter, ensemble line (the host has faded it out)
 void pad_set(pad_t *p, int which, int value);       // 0 cutoff, 1 reso, 2 motion, 3 spread; 0..127
 void pad_set_env(pad_t *p, int attack, int release); // 0..127 each: 2 ms .. 1.5 s, 30 ms .. 6 s
 void pad_motion(pad_t *p, int n);                   // once a block, before pad_render: moves the cutoff

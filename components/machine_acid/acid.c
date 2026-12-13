@@ -81,8 +81,25 @@ static inline void v_on(int v, int note, int acc, int slide)
 static inline void v_off(int v)
 { if (AC_IS_PAD(s_eng[v])) pad_note_off(&ac.pad[v]); else bass303_note_off(ac.v[v]); }
 static inline void v_all_off(int v) { pad_all_off(&ac.pad[v]); bass303_all_off(ac.v[v]); }
+// A LINE THAT CHANGES BETWEEN 303 AND PAD FADES THE OLD VOICE OUT (2026-12-13). The audio task simply stopped
+// rendering the engine it left, so a ringing string chord (or a 303 note) was cut dead in one sample: Arlo heard
+// "a click right at a drop", where Groove's peak borrows the pad line as a second 303, "and another a little
+// after" (the pad came back with its old chord and ensemble line still in it). The old engine now plays on for
+// 23 ms under a ramp to nothing, and a pad is emptied when the ramp ends.
+#define AC_XF 1024
+static uint8_t s_old[AC_VOICES];
+static int s_xf[AC_VOICES];
 static inline void v_render(int v, float *out, int n)
-{ if (AC_IS_PAD(s_eng[v])) { pad_motion(&ac.pad[v], n); pad_render(&ac.pad[v], out, n); } else bass303_render(ac.v[v], out, n); }
+{
+    if (AC_IS_PAD(s_eng[v])) { pad_motion(&ac.pad[v], n); pad_render(&ac.pad[v], out, n); } else bass303_render(ac.v[v], out, n);
+    if (s_xf[v] > 0 && n <= 64) {
+        float t[64];
+        const bool oldpad = AC_IS_PAD(s_old[v]);
+        if (oldpad) pad_render(&ac.pad[v], t, n); else bass303_render(ac.v[v], t, n);
+        for (int i = 0; i < n; i++) { const int left = s_xf[v] - i; if (left > 0) out[i] += t[i] * (float)left * (1.0f / AC_XF); }
+        if ((s_xf[v] -= n) <= 0) { s_xf[v] = 0; if (oldpad) pad_silence(&ac.pad[v]); }
+    }
+}
 
 static bool ac_clock_16(double *pos, double *inc)
 {
@@ -217,7 +234,14 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
     for (int v = 0; v < AC_VOICES; v++) {
         const uint8_t e = ac.eng[v] < AC_ENG_N ? ac.eng[v] : AC_ENG_303;
         static uint8_t s_ps[AC_VOICES];
-        if (e != s_eng[v] || ac.pseq[v] != s_ps[v]) { v_all_off(v); ac.sounding[v] = false; ac.off_in[v] = 0; s_eng[v] = e; s_ps[v] = ac.pseq[v]; }
+        if (e != s_eng[v] || ac.pseq[v] != s_ps[v]) {
+            v_all_off(v); ac.sounding[v] = false; ac.off_in[v] = 0;
+            if (AC_IS_PAD(e) != AC_IS_PAD(s_eng[v])) {
+                if (s_xf[v] > 0 && AC_IS_PAD(s_old[v])) pad_silence(&ac.pad[v]);       // switched back inside a fade: the pad starts clean
+                s_old[v] = s_eng[v]; s_xf[v] = AC_XF;
+            }
+            s_eng[v] = e; s_ps[v] = ac.pseq[v];
+        }
     }
 
     // knobs + CV through the shared matrix, then the pots that moved go to the voices
