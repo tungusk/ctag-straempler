@@ -695,14 +695,17 @@ static void audio_task(void *pvParams)
         i2s_read(I2S_NUM_0, in, 256, &nb, portMAX_DELAY);
         int64_t ov2 = esp_timer_get_time();
         const machine_t *m = machine_active();
-        // a machine that feeds the recorder itself (Tape's card takes) gets no
-        // second copy of the block from here — see machine_t.feeds_recorder
-        if (recording_is_active() && !s_bounce && !(m && m->feeds_recorder))
-            recording_push(in);
         // beat listener: core input tap like the recorder's, runs every block
         // regardless of machine (OFF = one branch). Runs BEFORE the machine so
         // this block's synthesized clock level is what the machine consumes.
         beatlisten_push(in);
+        // a SYNC signal on the line input is a clock, not audio: gone from the block before anything else
+        // reads it (12-12). The recorder's tap sits after it for that reason.
+        beatlisten_blank(in);
+        // a machine that feeds the recorder itself (Tape's card takes) gets no
+        // second copy of the block from here — see machine_t.feeds_recorder
+        if (recording_is_active() && !s_bounce && !(m && m->feeds_recorder))
+            recording_push(in);
         // chromatic tuner: the same core input tap, OFF by default (one branch)
         tuner_push(in);
         // the CORE clock: one detector for the whole module, ticked here so the

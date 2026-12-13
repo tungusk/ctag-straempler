@@ -46,6 +46,11 @@ static const char *TAG = "BLISTEN";
 #define BL_REFRACT_BLK 55                     // ~40 ms onset refractory (PULSE)
 #define BL_REFRACT_KICK 165                   // ~120 ms — one pulse per kick
 #define BL_REFRACT_FLUX 82                    // ~60 ms — any transient
+// SYNC: a rising edge = the signal going above half its recent peak (never below -27 dBFS), having
+// been back under a quarter of it since the last one. 3 ms apart at least (24 ppq at 300 BPM is 8 ms).
+#define BL_SYNC_MIN    1500.0f                // of 32768
+#define BL_SYNC_REFR   132                    // frames
+#define BL_SYNC_HOLD   3                      // blocks the clock line stays high (2.2 ms): shorter than the refractory, so two pulses never merge
 #define BL_SILENCE     500.0f                 // block |mono| sum ~ -66 dBFS
 #define BL_LEAD_FR     0                      // phase-anchor trim (on-device tune)
 
@@ -79,6 +84,7 @@ static volatile float s_lvl_fast = 0;                  // block-energy EMA (sile
 static float    s_floor = 1e9f;                        // onset noise floor
 static int      s_hold = 0, s_refract = 0;             // onset pulse timers
 static bool     s_emit = false;                        // grid pulses on?
+static float    s_sy_peak; static bool s_sy_armed = true; static int s_sy_since = 100000;   // SYNC edge detector
 static float    s_period_fr = 0, s_phase_fr = 0;       // audio-owned grid
 static volatile uint16_t s_level = 0;                  // the synthesized clock line
 
@@ -178,6 +184,7 @@ void beatlisten_push(const int32_t in[64])
         s_floor = 1e9f;
         s_hold = s_refract = 0;
         s_level = 0;
+        s_sy_peak = 0; s_sy_armed = true; s_sy_since = 100000;
         // the grid survives a GROOVE->GROOVE relock via the analysis task;
         // entering a non-GROOVE mode kills it
         if (mode != BL_GROOVE) s_emit = false;
@@ -200,6 +207,25 @@ void beatlisten_push(const int32_t in[64])
         }
         s_acc_lo += alo; s_acc_mid += amid; s_acc_hi += ahi;
         e_blk = alo + amid + ahi;
+    } else if (BL_IS_SYNC(mode)) {
+        // per frame, signed: only the upward edge counts. An AC-coupled square clock is a positive spike
+        // at its rise and a negative one at its fall; an energy gate (PULSE) fires on both.
+        const int c0 = mode == BL_SYNC_R ? 1 : 0, c1 = mode == BL_SYNC_L ? 0 : 1;
+        bool fired = false;
+        float pk = s_sy_peak;
+        for (int f = 0; f < BL_BLK; f++) {
+            float x = (float)(in[f * 2 + c0] >> 16);
+            if (c1 != c0) { const float y = (float)(in[f * 2 + c1] >> 16); if (y > x) x = y; }
+            if (x > pk) pk = x;
+            const float hi = pk * 0.5f > BL_SYNC_MIN ? pk * 0.5f : BL_SYNC_MIN;
+            s_sy_since++;
+            if (s_sy_armed) {
+                if (x > hi && s_sy_since >= BL_SYNC_REFR) { fired = true; s_sy_armed = false; s_sy_since = 0; }
+            } else if (x < hi * 0.5f) s_sy_armed = true;
+            e_blk += x > 0 ? x : -x;
+        }
+        s_sy_peak = pk * 0.9995f;                              // ~1.5 s to fall to a third: follows a level change, ignores one weak pulse
+        if (fired) s_hold = BL_SYNC_HOLD + 1;
     } else if (mode == BL_KICK) {
         // low band only: the kick's energy, nothing else's
         for (int f = 0; f < BL_BLK; f++) {
@@ -278,7 +304,8 @@ void beatlisten_push(const int32_t in[64])
         if (s_refract > 0) s_refract--;
         if (s_hold > 0) s_hold--;
         bool fire;
-        if (mode == BL_FLUX) {
+        if (BL_IS_SYNC(mode)) fire = false;                    // (its edge detector set s_hold above)
+        else if (mode == BL_FLUX) {
             fire = (s_refract == 0 && s_flux_blk > 2.5f * s_flux_ema + 0.8f);
             s_flux_ema += (s_flux_blk - s_flux_ema) * 0.01f;
         } else {
@@ -297,6 +324,16 @@ void beatlisten_push(const int32_t in[64])
     s_frames += (uint32_t)BL_BLK;
     int us = (int)(esp_timer_get_time() - t0);
     s_cost_us += (us - s_cost_us) >> 3;
+}
+
+bool beatlisten_blank(int32_t in[64])
+{
+    const int mode = s_amode;
+    if (!BL_IS_SYNC(mode)) return false;
+    if (mode == BL_SYNC) { memset(in, 0, 64 * sizeof(int32_t)); return true; }
+    const int sy = mode == BL_SYNC_L ? 0 : 1, au = 1 - sy;     // the audio side goes to both
+    for (int f = 0; f < BL_BLK; f++) in[f * 2 + sy] = in[f * 2 + au];
+    return true;
 }
 
 void beatlisten_out_render(int32_t out[64])

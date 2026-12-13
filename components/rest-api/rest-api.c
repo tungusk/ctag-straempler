@@ -1978,7 +1978,7 @@ static esp_err_t remote_cv_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
-// POST /blisten?mode=0..4 | ?out=0..2 | ?relock=1 — remote control of the
+// POST /blisten?mode=0..7 (5..7 = a sync signal on the line input: both / left / right) | ?out=0..2 | ?relock=1 — remote control of the
 // beat listener (mode/clock-out persist into CONFIG.JSN settings like the
 // System menu does; relock is momentary). Any combination of params works.
 static esp_err_t blisten_post_handler(httpd_req_t *req)

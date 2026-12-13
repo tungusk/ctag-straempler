@@ -22,7 +22,15 @@ typedef enum {
     BL_KICK   = 2,   // P2: low-band (kick) onsets — P1 falls back to PULSE
     BL_FLUX   = 3,   // P2: broadband transient onsets — P1 falls back to PULSE
     BL_GROOVE = 4,   // tempo model: steady predicted grid, the headline mode
-    BL_NMODES = 5
+    // A SYNC SIGNAL ON THE LINE INPUT (Arlo 12-12: "use the audio in as a sync in, for a normal sync
+    // signal ... that could free up a CV in"): a clock pulse train, not music. Every RISING edge is one
+    // clock pulse (the pulses-per-beat is the core clock's setting, as for a CV clock); the falling edge
+    // of a square clock is not. The channel carrying the pulses is then NOT audio: beatlisten_blank()
+    // takes it out of the block before the machine and the recorder see it.
+    BL_SYNC   = 5,   // pulses on both channels (a mono cable): the machine hears no line input at all
+    BL_SYNC_L = 6,   // pulses on the left, audio on the right (the audio goes to both sides)
+    BL_SYNC_R = 7,   // pulses on the right, audio on the left
+    BL_NMODES = 8
 } bl_mode_t;
 
 typedef enum {
@@ -47,6 +55,11 @@ void beatlisten_init(void);                        // before the audio task star
 // audio task, once per block, unconditional (OFF = one branch + return).
 // No SD, no blocking, no allocation — same rules as machine process().
 void beatlisten_push(const int32_t in[64]);
+
+// audio task, straight after beatlisten_push: in a SYNC mode, remove the sync pulses from the block
+// (the machine's input and the recorder's tap come after this). Returns true if it changed the block.
+bool beatlisten_blank(int32_t in[64]);
+#define BL_IS_SYNC(m) ((m) >= BL_SYNC && (m) <= BL_SYNC_R)
 
 // the synthesized clock line (0 or 4095), consumed via clock_source_level()
 uint16_t beatlisten_level(void);

@@ -853,6 +853,7 @@ body.nosbar .sbar{display:none}
             <option value="0">OFF</option><option value="1">PULSE</option>
             <option value="2">KICK</option><option value="3">FLUX</option>
             <option value="4">GROOVE</option>
+            <option value="5">SYNC</option><option value="6">SYNC L</option><option value="7">SYNC R</option>
           </select></label>
         <label style="color:#aaa;font-size:11px">clock out
           <select id="blout" onchange="blSet()" style="width:74px;display:inline-block">
@@ -2500,7 +2501,7 @@ function suLoad(){
   }).catch(function(){});
 }
 // global Settings screen: the System > Settings rows, driven by the existing endpoints
-var GL_LISTEN=['OFF','PULSE','KICK','FLUX','GROOVE'],GL_CLKOUT=['OFF','LEFT','RIGHT'];
+var GL_LISTEN=['OFF','PULSE','KICK','FLUX','GROOVE','SYNC','SYNC L','SYNC R'],GL_CLKOUT=['OFF','LEFT','RIGHT'];
 function glLoad(){
   var J=function(u){return fetch(u).then(function(r){return r.json();}).catch(function(){return {};});};
   Promise.all([J('/settings'),J('/sysinfo'),J('/bounce/state'),J('/bcast/state')]).then(function(a){
@@ -3845,7 +3846,7 @@ function rescan(){
 // ---- BEATLISTEN ----------------------------------------------------------------
 // straight off bl_mode_t / bl_state_t in beatlisten.h — these had drifted and
 // were mislabelling states, not just falling back to a number
-var BL_MODE=['off','PULSE','KICK','FLUX','GROOVE'];
+var BL_MODE=['off','PULSE','KICK','FLUX','GROOVE','SYNC','SYNC L','SYNC R'];
 var BL_ST=['off','onset','silent','listening','LOCKED','freewheel'];
 function updateBl(d){
   var b=d.bl,e=document.getElementById('blbox');
