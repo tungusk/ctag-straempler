@@ -50,7 +50,7 @@ static const x0x_param_t params[BASS303_NPARAMS] = {
     { "Cutoff", 127, 64, 0 },        /* 314 .. 2394 Hz, exponential */
     { "Reso", 127, 64, 0 },          /* 0 .. 100 % */
     { "EnvMod", 127, 64, 0 },        /* 0 .. 100 % */
-    { "Decay", 127, 64, 0 },         /* 200 .. 2000 ms, exponential (stock 303 range) */
+    { "Decay", 127, 64, 0 },         /* 200 .. 6000 ms: the stock 303 curve to 3/4 (1125 ms), then stretched (stock ends at 2000) */
     { "Accent", 127, 64, 0 },        /* 0 .. 100 % */
     { "Wave", 1, 0, wave_names },
     { "Tune", 127, 64, 0 },          /* A4 = 440 + (pot - 64) * 0.625 Hz: 400 .. 479.4 */
@@ -424,7 +424,10 @@ void bass303_set(bass303_t *b, int i, int v)
         b->reso = (1.0f - c_expf(-3.0f * n)) * (1.0f / 0.950212932f);
         break;
     case BASS303_DECAY:                                        /* applied at the next note */
-        b->decay_c = rc_coeff(200.0f * c_exp2f(n * 3.321928095f), BASS303_SR);
+        /* Straempler (Arlo 12-12, "decay could have a longer max end"): the stock curve up to three quarters
+           of the knob (200 .. 1125 ms, nothing there changes), then on out to 6 s instead of 2 s */
+        b->decay_c = rc_coeff(n <= 0.75f ? 200.0f * c_exp2f(n * 3.321928095f)
+                                         : 1124.68f * c_exp2f((n - 0.75f) * 9.6620f), BASS303_SR);
         break;
     case BASS303_ACCDEC:
         b->accdec_c = rc_coeff(30.0f + 2970.0f * n, BASS303_SR);
