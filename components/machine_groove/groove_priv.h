@@ -111,6 +111,7 @@ typedef struct {
     float in_env, in_duck;          // step gate 0..1 (slewed); duck 0..1 (1 = fully down)
     // KNOB WANDER (Arlo 12-12, after the Endless Acid Banger): each 303 line's Cutoff / Reso / EnvMod / Decay
     // drifts on a slow random walk around where its pot sits; a pot you move holds still for a while
+    volatile uint8_t arr_auto;      // the arranger is loading its next track: nothing it does here asks for an autosave
     uint8_t wander;                 // 0 off, 1..3 = how far (low / mid / high)
     float w_off[2][4], w_vel[2][4]; // the drift, in pot units, and its speed
     uint8_t w_seen[2][4];           // the pots as last seen

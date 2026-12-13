@@ -91,6 +91,10 @@ static void arr_voices(int pat)
     gv.arr_dsrc = d;
 }
 
+// NO AUTOSAVE FOR WHAT THE ARRANGER DOES BY ITSELF (2026-12-13). Every section change flagged the state dirty, and
+// 2 s later the autosave built the whole preset and wrote the card (~90 ms): the same work that made the audio late
+// when the web card polled it. Arlo heard it as noise "on some transitions", hard to pin to an event. With the
+// arranger running, where it has got to is saved when something else is (an edit, a machine switch, a restart).
 void gv_pat_block(void)
 {
     const int step = bt.step;
@@ -260,12 +264,12 @@ void gv_pat_block(void)
     park(&gv.pat[gv.pat_cur]);
     if (arr_wrap && !gv.arr_fixed) {
         gv.arr_dsrc = 0;
-        arr_next_track();                        // round again: the next track (the engines now hold its first pattern)
+        gv.arr_auto = 1; arr_next_track(); gv.arr_auto = 0;   // round again: the next track (the engines now hold its first pattern)
         gv_bank_tag();
         gv.pat_cur = 0;
         gv_pat_tag();
         bt.redraw_seq++;
-        machine_state_dirty();
+        if (gv.arr_bars) ac.regen_quiet = 3; else machine_state_dirty();
         return;
     }
     // an unused slot: the 303 lines carry on, and the drums take a beat from the
@@ -286,7 +290,7 @@ void gv_pat_block(void)
     if (gv.arr_bars) { arr_voices(next); gv_bank_tag(); }
     gv_pat_tag();
     bt.redraw_seq++;
-    machine_state_dirty();
+    if (gv.arr_bars) ac.regen_quiet = 3; else machine_state_dirty();
 }
 
 // turn on a pattern control (hub row, or the tag on the drum / 303 page): asks for
@@ -350,7 +354,11 @@ static void arr_next_track(void)
             tb3po_cfg_t *g = &ac.line[v].gen;
             g->density = (uint8_t)(v ? f->dens * 2 / 3 : f->dens);       // the second line stays the sparser one
             g->accent = f->acc; g->slide = f->sld; g->oct_range = f->oct; g->scale = f->scale;
-            g->root = (uint8_t)((s_home.gen[v].root + f->root) % 12);
+            // A KEY CHANGE WITH THE TRACK (Arlo 12-13: "could probably use an occasional key change"). The feels' own
+            // roots left House and Hard in the home key every time. Each track away from home now moves by its place
+            // in an eight-track round as well (a fourth, a tone, a fifth, ...), and the home track is the key as written.
+            static const uint8_t k_shift[8] = { 0, 5, 2, 7, 0, 10, 3, 8 };
+            g->root = (uint8_t)((s_home.gen[v].root + f->root + k_shift[gv.arr_track & 7]) % 12);
             if (AC_IS_PAD(ac.eng[v])) ac.eng[v] = f->glass ? AC_ENG_GLASS : AC_ENG_PAD;
             else { ac.eng[v] = (f->mod303 && v == 0) ? AC_ENG_MOD : AC_ENG_303; ac_new_line(v); }
         }

@@ -38,6 +38,7 @@ typedef struct {
     uint8_t penv[AC_VOICES][2];     // a pad voice's attack / release, 0..127 (preset "patk" / "prel")
     pad_t  *pad;                    // AC_VOICES of them, internal RAM
     uint8_t swing;                  // 0..100, as Beats
+    volatile uint8_t regen_quiet;   // a host asked for these new lines itself (Groove's arranger): no autosave for them
     bool lite;                      // the engine's light mode: no oversampling (a host short of CPU sets it)
     volatile bool run;
     volatile int  step;             // step last played (-1 = none)

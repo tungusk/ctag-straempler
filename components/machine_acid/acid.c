@@ -209,7 +209,8 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
     if (ac.regen) {                                  // a new line asked for by the UI
         uint8_t r = ac.regen; ac.regen = 0;
         for (int v = 0; v < AC_VOICES; v++) if (r & (1u << v)) ac_generate(v, true);
-        machine_state_dirty();
+        if (r & ~ac.regen_quiet) machine_state_dirty();
+        ac.regen_quiet = 0;
     }
 
     // a line changed voice (Setup, a preset): both let go, the new one takes the next note

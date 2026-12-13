@@ -62,7 +62,7 @@ void gv_new_beat(void)
     const int trk[5] = { bd, sd, cp, ch, oh };
     for (int k = 0; k < 5; k++) if (trk[k] >= 0) { bt.on[kit][trk[k]] = on[k]; bt.acc[kit][trk[k]] = acc[k]; }
     bt.redraw_seq++;
-    machine_state_dirty();
+    if (!gv.arr_auto) machine_state_dirty();
 }
 
 // ---- the beat BANK ----------------------------------------------------------
@@ -146,7 +146,7 @@ void gv_bank_load(int i)
     gv.bank_cur = (int8_t)i;
     gv_bank_tag();
     bt.redraw_seq++;
-    machine_state_dirty();
+    if (!gv.arr_auto) machine_state_dirty();
 }
 
 void gv_bank_adj(int dir)
