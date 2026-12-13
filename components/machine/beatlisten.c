@@ -51,6 +51,7 @@ static const char *TAG = "BLISTEN";
 #define BL_SYNC_MIN    1500.0f                // of 32768
 #define BL_SYNC_REFR   132                    // frames
 #define BL_SYNC_HOLD   3                      // blocks the clock line stays high (2.2 ms): shorter than the refractory, so two pulses never merge
+#define BL_FLUX_FLOOR  8000.0f                // hop band |x| sum at about -60 dBFS (256 frames x 31)
 #define BL_SILENCE     500.0f                 // block |mono| sum ~ -66 dBFS
 #define BL_LEAD_FR     0                      // phase-anchor trim (on-device tune)
 
@@ -80,7 +81,7 @@ static float   *s_ring;                                // PSRAM flux ring
 static volatile uint32_t s_whop = 0;                   // hops written, total
 static volatile uint32_t s_hop_frames = 0;             // s_frames at the last hop write
 static uint32_t s_frames = 0;                          // frames since init
-static volatile float s_lvl_fast = 0;                  // block-energy EMA (silence gate)
+static volatile float s_lvl_fast = 0;                  // block-energy peak, held (silence gate)
 static float    s_floor = 1e9f;                        // onset noise floor
 static int      s_hold = 0, s_refract = 0;             // onset pulse timers
 static bool     s_emit = false;                        // grid pulses on?
@@ -261,15 +262,21 @@ void beatlisten_push(const int32_t in[64])
             e_blk += fabsf(mono);
         }
     }
-    s_lvl_fast += (e_blk - s_lvl_fast) * 0.2f;
+    // HELD, not instantaneous (12-12): the task reads this once per 500 ms, and on sparse material (a kick
+    // alone, a click track) at 120 BPM that instant fell between two hits every time: "silent" for ever,
+    // no lock. Peak with a ~2.5 s fall from a loud hit to the gate.
+    { float l = s_lvl_fast * 0.998f; s_lvl_fast = e_blk > l ? e_blk : l; }
 
     if (mode == BL_GROOVE) {
         // hop bookkeeping: one flux sample per 8 blocks into the PSRAM ring
         if (++s_hop_blk >= BL_HOP_BLOCKS) {
             s_hop_blk = 0;
-            float llo = logf(s_acc_lo + 1.0f);
-            float lmi = logf(s_acc_mid + 1.0f);
-            float lhi = logf(s_acc_hi + 1.0f);
+            // the floor under the log is -60 dBFS per band, not 1 count (12-12): from digital silence, a
+            // quiet hat was as large a step as a kick, so a kick + off-beat hat track read as a pulse
+            // every half beat (128 BPM locked at 85, and the beat phase wandered onto the hats)
+            float llo = logf(s_acc_lo + BL_FLUX_FLOOR);
+            float lmi = logf(s_acc_mid + BL_FLUX_FLOOR);
+            float lhi = logf(s_acc_hi + BL_FLUX_FLOOR);
             float flux = 0;
             float d;
             d = llo - s_plog_lo;  if (d > 0) flux += d;
@@ -627,6 +634,7 @@ static void bl_task(void *pv)
         float dev = fabsf(cand - m_bpm) / m_bpm;
         if (dev <= 0.04f) {
             m_retrack = 0;
+            m_ncand = 0;
             // tempo slew: <=0.5 BPM per pass (1 BPM/s)
             float d = cand - m_bpm;
             if (d > 0.5f) d = 0.5f;
@@ -650,6 +658,20 @@ static void bl_task(void *pv)
             bl_post(period, m_anchor, true, true);
             s_bpm = m_bpm;
         } else if (conf > 0.45f) {
+            // FIVE disagreeing passes that agree with EACH OTHER (12-12): the window is already mostly
+            // the new tempo, so take it now, as one jump. Waiting for ten and then re-acquiring from an
+            // empty window made a 120 -> 126 change take 20 s.
+            if (m_ncand > 0 && fabsf(cand - m_cand[0]) <= 2.0f) m_ncand++;
+            else { m_cand[0] = cand; m_ncand = 1; }
+            if (m_ncand >= 5) {
+                ESP_LOGI(TAG, "tempo change: %.2f -> %.2f BPM", m_bpm, cand);
+                m_bpm = cand;
+                m_anchor = anchor;
+                m_retrack = 0;
+                m_ncand = 0;
+                bl_post(60.0f * BL_RATE / m_bpm, m_anchor, true, true);
+                s_bpm = m_bpm;
+            } else
             if (++m_retrack >= 10) {
                 // sustained confident disagreement: re-acquire while the old
                 // grid freewheels; the relock commits as one clean jump.

@@ -155,8 +155,18 @@ bool clock_tick(beatclock_t *c, uint16_t cv)
             float fiv = (float)iv;
             if (c->period_f <= 0.0f || fabsf(fiv - c->period_f) > c->period_f / 8.0f)
                 c->period_f = (float)c->period;
-            else
-                c->period_f += (fiv - c->period_f) / 32.0f;
+            else {
+                // A SMALL TEMPO STEP (12-12): under the 12.5 % gate above, a change was followed only
+                // by this 32-pulse average: 120 -> 126 took 8 s at four pulses a beat and over 17 s at
+                // one. Take it at once when the last two intervals (their mean: a swung clock's pair
+                // still averages to the true pulse) and the median both sit 3 % away, and agree.
+                const float pm = n >= 2 ? 0.5f * (fiv + (float)c->ring[(c->ring_n - 2) % CLK_RING]) : fiv;
+                const float pd = (float)c->period, lim = c->period_f * 0.03f;
+                if (fabsf(pm - c->period_f) > lim && fabsf(pd - c->period_f) > lim && fabsf(pd - pm) < lim)
+                    c->period_f = pm;
+                else
+                    c->period_f += (fiv - c->period_f) / 32.0f;
+            }
             edge = true;
         }
         c->since = 0;
