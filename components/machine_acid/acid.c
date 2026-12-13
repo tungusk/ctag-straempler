@@ -91,7 +91,7 @@ static bool ac_clock_16(double *pos, double *inc)
     if (clock_core_src() == CLK_SRC_OFF || !c->clk.locked || pf < 8.0f || ppb <= 0) return false;
     float fr = (float)c->clk.since / pf;
     if (fr > 1.0f) fr = 1.0f;
-    *pos = ((double)clock_core_pulses() + (double)fr) * 4.0 / (double)ppb;
+    *pos = ((double)(int32_t)(clock_core_pulses() - ac.pulse0) + (double)fr) * 4.0 / (double)ppb;
     *inc = 4.0 / ((double)pf * (double)ppb);
     return true;
 }
@@ -284,7 +284,13 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
     double pos, inc;
     if (ac.run && ac_clock_16(&pos, &inc)) {
         ac.step_frames = (int)(1.0 / inc);
-        if (!ac.have_idx) { ac.last_idx = (int64_t)floor(pos) - (pos - floor(pos) < 0.02 ? 1 : 0); ac.have_idx = true; }
+        if (!ac.have_idx) {
+            if (ac.rebar) {                              // a restart: let go of what is held, and the step under the press plays now
+                for (int v = 0; v < AC_VOICES; v++) { v_all_off(v); ac.sounding[v] = false; ac.off_in[v] = 0; }
+                ac.last_idx = (int64_t)floor(pos) - (pos >= 0.0 ? 1 : 0);
+            } else ac.last_idx = (int64_t)floor(pos) - (pos - floor(pos) < 0.02 ? 1 : 0);
+            ac.rebar = 0; ac.have_idx = true;
+        }
         const double sw = (double)ac.swing * 0.005;      // an off 16th waits `sw` of a step
         // doubles are SOFTWARE on this CPU (~150 us a block for this loop): look at
         // the block's last frame first, and search frame by frame only when a step

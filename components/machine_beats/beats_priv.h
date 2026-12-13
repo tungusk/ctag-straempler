@@ -68,6 +68,11 @@ typedef struct {
     uint8_t host_fill, host_fill_var;   // a host asks for a fill in this bar: 1 = the last beat, 2 = the last half; which of the fills
     void (*host_step)(int step, long idx);   // a host hears every step as it fires (step -1 = this one is cut)
     uint8_t host_noseq;             // a host plays something else in place of the kit: the grid fires nothing (fills still do)
+    // TR1 AS RESTART (12-12, Arlo: "i need a way to reset the pattern ... tr1 for play stop should probably
+    // retrig"): with host_retrig set, a TR1 press starts the pattern, or restarts it, ON THE ONE (the clock
+    // pulse nearest the press becomes step 0), and holding TR1 half a second stops it.
+    uint8_t host_retrig, rebar;     // rebar: the next step search starts a bar afresh
+    uint32_t pulse0, retrig_seq;    // the clock pulse that is step 0; counts restarts (a host's other engines follow)
     uint8_t host_build;             // a host's SNARE BUILD over this bar: bars in the build << 4 | this bar (1..); 0 = none. Quarters, then 8ths, then 16ths, getting louder
     uint8_t host_cut_from;          // a host's ANTI-FILL: from this step (1..15) to the bar line the drums say nothing; 0 = no cut
     uint16_t host_skip;             // bit per track a host leaves out right now (Groove's arranger: the bar before a change)

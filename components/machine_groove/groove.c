@@ -106,7 +106,7 @@ static esp_err_t groove_start(void)
 static void groove_stop(void)
 {
     gv.up = false;
-    bt.host_step = NULL; bt.host_noseq = 0;
+    bt.host_step = NULL; bt.host_noseq = 0; bt.host_retrig = 0;
     machine_acid.stop();
     machine_beats.stop();
     for (int i = 0; i < GV_LOOPS; i++) gv_loop_unload(i);
@@ -307,7 +307,9 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     float l[N], r[N], mix[N];
     int64_t t1 = GV_T();
     { const int d = GV_DSRC(); bt.host_noseq = d && gv_loop_ok(d - 1); }
-    bt_engine_block(l, r, io, true, gv.focus == GV_F_DRUMS);   // TR1 = run/stop, taken by the drums...
+    bt.host_retrig = 1;
+    bt_engine_block(l, r, io, true, gv.focus == GV_F_DRUMS);   // TR1 = start / restart on the one, hold = stop: taken by the drums...
+    { static uint32_t s_rt; if (bt.retrig_seq != s_rt) { s_rt = bt.retrig_seq; ac.pulse0 = bt.pulse0; ac.have_idx = false; ac.rebar = 1; } }   // ...and the lines restart with them
     {   // a sampled loop in place of the kit (it goes through the arranger's highpass with the drums)
         if (!bt.host_noseq || !bt.run || bt.silent) gv_loop_cut();
         float lp[N];

@@ -158,7 +158,7 @@ static bool bt_clock_16(double *pos, double *inc)
     if (clock_core_src() == CLK_SRC_OFF || !c->clk.locked || pf < 8.0f || ppb <= 0) return false;
     float fr = (float)c->clk.since / pf;
     if (fr > 1.0f) fr = 1.0f;                     // a late pulse: hold at the boundary
-    *pos = ((double)clock_core_pulses() + (double)fr) * 4.0 / (double)ppb;
+    *pos = ((double)(int32_t)(clock_core_pulses() - bt.pulse0) + (double)fr) * 4.0 / (double)ppb;
     *inc = 4.0 / ((double)pf * (double)ppb);
     return true;
 }
@@ -318,6 +318,18 @@ void bt_engine_block(float *l, float *r, const machine_io_t *io, bool tr1, bool 
     static uint8_t prev_trig = 0x03;
     uint8_t pressed = prev_trig & (~io->trig_level) & 0x03;
     prev_trig = io->trig_level;
+    if (tr1 && bt.host_retrig) {
+        static uint16_t s_held;
+        if (pressed & 1) {
+            const float pf = clock_core_pulse_frames();
+            uint32_t p = clock_core_pulses();
+            if (pf > 8.0f && (float)clock_core()->clk.since > pf * 0.5f) p++;      // the nearest pulse is the one to come
+            bt.pulse0 = p; bt.have_idx = false; bt.rebar = 1; bt.retrig_seq++;
+            bt.run = true; s_held = 0;
+        }
+        if (!(io->trig_level & 1)) { if (s_held < 60000) s_held++; if (s_held == 690) bt.run = false; }   // held 0.5 s: stop
+        else s_held = 0;
+    } else
     if (tr1 && (pressed & 1)) bt.run = !bt.run;
     if (!bt.run) { bt.have_idx = false; bt.step = -1; }
 
@@ -333,7 +345,12 @@ void bt_engine_block(float *l, float *r, const machine_io_t *io, bool tr1, bool 
     if (bt.run && bt_clock_16(&pos, &inc)) {
         // swing: an off 16th (odd step) is due only once the clock is `sw` of a step past it
         const double sw = (double)BT_SWING_EFF() * 0.005;
-        if (!bt.have_idx) { bt.last_idx = (int64_t)floor(pos) - (pos - floor(pos) < 0.02 ? 1 : 0); bt.have_idx = true; }
+        if (!bt.have_idx) {
+            // (after a restart the step under the press plays now, late or not: a silent one is worse)
+            if (bt.rebar) bt.last_idx = (int64_t)floor(pos) - (pos >= 0.0 ? 1 : 0);
+            else bt.last_idx = (int64_t)floor(pos) - (pos - floor(pos) < 0.02 ? 1 : 0);
+            bt.rebar = 0; bt.have_idx = true;
+        }
         // doubles are SOFTWARE on this CPU: search frame by frame only in a block
         // whose last frame is on a new step (see acid.c)
         bool search = true;
