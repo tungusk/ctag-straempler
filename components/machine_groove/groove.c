@@ -34,6 +34,10 @@
 #include "fastmath.h"
 
 groove_state_t gv;
+const struct gv_tune gv_tune[GT_N] = {
+    { "dfx_rate", 30, 0, 120 }, { "dfx_throw", 80, 0, 150 }, { "dfx_hat", 16, 0, 50 }, { "dfx_bd", 10, 0, 50 }, { "dfx_sd", 12, 0, 50 },
+    { "w_span", 100, 0, 300 }, { "w_bias", 100, 0, 300 }, { "sfx_lvl", 100, 0, 300 }, { "sfx_echo", 32, 0, 80 }, { "build", 3, 0, 8 },
+};
 static const char *const k_mix_labels[GVM_N] = { "Drums", "303 A", "Master", "Pump", "303 B", "Input" };
 static const int8_t k_mix_defaults[GVM_N] = { 4, 5, 6, 7, -1, -1 };    // K5..K8; 303 B and the input have no knob by default
 static const char *const k_cv_labels[GC_N] = {
@@ -61,6 +65,7 @@ static esp_err_t groove_start(void)
 {
     memset(&gv, 0, sizeof(gv));
     gv.dfx = 2;                                  // Drum FX: Mid
+    for (int i = 0; i < GT_N; i++) gv.tn[i] = gv_tune[i].def;
     gv_pat_start();
     esp_err_t e = machine_beats.start();
     if (e != ESP_OK) return e;
@@ -208,7 +213,7 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
                 const int pot = ac.pot[v][d];
                 if (pot - gv.w_seen[v][d] >= 2 || gv.w_seen[v][d] - pot >= 2) { /* one unit is knob noise */ gv.w_seen[v][d] = (uint8_t)pot; gv.w_touch[v][d] = 200; *o = 0.0f; *u = 0.0f; continue; }
                 if (gv.w_touch[v][d]) gv.w_touch[v][d]--;
-                const float span = k_span[gv.wander & 3] * k_part[d];
+                const float span = k_span[gv.wander & 3] * k_part[d] * GT(GT_W_SPAN) * 0.01f;
                 if (span <= 0.0f || AC_IS_PAD(ac.eng[v])) { *o *= 0.9f; *u = 0.0f; continue; }   // off, or a pad line: back to the pot
                 if (gv.w_touch[v][d] >= 100) continue;
                 const float sc = span * (1.0f / 110.0f);
@@ -227,7 +232,7 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         float woff[2][4];
         { static const float k_lvl[4] = { 0.0f, 0.5f, 0.75f, 1.0f };
           const float in = gv.arr_bars ? gv.w_i0 + (gv.w_i1 - gv.w_i0) * (float)(bt.step < 0 ? 0 : bt.step) * (1.0f / 16.0f) : 0.0f;
-          const float up = in > 0.0f ? in : 0.0f, lv = k_lvl[gv.wander & 3];
+          const float up = in > 0.0f ? in : 0.0f, lv = k_lvl[gv.wander & 3] * GT(GT_W_BIAS) * 0.01f;
           const float bias[4] = { in * 24.0f * lv, up * 18.0f * lv, up * 12.0f * lv, in * 14.0f * lv };
           for (int v = 0; v < 2; v++) for (int d = 0; d < 4; d++) {
               const int t = gv.w_touch[v][d];
@@ -261,9 +266,9 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
             const float lv = k_dl[gv.dfx & 3], st16 = (float)(bt.step < 0 ? 0 : bt.step) * (1.0f / 16.0f);
             const float in = gv.w_i0 + (gv.w_i1 - gv.w_i0) * st16;
             const float x = (float)(int32_t)((uint32_t)(((float)(gv.arr_total & 31u) + st16) * (4294967296.0f / 32.0f))) * (1.0f / 2147483648.0f);
-            dmv[0] = (in > 0.0f ? in : 0.0f) * 0.10f * lv;
-            dmv[2] = 0.12f * lv * 4.0f * x * (1.0f - (x < 0.0f ? -x : x));
-            dmv[3] = dmv[4] = in * 0.16f * lv;
+            dmv[0] = (in > 0.0f ? in : 0.0f) * GT(GT_DFX_BD) * 0.01f * lv;
+            dmv[2] = GT(GT_DFX_SD) * 0.01f * lv * 4.0f * x * (1.0f - (x < 0.0f ? -x : x));
+            dmv[3] = dmv[4] = in * GT(GT_DFX_HAT) * 0.01f * lv;
         }
         for (int m = 0; m < BT_MODS; m++) bt.mod[m].off = cv[k_drum_dest[m].d] * 0.5f + dmv[m];
         bt.swing_off = (int8_t)(cv[GC_SWING] * 50.0f);
@@ -345,7 +350,7 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     la = la < 0.0f ? 0.0f : la > 127.0f ? 127.0f : la;
     float sfx[N];
     const bool sfx_on = gv_sfx_render(sfx, N);
-    const float gs = sfx_on ? 32767.0f * gm : 0.0f;
+    const float gs = sfx_on ? 32767.0f * gm * GT(GT_SFX_LVL) * 0.01f : 0.0f;
     const float gd = ld * ld * sq * gm;
     const float ga = la * la * sq * gm;
     float pk = gv.peak * 32767.0f;

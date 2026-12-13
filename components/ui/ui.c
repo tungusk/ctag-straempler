@@ -280,7 +280,9 @@ void configDisplay(){
         const char *lines[] = { l0, l1, l2, l3 };
         bootscreen_draw(STRAMPLER_FW_VERSION, lines, 4);
     }
-    vTaskDelay(3000 / portTICK_RATE_MS);
+    // the boot screen holds 3 s at power-on; after a flash or a /reboot (a software reset) nobody is
+    // reading it and the music is waiting (12-12)
+    vTaskDelay((esp_reset_reason() == ESP_RST_SW ? 200 : 3000) / portTICK_RATE_MS);
     
 }
 

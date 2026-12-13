@@ -55,7 +55,8 @@ void gv_dfx_block(float *l, float *r, int n, int step, int step_frames)
     if (!on) { dx.hold_k = 0; return; }
     switch (mv) {
     case GV_DFX_THROW:                           // into the SFX echo: three 16ths, a few repeats, dark
-        for (int i = 0; i < n; i++) dx.ext[i] = (l[i] + r[i]) * (0.5f * 0.8f / 32767.0f);
+        { const float g = GT(GT_DFX_THROW) * (0.005f / 32767.0f);
+          for (int i = 0; i < n; i++) dx.ext[i] = (l[i] + r[i]) * g; }
         dx.ext_n = n;
         break;
     case GV_DFX_STUTTER: {
@@ -170,7 +171,7 @@ bool gv_sfx_render(float *out, int n)
     const bool sw = sx.n_left > 0;
     uint32_t rng = sx.rng;
     float be = sx.b_env, bpit = sx.b_p, pe = sx.p_env, mi = sx.m_idx;
-    const float pdec = sx.p_dec;
+    const float pdec = sx.p_dec, efb = GT(GT_SFX_ECHO) * 0.01f;
     for (int i = 0; i < n; i++) {
         float dry = 0.0f, send = i < ext_n ? dx.ext[i] : 0.0f;
         if (sw) {
@@ -202,7 +203,7 @@ bool gv_sfx_render(float *out, int n)
                 sx.e_k = 0;
                 sx.e_prev = sx.e_cur;
                 sx.e_cur = sx.dl[(sx.dw - (uint32_t)sx.d_len) & (SFX_DL - 1)];
-                sx.dl[sx.dw & (SFX_DL - 1)] = sx.e_acc * 0.25f + sx.e_cur * 0.32f;
+                sx.dl[sx.dw & (SFX_DL - 1)] = sx.e_acc * 0.25f + sx.e_cur * efb;
                 sx.e_acc = 0.0f; sx.dw++;
             }
             echo = sx.e_prev + (sx.e_cur - sx.e_prev) * (float)sx.e_k * 0.25f;

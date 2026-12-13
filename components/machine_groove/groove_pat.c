@@ -157,7 +157,7 @@ void gv_pat_block(void)
             const bool big_up = rise >= 3 || (pat_end && rise > 0);
             // now and then (three big rises in eight, a different three each track) the fill is a SNARE BUILD:
             // the last bar, or the last two where the climb is two bars long
-            const bool sbuild = big_up && (((unsigned)(gv.arr_track * 32 + pat * 4 + ph) + 5u) * 2654435761u >> 29) < 3u;
+            const bool sbuild = big_up && (((unsigned)(gv.arr_track * 32 + pat * 4 + ph) + 5u) * 2654435761u >> 29) < (unsigned)gv.tn[GT_BUILD];
             {   // the knob wander's intensity for the bar that starts now (groove.c)
                 const float base = !(sc & K) ? -0.5f : (pat == 3 || pat == 6) ? 0.3f : 0.0f;
                 const int left = pl - (gv.arr_count % pl), nb = pl < 4 ? pl : 4;      // bars to the phrase's end; a build is the last four at most
@@ -195,7 +195,7 @@ void gv_pat_block(void)
                 uint32_t hx = (uint32_t)gv.arr_track * 7919u + (uint32_t)gv.arr_count * 104729u + (uint32_t)pat * 31u + 11u;
                 hx ^= hx >> 15; hx *= 0x2c1b3c6du; hx ^= hx >> 12; hx *= 0x297a2d39u; hx ^= hx >> 15;   // (a plain multiply put a throw on every third bar)
                 const unsigned h = hx >> 24;                                   // 0..255 for this bar
-                const unsigned p = 30u * gv.dfx;                               // Low 30, Mid 60, High 90
+                const unsigned p = (unsigned)gv.tn[GT_DFX_RATE] * gv.dfx;      // 30: Low 30, Mid 60, High 90
                 int mv = GV_DFX_NONE, from = 12, to = 16;
                 if (last && rise > 0) {
                     if (sbuild) { if (h < p) mv = GV_DFX_THROW; }                                  // the top of the build rings on
@@ -423,10 +423,13 @@ void gv_pat_save(cJSON *o)
     cJSON_AddBoolToObject(o, "sfx", !gv.sfx_off);
     cJSON_AddNumberToObject(o, "wander", gv.wander);
     cJSON_AddNumberToObject(o, "dfx", gv.dfx);
+    { cJSON *t = cJSON_AddObjectToObject(o, "tune"); if (t) for (int i = 0; i < GT_N; i++) cJSON_AddNumberToObject(t, gv_tune[i].key, gv.tn[i]); }
     cJSON_AddNumberToObject(o, "dfxm", gv.dfx_move);
     cJSON_AddNumberToObject(o, "leng", ac.eng[0] * 10 + ac.eng[1]);      // (diagnostic) the engines playing NOW, line A x 10 + line B: a peak's borrowed 303 shows here, not in the saved "eng"
     cJSON_AddBoolToObject(o, "evolve", !gv.arr_fixed);
     cJSON_AddNumberToObject(o, "track", gv.arr_track);
+    cJSON_AddNumberToObject(o, "arrc", gv.arr_count);                    // the bar within the section: a restart comes back where it left (12-12)
+    cJSON_AddNumberToObject(o, "arrt", gv.arr_total);
     cJSON_AddBoolToObject(o, "arrloop", !gv.arr_noloop);
     cJSON_AddNumberToObject(o, "adsrc", gv.arr_dsrc);
     cJSON *arr = cJSON_AddArrayToObject(o, "pats");
@@ -465,6 +468,10 @@ void gv_pat_load(const cJSON *node)
         gv.arr_bars = (uint8_t)(b >= 64 ? 64 : b >= 32 ? 32 : b >= 16 ? 16 : b >= 8 ? 8 : 0);
     }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "sfx")) && cJSON_IsBool(j)) gv.sfx_off = !cJSON_IsTrue(j);
+    { const cJSON *t = cJSON_GetObjectItemCaseSensitive(node, "tune");
+      if (cJSON_IsObject(t)) for (int i = 0; i < GT_N; i++)
+          if ((j = cJSON_GetObjectItemCaseSensitive(t, gv_tune[i].key)) && cJSON_IsNumber(j))
+              gv.tn[i] = (int16_t)(j->valueint < gv_tune[i].lo ? gv_tune[i].lo : j->valueint > gv_tune[i].hi ? gv_tune[i].hi : j->valueint); }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "dfx")) && cJSON_IsNumber(j)) gv.dfx = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 3 ? 3 : j->valueint);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "wander")) && cJSON_IsNumber(j)) gv.wander = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 3 ? 3 : j->valueint);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "arrloop")) && cJSON_IsBool(j)) gv.arr_noloop = !cJSON_IsTrue(j);
@@ -485,6 +492,11 @@ void gv_pat_load(const cJSON *node)
         gv.pat_next = (int8_t)j->valueint;     // a bare "pat": ask for that pattern at the bar line (remote)
     }
     // a save made in a later track: carry on in that track, with the record it came from
+    // (only as the machine starts: a preset posted back while it plays must not wind the arrangement back)
+    if (gv.blocks < 1400) {
+        if ((j = cJSON_GetObjectItemCaseSensitive(node, "arrc")) && cJSON_IsNumber(j) && j->valueint >= 0 && j->valueint < 64) gv.arr_count = (uint16_t)j->valueint;
+        if ((j = cJSON_GetObjectItemCaseSensitive(node, "arrt")) && cJSON_IsNumber(j) && j->valueint >= 0) gv.arr_total = (uint32_t)j->valueint;
+    }
     const cJSON *h = cJSON_GetObjectItemCaseSensitive(node, "home"), *tk = cJSON_GetObjectItemCaseSensitive(node, "track");
     const cJSON *hp = h ? cJSON_GetObjectItemCaseSensitive(h, "pat") : NULL, *ga = h ? cJSON_GetObjectItemCaseSensitive(h, "gen") : NULL;
     if (cJSON_IsObject(h) && cJSON_IsNumber(tk) && (tk->valueint & 3) && cJSON_IsString(hp) && cJSON_IsArray(ga) && cJSON_GetArraySize(ga) == 2) {

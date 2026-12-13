@@ -17,6 +17,18 @@ enum { GV_IG_OPEN = 0, GV_IG_PUMP, GV_IG_CH, GV_IG_OH, GV_IG_A, GV_IG_B, GV_IG_N
 enum { GV_REC_OFF = 0, GV_REC_ARMED, GV_REC_ON, GV_REC_ENDING };
 #define GV_PATS 8
 #define GV_LOOPS 4
+// live tuning: see groove_state_t.tn
+enum { GT_DFX_RATE = 0,   // drum FX: chance base per level, of 256 (a move is likely at x2, rare at x1/8)
+       GT_DFX_THROW,      // drum FX: echo throw send, %
+       GT_DFX_HAT,        // drum FX: hat decay movement with the track's energy, % of the pot's range
+       GT_DFX_BD,         // drum FX: kick decay at the top of a build, %
+       GT_DFX_SD,         // drum FX: snare tone drift, %
+       GT_W_SPAN,         // knob wander: random drift, % of the built-in spans
+       GT_W_BIAS,         // knob wander: the arranger's push into and out of builds, %
+       GT_SFX_LVL,        // arrange SFX level, %
+       GT_SFX_ECHO,       // SFX echo feedback, %
+       GT_BUILD,          // snare builds: how many big rises in 8 get one
+       GT_N };
 typedef struct {
     bool used;
     uint16_t on[BT_KITS][BT_TRACKS], acc[BT_KITS][BT_TRACKS];
@@ -66,6 +78,9 @@ typedef struct {
     uint8_t dfx_move;               // this bar's move: GV_DFX_* (groove_pat.c picks it as the bar starts)
     uint8_t dfx_from, dfx_to;       // the steps it covers, [from, to)
     uint8_t dfx_var;                // a number for the move to vary by
+    // LIVE TUNING (12-12, Arlo: "can we make it so that changes to groove dont need a full restart"): the
+    // numbers that keep getting adjusted, as settings. Preset object "tune" (GET/POST /remote/params), saved.
+    int16_t tn[GT_N];
     uint8_t arr_hit;                // what the arranger owes the next bar's one: 1 = boom (a big arrival, where the riser ends), 2 = fall (a drop)
     uint8_t arr_bars;               // THE ARRANGER: 0 off, else bars a pattern (8/16/32/64) before it moves on
     uint16_t arr_count;             // bars this pattern has played
@@ -119,6 +134,8 @@ void gv_sfx_fall(int in_frames, int frames);      // noise coming down, starting
 void gv_sfx_boom(int in_frames);
 void gv_sfx_ping(int in_frames, int note, int kind);   // kind 0 glass ping, 1 tock, -1 take turns
 void gv_sfx_stop(void);
+extern const struct gv_tune { const char *key; int16_t def, lo, hi; } gv_tune[GT_N];
+#define GT(i) ((float)gv.tn[i])
 enum { GV_DFX_NONE = 0, GV_DFX_THROW, GV_DFX_STUTTER, GV_DFX_CRUSH, GV_DFX_DIP };
 void gv_dfx_block(float *l, float *r, int n, int step, int step_frames);   // audio task: the drum bus (int16 scale) through this bar's move
 bool gv_sfx_render(float *out, int n);
