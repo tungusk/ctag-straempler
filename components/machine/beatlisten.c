@@ -533,6 +533,19 @@ static float bl_acf_pass(uint32_t avail, float *out_conf, double *out_anchor,
         best_lag = chosen;
     }
 
+    // THREE AGAINST TWO (12-12, Arlo's 120 BPM track read as 80): music that runs in steady eighths scores
+    // alike at every multiple of the eighth, so 0.5 s, 0.75 s and 1.0 s tied and the dotted one won by a
+    // hair. If two thirds of the chosen lag is as good a peak, the grid under both is a third of it, and the
+    // beat is the two-unit one. (A true 80 with eighths or sixteenths has nothing at two thirds.)
+    {
+        int c = (best_lag * 2 + 1) / 3;
+        if (c >= lag_min) {
+            int lo = c - 2 < lag_min ? lag_min : c - 2, hi = c + 2 > lag_max ? lag_max : c + 2, pk = lo;
+            for (int l = lo; l <= hi; l++) if (s_rr[l] > s_rr[pk]) pk = l;
+            if (s_rr[pk] >= 0.85f * s_rr[best_lag]) best_lag = pk;
+        }
+    }
+
     // peak salience -> confidence (1 - median/peak)
     float conf = 0;
     {
