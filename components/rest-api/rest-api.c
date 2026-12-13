@@ -96,9 +96,16 @@ static int auth_ok(httpd_req_t *req)
 }
 
 // every registered URI is a copy whose user_ctx is the real httpd_uri_t
+static esp_err_t midi_ws_handler(httpd_req_t *req);
 static esp_err_t gated_handler(httpd_req_t *req)
 {
     const httpd_uri_t *u = (const httpd_uri_t *)req->user_ctx;
+    // A WEBSOCKET FRAME ARRIVES WITH NO user_ctx (2026-12-13): after the handshake the server calls the
+    // socket's handler straight from httpd_req_new(), without the URI lookup that fills user_ctx in, so
+    // `u` was NULL and the first frame from the page's MIDI socket (its heartbeat, a played key) panicked
+    // the unit: every page load since the web lock went in. The handshake was checked when it was made,
+    // and /ws/midi is the only websocket there is.
+    if (!u) return midi_ws_handler(req);
     // websocket frames arrive with no headers; only the GET handshake is checked
     int handshake_or_http = !u->is_websocket || req->method == HTTP_GET;
     if (handshake_or_http && strcmp(u->uri, "/") != 0 && !auth_ok(req)) {
