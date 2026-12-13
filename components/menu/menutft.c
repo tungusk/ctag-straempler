@@ -409,8 +409,8 @@ void menuTFTPrintBroadcast(const char** items, const int* n_items, int *on){
 }
 
 void menuTFTPrintListen(const char** items, const int* n_items, int *mode){
-    static const char *names[] = {"OFF", "PULSE", "KICK", "FLUX", "GROOVE", "SYNC", "SYNC L", "SYNC R"};
-    int m = (*mode >= 0 && *mode <= 7) ? *mode : 0;
+    static const char *names[] = {"OFF", "PULSE", "KICK", "FLUX", "GROOVE", "SYNC L", "SYNC R"};
+    int m = (*mode >= 0 && *mode <= 6) ? *mode : 0;
     printSettingsValue(items, n_items, "Listen", names[m]);
 }
 

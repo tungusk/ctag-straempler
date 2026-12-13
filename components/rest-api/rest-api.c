@@ -1978,7 +1978,7 @@ static esp_err_t remote_cv_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
-// POST /blisten?mode=0..7 (5..7 = a sync signal on the line input: both / left / right) | ?out=0..2 | ?relock=1 — remote control of the
+// POST /blisten?mode=0..6 (5/6 = a sync signal on the left / right line input; picking one makes AUDIO the clock source) | ?out=0..2 | ?relock=1 — remote control of the
 // beat listener (mode/clock-out persist into CONFIG.JSN settings like the
 // System menu does; relock is momentary). Any combination of params works.
 static esp_err_t blisten_post_handler(httpd_req_t *req)
@@ -1991,6 +1991,7 @@ static esp_err_t blisten_post_handler(httpd_req_t *req)
             httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "mode 0..4");
             return ESP_FAIL;
         }
+        if (BL_IS_SYNC(m) && !BL_IS_SYNC(beatlisten_get_mode())) clock_core_set_src(CLK_SRC_AUDIO);   // one step, not two
         beatlisten_set_mode(m);
         did = persist = true;
     }
@@ -2018,6 +2019,8 @@ static esp_err_t blisten_post_handler(httpd_req_t *req)
         if (settings) {
             cJSON_DeleteItemFromObjectCaseSensitive(settings, "blisten");
             cJSON_AddNumberToObject(settings, "blisten", beatlisten_get_mode());
+            cJSON_DeleteItemFromObjectCaseSensitive(settings, "clk_src");
+            cJSON_AddNumberToObject(settings, "clk_src", clock_core_src());
             cJSON_DeleteItemFromObjectCaseSensitive(settings, "blisten_out");
             cJSON_AddNumberToObject(settings, "blisten_out", beatlisten_get_out());
             char *s = cJSON_Print(root);

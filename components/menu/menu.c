@@ -354,7 +354,7 @@ static int settings_def_handler(int it_id, int event, void* event_data){
     const int items = sizeof(menu_items)/sizeof(int);
     static int menu_pos = 0, selected = 0;
     static int remote_on = 1, broadcast_on = 0, weblock_on = 0;
-    static int listen_mode = 0, clkout_ch = 0;
+    static int listen_mode = 0, clkout_ch = 0, listen_entry = 0;
     static cJSON *cfgData = NULL, *settings = NULL;
     switch(event){
         case EV_ENTERED_MENU:
@@ -390,7 +390,7 @@ static int settings_def_handler(int it_id, int event, void* event_data){
                 menuTFTPrintWebLock(settings_menus, &n_settings_menus, &weblock_on);
                 menuTFTPrintBroadcast(settings_menus, &n_settings_menus, &broadcast_on);
                 // live service values are the truth (boot-applied from settings)
-                listen_mode = beatlisten_get_mode();
+                listen_mode = listen_entry = beatlisten_get_mode();
                 clkout_ch = beatlisten_get_out();
                 menuTFTPrintListen(settings_menus, &n_settings_menus, &listen_mode);
                 menuTFTPrintClkOut(settings_menus, &n_settings_menus, &clkout_ch);
@@ -510,6 +510,9 @@ static int settings_def_handler(int it_id, int event, void* event_data){
             cJSON_AddNumberToObject(settings, "blisten_out", clkout_ch);
             beatlisten_set_mode(listen_mode);
             beatlisten_set_out(clkout_ch);
+            // picking a SYNC mode makes the line input the clock in the same step (12-12)
+            const bool sync_picked = BL_IS_SYNC(listen_mode) && listen_mode != listen_entry;
+            if (sync_picked) clock_core_set_src(CLK_SRC_AUDIO);
             //save current settings on menu exit
             {
                 // Save ONLY the keys this page owns, onto a FRESH read. Writing back
@@ -539,6 +542,7 @@ static int settings_def_handler(int it_id, int event, void* event_data){
                 if(fresh) cJSON_Delete(fresh);
                 config_unlock();
             }
+            if(sync_picked) configSetIntSetting("clk_src", CLK_SRC_AUDIO);
             //set token 
             cJSON *tok = cJSON_GetObjectItem(settings, "apikey");
             if(cJSON_IsString(tok)) freesoundSetToken(tok->valuestring);

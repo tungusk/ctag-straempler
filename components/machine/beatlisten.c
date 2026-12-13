@@ -22,6 +22,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "beatlisten.h"
+#include "clock.h"
 #include "svf.h"
 
 static const char *TAG = "BLISTEN";
@@ -211,12 +212,11 @@ void beatlisten_push(const int32_t in[64])
     } else if (BL_IS_SYNC(mode)) {
         // per frame, signed: only the upward edge counts. An AC-coupled square clock is a positive spike
         // at its rise and a negative one at its fall; an energy gate (PULSE) fires on both.
-        const int c0 = mode == BL_SYNC_R ? 1 : 0, c1 = mode == BL_SYNC_L ? 0 : 1;
+        const int c0 = mode == BL_SYNC_R ? 1 : 0;
         bool fired = false;
         float pk = s_sy_peak;
         for (int f = 0; f < BL_BLK; f++) {
             float x = (float)(in[f * 2 + c0] >> 16);
-            if (c1 != c0) { const float y = (float)(in[f * 2 + c1] >> 16); if (y > x) x = y; }
             if (x > pk) pk = x;
             const float hi = pk * 0.5f > BL_SYNC_MIN ? pk * 0.5f : BL_SYNC_MIN;
             s_sy_since++;
@@ -336,8 +336,7 @@ void beatlisten_push(const int32_t in[64])
 bool beatlisten_blank(int32_t in[64])
 {
     const int mode = s_amode;
-    if (!BL_IS_SYNC(mode)) return false;
-    if (mode == BL_SYNC) { memset(in, 0, 64 * sizeof(int32_t)); return true; }
+    if (!BL_IS_SYNC(mode) || clock_core_src() != CLK_SRC_AUDIO) return false;
     const int sy = mode == BL_SYNC_L ? 0 : 1, au = 1 - sy;     // the audio side goes to both
     for (int f = 0; f < BL_BLK; f++) in[f * 2 + sy] = in[f * 2 + au];
     return true;
