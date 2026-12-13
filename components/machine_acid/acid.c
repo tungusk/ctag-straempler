@@ -19,7 +19,7 @@ acid_state_t ac;
 const char *const ac_mtx_labels[ACM_N] = { "Sel Cutoff", "Sel Reso", "Sel EnvMod", "Sel Decay",
                                            "Oth Cutoff", "Oth Reso", "Oth EnvMod", "Oth Decay" };
 // the four knobs play the SELECTED line (see ac process): K5 cutoff, K6 resonance, K7 env mod, K8 decay (Arlo 12-12: decay to the right)
-// ...and the four jack-only CVs play the other line the same way: CV1 cutoff, CV2 resonance, CV3 env mod, CV4 decay
+// ...and the four jack-only CVs push the other line's the same four UP from where its knobs left them (offsets): CV1 cutoff, CV2 resonance, CV3 env mod, CV4 decay
 static const int8_t ac_mtx_defaults[ACM_N] = { 4, 5, 6, 7, 0, 1, 2, 3 };
 static const uint8_t k_dest_pot[ACM_PER] = { 0, 1, 2, 3 };      // bass303 pot index of each dest
 static uint32_t s_rng = 0x3A5C91u;
@@ -58,6 +58,10 @@ static esp_err_t acid_start(void)
     ac.run = true;
     ac.step = -1;
     cvmtx_init(&ac.mtx, ac_mtx_labels, ACM_N, ac_mtx_defaults);
+    // THE JACK CVs ON THE OTHER LINE ARE OFFSETS (Arlo 12-12), up to +64 above its knob at full amount. As direct
+    // control an unpatched jack sat at zero and, the first time it twitched, took the line's cutoff and
+    // resonance to 0: in Groove that was the string line, which went dull and quiet.
+    for (int d = ACM_PER; d < ACM_N; d++) { ac.mtx.mode[d] = CVM_OFFSET; ac.mtx.amt[d] = 1.0f; }
     audio_status_set_voices("acid", "");
     ESP_LOGI(TAG, "voice %u bytes x%d", (unsigned)sizeof(bass303_t), AC_VOICES);
     return ESP_OK;
