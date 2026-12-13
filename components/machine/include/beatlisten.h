@@ -31,7 +31,11 @@ typedef enum {
     // while the clock source is AUDIO; with the clock on a CV jack the input is plain stereo again.
     BL_SYNC_L = 5,   // pulses on the left, audio on the right (the audio goes to both sides)
     BL_SYNC_R = 6,   // pulses on the right, audio on the left
-    BL_NMODES = 7
+    // AUTO (Arlo 12-12: "can it autodetect between groove and sync"): each side of the input is watched for a
+    // clock (steep, evenly spaced rising edges). A side that carries one is treated as SYNC L / SYNC R;
+    // with no clock on either, the tempo is read from the music as GROOVE does.
+    BL_AUTO   = 7,
+    BL_NMODES = 8
 } bl_mode_t;
 
 typedef enum {
@@ -78,3 +82,4 @@ void beatlisten_set_mode(int mode);                // implies relock; allocs on 
 int  beatlisten_get_mode(void);
 void beatlisten_relock(void);                      // drop the model, re-acquire
 void beatlisten_get_status(bl_status_t *out);
+int  beatlisten_effective_mode(void);   // what AUTO has settled on (BL_GROOVE / BL_SYNC_L / BL_SYNC_R); else the mode itself

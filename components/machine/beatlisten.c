@@ -70,7 +70,8 @@ static volatile float    s_bpm = 0, s_conf = 0;
 static volatile int      s_cost_us = 0;
 
 // ---- audio-task side ---------------------------------------------------------
-static int      s_amode = BL_OFF;      // mode the audio path last saw
+static int      s_amode = BL_OFF;      // mode the audio path last saw (AUTO resolved)
+static int      s_cfg_seen = BL_OFF;   // the SETTING it last saw
 static svf_t    s_flo, s_fmid;
 static float    s_coef_lo, s_coef_mid, s_coef_kick;
 static float    s_pblk_lo, s_pblk_mid, s_pblk_hi;      // FLUX: prev BLOCK log energies
@@ -86,7 +87,60 @@ static volatile float s_lvl_fast = 0;                  // block-energy peak, hel
 static float    s_floor = 1e9f;                        // onset noise floor
 static int      s_hold = 0, s_refract = 0;             // onset pulse timers
 static bool     s_emit = false;                        // grid pulses on?
-static float    s_sy_peak; static bool s_sy_armed = true; static int s_sy_since = 100000;   // SYNC edge detector
+// SYNC edge detector, one per side. AUTO runs both and asks whether the last few edges looked like a clock.
+typedef struct {
+    float peak; bool armed; int since;            // (as before)
+    int rise;                                     // frames since the signal was last under the re-arm level
+    int iv[4]; uint8_t n, w;                         // the last intervals between STEEP edges; how many in a row
+    int good_age;                                 // frames since an edge that completed a clock-like run
+} bl_sy_t;
+static bl_sy_t  s_sy[2];
+static volatile int s_eff = BL_OFF;               // the mode in effect (AUTO resolved)
+static int      s_auto = BL_GROOVE;
+static bool     s_auto_both;                      // AUTO: the same clock on both sides (a mono cable): no audio in it
+#define BL_AUTO_MIN_IV 1764                       // 40 ms
+#define BL_AUTO_KEEP   176400                     // a side stays a clock for 4 s after its last good edge (five pulses of a slow clock take 2.5 s)
+
+static void bl_sy_reset(bl_sy_t *d) { memset(d, 0, sizeof(*d)); d->armed = true; d->since = 100000; d->good_age = 1 << 30; }
+
+// one block of one side; true = a rising edge fired in it
+static bool bl_sy_block(bl_sy_t *d, const int32_t *in, int ch, float *e_abs)
+{
+    bool fired = false;
+    float pk = d->peak, e = 0;
+    for (int f = 0; f < BL_BLK; f++) {
+        const float x = (float)(in[f * 2 + ch] >> 16);
+        if (x > pk) pk = x;
+        const float hi = pk * 0.5f > BL_SYNC_MIN ? pk * 0.5f : BL_SYNC_MIN;
+        d->since++;
+        if (d->good_age < (1 << 30)) d->good_age++;
+        if (x < hi * 0.5f) { d->rise = 0; d->armed = true; }
+        else {
+            d->rise++;
+            if (d->armed && x > hi && d->since >= BL_SYNC_REFR) {
+                // a clock's edge is STEEP (under a quarter of the peak to over half of it inside 4 frames)
+                // and evenly spaced: five in a row within 6 % make this side a clock
+                // ...and no faster than 25 a second: a saw or square BASS NOTE is steep and even too (the
+                // 303 read as a clock for two seconds). So AUTO knows clocks of 1 to 8 pulses a beat; a
+                // 24-a-beat one wants SYNC L / SYNC R picked by hand.
+                if (d->rise <= 4 && d->since >= BL_AUTO_MIN_IV) {
+                    d->iv[d->w++ & 3] = d->since;
+                    if (d->n < 200) d->n++;
+                    if (d->n >= 5) {
+                        int lo = d->iv[0], hi2 = d->iv[0];
+                        for (int k = 1; k < 4; k++) { if (d->iv[k] < lo) lo = d->iv[k]; if (d->iv[k] > hi2) hi2 = d->iv[k]; }
+                        if ((hi2 - lo) * 16 <= lo) d->good_age = 0;
+                    }
+                } else d->n = 0;
+                fired = true; d->armed = false; d->since = 0;
+            }
+        }
+        e += x > 0 ? x : -x;
+    }
+    d->peak = pk * 0.9995f;                       // ~1.5 s to fall to a third: follows a level change, ignores one weak pulse
+    if (e_abs) *e_abs = e;
+    return fired;
+}
 static float    s_period_fr = 0, s_phase_fr = 0;       // audio-owned grid
 static volatile uint16_t s_level = 0;                  // the synthesized clock line
 
@@ -120,6 +174,7 @@ void beatlisten_init(void)
 
 uint16_t beatlisten_level(void) { return s_level; }
 int  beatlisten_get_mode(void)  { return s_mode; }
+int  beatlisten_effective_mode(void) { const int m = s_mode; return m == BL_AUTO ? s_eff : m; }
 int  beatlisten_get_out(void)   { return s_out_ch; }
 void beatlisten_relock(void)    { s_relock_seq++; }
 
@@ -165,7 +220,7 @@ void beatlisten_push(const int32_t in[64])
     int mode = s_mode;
     if (mode == BL_OFF) {
         if (s_amode != BL_OFF) {          // just switched off: quiesce
-            s_amode = BL_OFF;
+            s_amode = BL_OFF; s_cfg_seen = BL_OFF; s_eff = BL_OFF;
             s_level = 0;
             s_emit = false;
         }
@@ -173,6 +228,27 @@ void beatlisten_push(const int32_t in[64])
         return;
     }
     int64_t t0 = esp_timer_get_time();
+
+    bool sy_fired[2] = { false, false };
+    float sy_e[2] = { 0, 0 };
+    if (mode == BL_AUTO || BL_IS_SYNC(mode)) {
+        if (mode != s_cfg_seen) { bl_sy_reset(&s_sy[0]); bl_sy_reset(&s_sy[1]); s_auto = BL_GROOVE; }
+        for (int c = 0; c < 2; c++) sy_fired[c] = bl_sy_block(&s_sy[c], in, c, &sy_e[c]);
+        if (mode == BL_AUTO) {
+            const int was = s_auto;
+            if (s_auto == BL_SYNC_L && s_sy[0].good_age >= BL_AUTO_KEEP) s_auto = BL_GROOVE;
+            if (s_auto == BL_SYNC_R && s_sy[1].good_age >= BL_AUTO_KEEP) s_auto = BL_GROOVE;
+            if (s_auto == BL_GROOVE) {
+                if (s_sy[0].good_age == 0 || (s_sy[0].good_age < BL_AUTO_KEEP && s_sy[0].n >= 5)) s_auto = BL_SYNC_L;
+                else if (s_sy[1].good_age == 0 || (s_sy[1].good_age < BL_AUTO_KEEP && s_sy[1].n >= 5)) s_auto = BL_SYNC_R;
+            }
+            if (s_auto != was && s_auto == BL_GROOVE) s_relock_seq++;      // back to the music: listen afresh
+            s_auto_both = s_auto != BL_GROOVE && s_sy[0].good_age < BL_AUTO_KEEP && s_sy[1].good_age < BL_AUTO_KEEP;
+            mode = s_auto;
+        }
+    }
+    s_cfg_seen = s_mode;
+    s_eff = mode;
 
     if (mode != s_amode) {                // mode edge: reset the cheap state
         s_amode = mode;
@@ -186,7 +262,6 @@ void beatlisten_push(const int32_t in[64])
         s_floor = 1e9f;
         s_hold = s_refract = 0;
         s_level = 0;
-        s_sy_peak = 0; s_sy_armed = true; s_sy_since = 100000;
         // the grid survives a GROOVE->GROOVE relock via the analysis task;
         // entering a non-GROOVE mode kills it
         if (mode != BL_GROOVE) s_emit = false;
@@ -212,21 +287,9 @@ void beatlisten_push(const int32_t in[64])
     } else if (BL_IS_SYNC(mode)) {
         // per frame, signed: only the upward edge counts. An AC-coupled square clock is a positive spike
         // at its rise and a negative one at its fall; an energy gate (PULSE) fires on both.
-        const int c0 = mode == BL_SYNC_R ? 1 : 0;
-        bool fired = false;
-        float pk = s_sy_peak;
-        for (int f = 0; f < BL_BLK; f++) {
-            float x = (float)(in[f * 2 + c0] >> 16);
-            if (x > pk) pk = x;
-            const float hi = pk * 0.5f > BL_SYNC_MIN ? pk * 0.5f : BL_SYNC_MIN;
-            s_sy_since++;
-            if (s_sy_armed) {
-                if (x > hi && s_sy_since >= BL_SYNC_REFR) { fired = true; s_sy_armed = false; s_sy_since = 0; }
-            } else if (x < hi * 0.5f) s_sy_armed = true;
-            e_blk += x > 0 ? x : -x;
-        }
-        s_sy_peak = pk * 0.9995f;                              // ~1.5 s to fall to a third: follows a level change, ignores one weak pulse
-        if (fired) s_hold = BL_SYNC_HOLD + 1;
+        const int c0 = mode == BL_SYNC_R ? 1 : 0;              // (the detectors ran above, both sides)
+        e_blk = sy_e[c0];
+        if (sy_fired[c0]) s_hold = BL_SYNC_HOLD + 1;
     } else if (mode == BL_KICK) {
         // low band only: the kick's energy, nothing else's
         for (int f = 0; f < BL_BLK; f++) {
@@ -337,6 +400,7 @@ bool beatlisten_blank(int32_t in[64])
 {
     const int mode = s_amode;
     if (!BL_IS_SYNC(mode) || clock_core_src() != CLK_SRC_AUDIO) return false;
+    if (s_mode == BL_AUTO && s_auto_both) { memset(in, 0, 64 * sizeof(int32_t)); return true; }
     const int sy = mode == BL_SYNC_L ? 0 : 1, au = 1 - sy;     // the audio side goes to both
     for (int f = 0; f < BL_BLK; f++) in[f * 2 + sy] = in[f * 2 + au];
     return true;
@@ -554,7 +618,7 @@ static void bl_task(void *pv)
         uint32_t wf_now = s_hop_frames;
         if (wf_now < last_wf) {
             ESP_LOGI(TAG, "frame counter wrapped — relocking");
-            bl_model_reset(m_have && s_mode == BL_GROOVE);
+            bl_model_reset(m_have && beatlisten_effective_mode() == BL_GROOVE);
         }
         last_wf = wf_now;
 
@@ -562,10 +626,10 @@ static void bl_task(void *pv)
             m_seen_relock = s_relock_seq;
             // manual relock / mode change: keep the grid running only if we
             // were locked in GROOVE (freewheel through re-acquisition)
-            bl_model_reset(m_have && s_mode == BL_GROOVE);
+            bl_model_reset(m_have && beatlisten_effective_mode() == BL_GROOVE);
         }
 
-        int mode = s_mode;
+        int mode = beatlisten_effective_mode();
         if (mode != BL_GROOVE) {
             s_state = (mode == BL_OFF) ? BL_ST_OFF : BL_ST_ONSET;
             s_bpm = 0;

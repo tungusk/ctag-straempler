@@ -511,7 +511,7 @@ static int settings_def_handler(int it_id, int event, void* event_data){
             beatlisten_set_mode(listen_mode);
             beatlisten_set_out(clkout_ch);
             // picking a SYNC mode makes the line input the clock in the same step (12-12)
-            const bool sync_picked = BL_IS_SYNC(listen_mode) && listen_mode != listen_entry;
+            const bool sync_picked = (BL_IS_SYNC(listen_mode) || listen_mode == BL_AUTO) && listen_mode != listen_entry;
             if (sync_picked) clock_core_set_src(CLK_SRC_AUDIO);
             //save current settings on menu exit
             {

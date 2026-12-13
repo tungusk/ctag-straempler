@@ -15,8 +15,8 @@ int clock_ui_cycle_src(int dir)
     // picking AUDIO switches the listener on (GROOVE) if it was off: a clock
     // source that silently reads 0 is a trap, not a feature (the deck's rule)
     if (s == CLK_SRC_AUDIO && beatlisten_get_mode() == BL_OFF) {
-        beatlisten_set_mode(BL_GROOVE);
-        configSetIntSetting("blisten", BL_GROOVE);
+        beatlisten_set_mode(BL_AUTO);              // a clock on either side, else the music's tempo
+        configSetIntSetting("blisten", BL_AUTO);
     }
     mark();
     return s;

@@ -1430,7 +1430,7 @@ static esp_err_t status_get_handler(httpd_req_t *req)
         "{\"machine\":\"%s\",\"caps\":%u,\"recording\":%s,\"v0\":\"%s\",\"v1\":\"%s\","
         "\"cv\":[%u,%u,%u,%u,%u,%u,%u,%u],\"trig\":%u,"
         "\"vu\":[%u,%u,%u,%u],"
-        "\"bl\":{\"m\":%d,\"st\":%d,\"bpm\":%.2f,\"cf\":%.2f,\"us\":%d},\"aus\":%u,\"auspk\":%u,"
+        "\"bl\":{\"m\":%d,\"e\":%d,\"st\":%d,\"bpm\":%.2f,\"cf\":%.2f,\"us\":%d},\"aus\":%u,\"auspk\":%u,"
         "\"ausgap\":%u,\"sav\":{\"us\":%u,\"n\":%u},\"fxpk\":%d%s%s%s}",
         m ? m->name : "",
         // what the active machine USES, so the page can drop the cards that
@@ -1444,7 +1444,7 @@ static esp_err_t status_get_handler(httpd_req_t *req)
         st.cv[4], st.cv[5], st.cv[6], st.cv[7],
         st.trig,
         st.vu[0], st.vu[1], st.vu[2], st.vu[3],
-        bl.mode, bl.state, (double)bl.bpm, (double)bl.conf, bl.cost_us,
+        bl.mode, beatlisten_effective_mode(), bl.state, (double)bl.bpm, (double)bl.conf, bl.cost_us,
         audio_proc_us(), audio_proc_peak_us(true), audio_loop_gap_us(true),
         sav_us, sav_n, fpk[AUDIO_FX_STAGES - 1], fxst, tun, clk);
     (void)n;
@@ -1991,7 +1991,7 @@ static esp_err_t blisten_post_handler(httpd_req_t *req)
             httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "mode 0..4");
             return ESP_FAIL;
         }
-        if (BL_IS_SYNC(m) && !BL_IS_SYNC(beatlisten_get_mode())) clock_core_set_src(CLK_SRC_AUDIO);   // one step, not two
+        if ((BL_IS_SYNC(m) || m == BL_AUTO) && m != beatlisten_get_mode()) clock_core_set_src(CLK_SRC_AUDIO);   // one step, not two
         beatlisten_set_mode(m);
         did = persist = true;
     }
