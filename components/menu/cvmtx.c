@@ -157,6 +157,7 @@ float cvmtx_val(const cvmtx_t *m, const int cvm[8], int d)
 {
     int sc = (d >= 0 && d < cvm_n(m)) ? cvmtx_src(m, d) : -1;
     if (sc < 0 || m->mode[d] == CVM_ABS) return 0.0f;
+    if (sc == m->skip_src) return 0.0f;      // the clock's jack is not a modulation source (12-12: Groove's CV4 clock was pulsing line B's decay)
     return m->amt[d] * cvmtx_cv01(m, cvm, sc);
 }
 
