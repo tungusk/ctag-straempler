@@ -453,12 +453,14 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
                 { static int32_t s_owed; static uint16_t s_hold;
                   s_owed += ((int32_t)tot - 630) * 16;
                   if (s_owed < 0) s_owed = 0;
-                  if (s_owed > 1500) {
+                  // (same day: it gave the rows back after 2 s, the same bar came round and ran late again, and Arlo
+                  //  heard "lots of scratchiness". Now 1 ms trips it and a tier stays out 16 s: about eight bars.)
+                  if (s_owed > 1000) {
                       if (bt.host_shed < 3) { bt.host_shed++; if (gv.t_rush < 65000) gv.t_rush++; }
-                      s_owed = 0; s_hold = 172;
+                      s_owed = 0; s_hold = 1378;
                   } else if (bt.host_shed) {
-                      if (s_owed > 0) s_hold = 172;
-                      else if (s_hold && --s_hold == 0) { bt.host_shed--; s_hold = 172; }
+                      if (s_owed > 0 && s_hold < 344) s_hold = 344;
+                      else if (s_hold && --s_hold == 0) { bt.host_shed--; s_hold = 1378; }
                   }
                 }
                 if (tot > (uint32_t)gv.t_wst[0] + gv.t_wst[1] + gv.t_wst[2] + gv.t_wst[3]) {
@@ -483,7 +485,8 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         const int kit = bt.kit ? 1 : 0;
         uint32_t h = (uint32_t)kit + 1u;
         for (int t = 0; t < BT_TRACKS; t++) h = h * 31u + bt.on[kit][t];
-        const int budget = 600 - (int)((gv.t_us[0] + gv.t_us[2] + gv.t_us[3]) / 256u);    // 726 less the loop's own ~90 and a margin
+        const int budget = 565 - (int)((gv.t_us[0] + gv.t_us[2] + gv.t_us[3]) / 256u);    // 726 less the loop's own ~90 and a margin (600 until 12-13: a dense
+                                                                                          // pattern averaged under it while its loud beats ran the loop late)
         if (h != gv.gov_hash || (bt.shed && budget > gv.gov_budget + 60)) { gv.gov_hash = h; bt.shed = 0; gv.gov_sum = 0; gv.gov_n = 0; gv.gov_step = (int8_t)bt.step; gv.gov_skip = 2; gv.gov_quiet = 0; gv.gov_back = 0; }
         if ((bt.step & 3) == 0 && bt.step != gv.gov_step) {                 // a beat has gone by
             gv.gov_step = (int8_t)bt.step;
