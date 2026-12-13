@@ -3502,7 +3502,7 @@ var gvTimer=null,gvD=null,gvHold=0;
 var GV_ROWS={'808':['BD','SD','LT','MT','HT','RS','CP','CB','CY','OH','CH'],'909':['BD','SD','LT','MT','HT','RS','CP','CH','OH','CR','RD']};
 var GV_ENG=['303','String','303 Mod','Glass'],GV_LVL=['Off','Low','Mid','High'],GV_NOTE=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
 var GV_SCALE=['MIN','PHRY','HARM','MPEN','DOR','MAJ','ROOT','R+3','R57','DARK','R235'];
-var GV_TUNE=[['lfo','303 LFO spells',0,400],['dfx_rate','Drum FX rate',0,120],['dfx_throw','Echo throw',0,150],['dfx_hat','Hat movement',0,50],['dfx_bd','Kick movement',0,50],['dfx_sd','Snare movement',0,50],
+var GV_TUNE=[['dual','2nd 303 up (0.1 dB)',0,100],['solo','303 vs string (0.1 dB)',0,60],['lfo','303 LFO spells',0,400],['dfx_rate','Drum FX rate',0,120],['dfx_throw','Echo throw',0,150],['dfx_hat','Hat movement',0,50],['dfx_bd','Kick movement',0,50],['dfx_sd','Snare movement',0,50],
              ['w_span','Wander drift',0,300],['w_bias','Wander builds',0,300],['sfx_lvl','SFX level',0,300],['sfx_echo','SFX echo',0,80],['build','Snare builds /8',0,8]];
 function gvOpen(){var b=document.getElementById('gv_body');return !b||b.style.display!=='none';}
 // NO TIMER (2026-12-13). The card used to re-read /remote/params every 2 s; that request makes the unit build its

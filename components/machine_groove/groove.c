@@ -36,7 +36,7 @@
 groove_state_t gv;
 const struct gv_tune gv_tune[GT_N] = {
     { "dfx_rate", 30, 0, 120 }, { "dfx_throw", 80, 0, 150 }, { "dfx_hat", 16, 0, 50 }, { "dfx_bd", 10, 0, 50 }, { "dfx_sd", 12, 0, 50 },
-    { "w_span", 100, 0, 300 }, { "w_bias", 100, 0, 300 }, { "lfo", 100, 0, 400 }, { "sfx_lvl", 100, 0, 300 }, { "sfx_echo", 32, 0, 80 }, { "build", 3, 0, 8 },
+    { "w_span", 100, 0, 300 }, { "w_bias", 100, 0, 300 }, { "dual", 60, 0, 100 }, { "solo", 10, 0, 60 }, { "lfo", 100, 0, 400 }, { "sfx_lvl", 100, 0, 300 }, { "sfx_echo", 32, 0, 80 }, { "build", 3, 0, 8 },
 };
 static const char *const k_mix_labels[GVM_N] = { "Drums", "303 A", "Master", "Pump", "303 B", "Input" };
 static const int8_t k_mix_defaults[GVM_N] = { 4, 5, 6, 7, -1, -1 };    // K5..K8; 303 B and the input have no knob by default
@@ -376,8 +376,29 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     ac.swing = (uint8_t)BT_SWING_EFF();
     // the two lines have a fader each (square law, 100 = unity); the 303 bus itself is at unity
     ac.host_gain_on = true;
-    ac.host_gain[0] = (float)gv.level[GVM_ACID] * (float)gv.level[GVM_ACID] * (1.0f / 10000.0f);
-    ac.host_gain[1] = (float)gv.level[GVM_ACIDB] * (float)gv.level[GVM_ACIDB] * (1.0f / 10000.0f);
+    // LINE BALANCE BY WHAT IS PLAYING (Arlo 12-13). The two faders are set for a 303 beside a string; when a peak
+    // turns the string line into a second 303 it came in low, so there the second one comes up ("dual", 6 dB) and
+    // the first goes down a touch (a quarter of it); and a 303 beside a pad line sits a little higher ("solo", 1 dB).
+    // The trims glide (about 40 ms): a step in gain at the section line would click.
+    { static float s_tr[2] = { 1.0f, 1.0f }, s_tg[2] = { 1.0f, 1.0f }; static int s_key = -1;
+      const int key = (gv_arr_borrowed(0) ? 1 : 0) | (gv_arr_borrowed(1) ? 2 : 0) | (AC_IS_PAD(ac.eng[0]) ? 4 : 0) | (AC_IS_PAD(ac.eng[1]) ? 8 : 0)
+                    | (gv.tn[GT_DUAL] << 4) | (gv.tn[GT_SOLO] << 12);
+      if (key != s_key) {
+          s_key = key;
+          for (int v = 0; v < 2; v++) {
+              float db = 0.0f;
+              if (!AC_IS_PAD(ac.eng[v])) {
+                  if (gv_arr_borrowed(v)) db = (float)gv.tn[GT_DUAL] * 0.1f;                       // the second 303
+                  else if (gv_arr_borrowed(1 - v)) db = (float)gv.tn[GT_DUAL] * -0.025f;            // the first, beside it
+                  else if (AC_IS_PAD(ac.eng[1 - v])) db = (float)gv.tn[GT_SOLO] * 0.1f;            // the one 303 beside a pad
+              }
+              s_tg[v] = fm_exp2f(db * (1.0f / 6.0206f));
+          }
+      }
+      for (int v = 0; v < 2; v++) s_tr[v] += (s_tg[v] - s_tr[v]) * 0.02f;
+      ac.host_gain[0] = (float)gv.level[GVM_ACID] * (float)gv.level[GVM_ACID] * (1.0f / 10000.0f) * s_tr[0];
+      ac.host_gain[1] = (float)gv.level[GVM_ACIDB] * (float)gv.level[GVM_ACIDB] * (1.0f / 10000.0f) * s_tr[1];
+    }
     ac_engine_block(mix, io, false, gv.focus == GV_F_ACID);
     gv_pat_block();                                            // pattern changes land on the bar line
     int64_t t3 = GV_T();

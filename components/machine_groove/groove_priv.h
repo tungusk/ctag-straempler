@@ -25,6 +25,8 @@ enum { GT_DFX_RATE = 0,   // drum FX: chance base per level, of 256 (a move is l
        GT_DFX_SD,         // drum FX: snare tone drift, %
        GT_W_SPAN,         // knob wander: random drift, % of the built-in spans
        GT_W_BIAS,         // knob wander: the arranger's push into and out of builds, %
+       GT_DUAL,           // two 303s (a peak borrows the pad line): the second one up by this, tenths of a dB; the first down by a quarter of it
+       GT_SOLO,           // one 303 beside a pad line: the 303 up by this, tenths of a dB
        GT_LFO,            // knob wander: how often a 303 line's cutoff goes onto a tempo LFO for a few bars, % of the built-in chance
        GT_SFX_LVL,        // arrange SFX level, %
        GT_SFX_ECHO,       // SFX echo feedback, %
