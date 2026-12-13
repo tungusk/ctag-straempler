@@ -287,7 +287,7 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
         if (!ac.have_idx) {
             if (ac.rebar) {                              // a restart: let go of what is held, and the step under the press plays now
                 for (int v = 0; v < AC_VOICES; v++) { v_all_off(v); ac.sounding[v] = false; ac.off_in[v] = 0; }
-                ac.last_idx = (int64_t)floor(pos) - (pos >= 0.0 ? 1 : 0);
+                ac.last_idx = (int64_t)floor(pos) - (pos >= 0.0 && pos < 0.3 ? 1 : 0);      // (beats.c BT_LATE_16)
             } else ac.last_idx = (int64_t)floor(pos) - (pos - floor(pos) < 0.02 ? 1 : 0);
             ac.rebar = 0; ac.have_idx = true;
         }

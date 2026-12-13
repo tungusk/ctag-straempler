@@ -150,6 +150,8 @@ static void beats_stop(void)
     flanger_free(&bt.flg);
 }
 
+#define BT_LATE_16 0.3     // a restart press this far past its step (in 16ths, ~40 ms at 120) still plays the step
+
 // the clock's position in 16th notes, and how far one frame moves it
 static bool bt_clock_16(double *pos, double *inc)
 {
@@ -346,8 +348,9 @@ void bt_engine_block(float *l, float *r, const machine_io_t *io, bool tr1, bool 
         // swing: an off 16th (odd step) is due only once the clock is `sw` of a step past it
         const double sw = (double)BT_SWING_EFF() * 0.005;
         if (!bt.have_idx) {
-            // (after a restart the step under the press plays now, late or not: a silent one is worse)
-            if (bt.rebar) bt.last_idx = (int64_t)floor(pos) - (pos >= 0.0 ? 1 : 0);
+            // (after a restart the step under the press plays now if the press was a hair late; later than
+            // that it would flam against what the clock follows, so the pattern joins in place instead: 12-12)
+            if (bt.rebar) bt.last_idx = (int64_t)floor(pos) - (pos >= 0.0 && pos < BT_LATE_16 ? 1 : 0);
             else bt.last_idx = (int64_t)floor(pos) - (pos - floor(pos) < 0.02 ? 1 : 0);
             bt.rebar = 0; bt.have_idx = true;
         }
