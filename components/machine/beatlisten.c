@@ -533,16 +533,27 @@ static float bl_acf_pass(uint32_t avail, float *out_conf, double *out_anchor,
         best_lag = chosen;
     }
 
-    // THREE AGAINST TWO (12-12, Arlo's 120 BPM track read as 80): music that runs in steady eighths scores
-    // alike at every multiple of the eighth, so 0.5 s, 0.75 s and 1.0 s tied and the dotted one won by a
-    // hair. If two thirds of the chosen lag is as good a peak, the grid under both is a third of it, and the
-    // beat is the two-unit one. (A true 80 with eighths or sixteenths has nothing at two thirds.)
+    // THREE AGAINST TWO (12-12, Arlo's 120 BPM track read as 80, then as 60): music on an eighth-note grid
+    // scores at every multiple of the eighth, and a dotted figure in it makes the beat-and-a-half (0.75 s)
+    // the single best lag. But then two thirds of that lag AND four thirds of it (the beat and two beats)
+    // score well too, which a true 80 does not show (they fall between its grid lines). So: if both
+    // neighbours together carry 1.2x the chosen peak and neither is under half of it, the beat is the
+    // two-thirds one.
     {
-        int c = (best_lag * 2 + 1) / 3;
+        int c = (best_lag * 2 + 1) / 3, c4 = (best_lag * 4 + 1) / 3;
         if (c >= lag_min) {
             int lo = c - 2 < lag_min ? lag_min : c - 2, hi = c + 2 > lag_max ? lag_max : c + 2, pk = lo;
             for (int l = lo; l <= hi; l++) if (s_rr[l] > s_rr[pk]) pk = l;
-            if (s_rr[pk] >= 0.85f * s_rr[best_lag]) best_lag = pk;
+            float r4 = 0;
+            if (c4 - 2 <= lag_max) {
+                for (int l = c4 - 2; l <= c4 + 2 && l <= lag_max; l++) if (s_rr[l] > r4) r4 = s_rr[l];
+            } else {
+                const float *e = s_scratch;
+                for (uint32_t i = 0; i + (uint32_t)c4 < n; i++) r4 += e[i] * e[i + c4];
+                r4 /= (float)(n - (uint32_t)c4);
+            }
+            const float r = s_rr[best_lag], r2 = s_rr[pk];
+            if (r2 >= 0.85f * r || (r2 >= 0.5f * r && r4 >= 0.5f * r && r2 + r4 >= 1.2f * r)) best_lag = pk;
         }
     }
 
@@ -577,6 +588,12 @@ static float bl_acf_pass(uint32_t avail, float *out_conf, double *out_anchor,
         while (bpm > fold_to_bpm * 1.5f && guard++ < 4) bpm *= 0.5f;
         guard = 0;
         while (bpm < fold_to_bpm / 1.5f && guard++ < 4) bpm *= 2.0f;
+        // ...but never out of the output band: against a wrong 80, a right 120.2 was "more than 1.5x" and
+        // was halved to 60, and the listener then moved to 60 (12-12)
+        guard = 0;
+        while (bpm < BL_BPM_LO && guard++ < 4) bpm *= 2.0f;
+        guard = 0;
+        while (bpm >= BL_BPM_HI && guard++ < 4) bpm *= 0.5f;
     } else {
         int guard = 0;
         while (bpm >= BL_BPM_HI && guard++ < 4) bpm *= 0.5f;
