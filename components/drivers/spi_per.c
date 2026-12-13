@@ -28,6 +28,17 @@ static QueueHandle_t adcDataQueue = NULL;
 
 static void init_ulp_program()
 {
+    // STOP A ULP PROGRAM LEFT RUNNING BY THE LAST BOOT (12-12). It loops for ever reading the ADC and is
+    // not reset by a software restart, so after a flash or /reboot it never went back through its entry,
+    // and the codec was never set up again: whatever state the codec was in (the DAC mute set before the
+    // restart, say) stayed. Filling its code with HALT stops it wherever it is; ulp_run() below then
+    // starts the fresh copy at its entry, which resets and configures the codec, as at power-on.
+    {
+        const ulp_insn_t halt = I_HALT();
+        const size_t words = (ulp_drivers_bin_end - ulp_drivers_bin_start) / sizeof(uint32_t);
+        for (size_t i = 0; i < words && i < 1024; i++) RTC_SLOW_MEM[i] = *(const uint32_t *)&halt;
+        ets_delay_us(20000);
+    }
     ESP_ERROR_CHECK( ulp_load_binary(0, ulp_drivers_bin_start,(ulp_drivers_bin_end - ulp_drivers_bin_start) / sizeof(uint32_t)));
 
     rtc_gpio_init(GPIO_CS0);
@@ -114,9 +125,10 @@ static void codec_write_reg(uint16_t word)
 
 // WM8731 R5 Digital Audio Path, bit 3 DACMU: the DAC's own soft mute. The codec is the I2S MASTER and
 // keeps converting whatever is on the data pin while the ESP32 restarts, so a restart mutes it here
-// first. The ULP's codec setup does NOT clear it on a software reset, so the audio task un-mutes in
-// its first seconds (audio.c). The bus is shared with the ULP's ADC loop and a write can be spoiled:
-// each call writes three times, and the un-mute is repeated.
+// first; the next boot restarts the ULP program, which resets and configures the codec (init_ulp_program).
+// ONLY just before a restart: the bus is shared with the ULP's ADC loop and a write from here can be
+// spoiled into some other register. One made from the running audio task stopped the codec's clocks and
+// with them the audio task (12-12). The reboot is what puts a spoiled write right.
 void codec_dac_mute(bool on)
 {
     const uint16_t word = (uint16_t)((5u << 9) | (on ? 0x08u : 0x00u));
