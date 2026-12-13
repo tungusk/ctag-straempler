@@ -637,6 +637,8 @@ static uint8_t trig_rising_bits(void)
 static volatile bool s_mute_req = false;
 static float s_out_mute_g = 1.0f;
 void audio_output_mute(bool on) { s_mute_req = on; }
+// the last thing before esp_restart(): the fade has run, now the DAC itself (spi_per.c)
+void audio_restart_mute(void) { s_mute_req = true; codec_dac_mute(true); }
 
 // DIAGNOSTIC (2026-12-10): smoothed x256 cost of the loop outside process():
 // [0] top..i2s_read  [1] i2s_read call  [2] read..process  [3] process..i2s_write  [4] i2s_write call

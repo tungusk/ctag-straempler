@@ -111,6 +111,7 @@ void gv_rec_toggle(void);        // the hub's Record row (UI task)
 void gv_pat_block(void);
 void gv_pat_tag(void);
 // the arranger's punctuation (groove_sfx.c)
+void gv_pat_start(void);
 void gv_sfx_init(void);
 void gv_sfx_tempo(int step_frames);
 void gv_sfx_riser(int frames);                    // noise climbing for this long, then cut

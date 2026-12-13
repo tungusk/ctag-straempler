@@ -50,6 +50,7 @@ void audio_remote_cv(int ch, int v, int ms);
 // handler asserts it for the whole flash: the image stream + reboot otherwise
 // dump garbage into the rack. Nothing clears it before the reboot on purpose.
 void audio_output_mute(bool on);
+void audio_restart_mute(void);    // call right before esp_restart(): mutes the DAC itself
 
 void audio_bounce_start(void);
 void audio_bounce_stop(void);

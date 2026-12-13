@@ -355,6 +355,10 @@ static void arr_next_track(void)
 // other seven slots are emptied, so the arranger carries this beat and these
 // lines through the whole arc (it writes a new 303 line for the second half).
 // Switches the arranger on (32 bars) if it was off.
+// machine start: nothing is borrowed and no record is remembered (review 12-12: both lived in statics and
+// outlasted a machine switch: a line came back as a pad it no longer was, 'home' restored an old record)
+void gv_pat_start(void) { s_dual_was[0] = s_dual_was[1] = 0; s_home.have = false; }
+
 void gv_arr_song(void)
 {
     for (int i = 0; i < GV_PATS; i++) gv.pat[i].used = false;
@@ -420,6 +424,7 @@ void gv_pat_save(cJSON *o)
     cJSON_AddNumberToObject(o, "wander", gv.wander);
     cJSON_AddNumberToObject(o, "dfx", gv.dfx);
     cJSON_AddNumberToObject(o, "dfxm", gv.dfx_move);
+    cJSON_AddNumberToObject(o, "leng", ac.eng[0] * 10 + ac.eng[1]);      // (diagnostic) the engines playing NOW, line A x 10 + line B: a peak's borrowed 303 shows here, not in the saved "eng"
     cJSON_AddBoolToObject(o, "evolve", !gv.arr_fixed);
     cJSON_AddNumberToObject(o, "track", gv.arr_track);
     cJSON_AddBoolToObject(o, "arrloop", !gv.arr_noloop);

@@ -61,6 +61,7 @@ static esp_err_t groove_start(void)
 {
     memset(&gv, 0, sizeof(gv));
     gv.dfx = 2;                                  // Drum FX: Mid
+    gv_pat_start();
     esp_err_t e = machine_beats.start();
     if (e != ESP_OK) return e;
     e = machine_acid.start();

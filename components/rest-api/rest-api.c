@@ -2766,8 +2766,14 @@ static esp_err_t ota_post_handler(httpd_req_t *req)
     const esp_partition_t *upd = esp_ota_get_next_update_partition(NULL);
     if (!upd) { httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no OTA slot"); return ESP_FAIL; }
     if (req->content_len < 0x10000) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "image too small"); return ESP_FAIL; }
+    // MUTE FIRST, and let the fade and the I2S buffers run out (12-12, Arlo: "it makes a crazy sound when
+    // flashing"): esp_ota_begin ERASES the slot, seconds of flash work during which the audio task stalls
+    // and the DMA replays whatever its buffers last held. The mute used to come after it, so that was music.
+    audio_output_mute(true);
+    vTaskDelay(pdMS_TO_TICKS(60));
     esp_ota_handle_t h = 0;
     if (esp_ota_begin(upd, OTA_SIZE_UNKNOWN, &h) != ESP_OK) {
+        audio_output_mute(false);
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "ota_begin failed"); return ESP_FAIL;
     }
     // Silence the rack for the whole flash (Arlo 2026-07-25): streaming the image
@@ -2823,6 +2829,7 @@ static esp_err_t ota_post_handler(httpd_req_t *req)
         xQueueSend(ui_ev_queue, &ae, 0);
     }
     vTaskDelay(pdMS_TO_TICKS(800));   // let the response flush AND the autosave land
+    audio_restart_mute();
     esp_restart();
     return ESP_OK;
 }
@@ -2855,6 +2862,7 @@ static esp_err_t reboot_post_handler(httpd_req_t *req)
     }
     audio_output_mute(true);                 // don't dump garbage into the rack
     vTaskDelay(pdMS_TO_TICKS(800));          // response flush + autosave land
+    audio_restart_mute();
     esp_restart();
     return ESP_OK;
 }
