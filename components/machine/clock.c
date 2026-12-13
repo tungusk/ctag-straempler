@@ -286,6 +286,7 @@ typedef struct {
     float    int_bpm;      // INT generator / fallback tempo
     bool     auto_fb;      // clk_auto
     bool     fallback;     // INT currently standing in for an external source
+    float    last_ext_bpm; // the external source's tempo when it was last locked: the stand-in carries on at it (12-13)
     bool     edge;         // accepted edge in the last block
     uint32_t pulses;       // accepted edges since boot
     uint32_t int_ph;       // INT generator phase, 1/256 frame units into the pulse period
@@ -315,12 +316,20 @@ static void cc_ensure(void)
 
 const clockin_t *clock_core(void)      { cc_ensure(); return &s_cc.ci; }
 
+// the generator's tempo: the INT setting, or, standing in for a source that went quiet, the tempo that
+// source was last locked at (Arlo 12-13: "can it revert to internal if no clock is detected": the music
+// should carry on where it was, not jump to the INT setting)
+static float cc_gen_bpm(void)
+{
+    return (s_cc.fallback && s_cc.last_ext_bpm >= 30.0f && s_cc.last_ext_bpm <= 300.0f) ? s_cc.last_ext_bpm : s_cc.int_bpm;
+}
+
 float clock_core_pulse_frames(void)
 {
     cc_ensure();
     if (!s_cc.ci.clk.locked) return 0.0f;
     if (s_cc.src == CLK_SRC_INT || s_cc.fallback) {      // the generator's own period
-        float ppm = s_cc.int_bpm * (s_cc.ci.ppb > 0 ? s_cc.ci.ppb : 1.0f);
+        float ppm = cc_gen_bpm() * (s_cc.ci.ppb > 0 ? s_cc.ci.ppb : 1.0f);
         return (float)CLK_RATE * 60.0f / ppm;
     }
     return s_cc.ci.clk.period_f > 0.0f ? s_cc.ci.clk.period_f : (float)s_cc.ci.clk.period;
@@ -396,7 +405,7 @@ void clock_core_set_auto(bool on)
 // advanced by `frames`, returned as a 0/4095 level for the detector
 static uint16_t cc_int_level(int frames)
 {
-    float ppm = s_cc.int_bpm * (s_cc.ci.ppb > 0 ? s_cc.ci.ppb : 1.0f);
+    float ppm = cc_gen_bpm() * (s_cc.ci.ppb > 0 ? s_cc.ci.ppb : 1.0f);
     // fractional period (1/256 frame): truncated to whole frames, 120 BPM at
     // 4 ppb ran 5512 for 5512.5 and a synced bar came out short (hostsim)
     uint32_t period = (uint32_t)((float)CLK_RATE * 60.0f * 256.0f / ppm);
@@ -441,6 +450,7 @@ void clock_core_block(const machine_io_t *io, int frames)
             fb_after = two > (uint64_t)CLK_RATE * 10 ? (uint32_t)CLK_RATE * 10 : (uint32_t)two;
         }
 
+        if (!s_cc.fallback && s_cc.ci.clk.locked) { const float b = clockin_beat_bpm(&s_cc.ci); if (b > 0.0f) s_cc.last_ext_bpm = b; }
         if (s_cc.auto_fb) {
             if (s_cc.fallback) {
                 if (fired) { s_cc.fallback = false; cc_relock(); }   // the jack is back
