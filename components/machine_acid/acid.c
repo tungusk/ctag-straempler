@@ -408,6 +408,7 @@ static void acid_preset_load(const cJSON *node)
     if (cJSON_IsArray(ls)) cJSON_ArrayForEach(l, ls) {
         if (v >= AC_VOICES) break;
         tb3po_cfg_t *g = &ac.line[v].gen;
+        const tb3po_cfg_t g0 = *g;
         if ((j = cJSON_GetObjectItemCaseSensitive(l, "pots")) && cJSON_IsArray(j)) {
             int i = 0; const cJSON *e;
             cJSON_ArrayForEach(e, j) {
@@ -429,7 +430,9 @@ static void acid_preset_load(const cJSON *node)
         ac.pseq[v] = (uint8_t)ac_num(l, "pseq", ac.pseq[v], 0, AC_PS_N - 1);
         ac.pbars[v] = (uint8_t)ac_num(l, "pbar", ac.pbars[v], 1, 8);
         ac.drop[v] = (uint8_t)ac_num(l, "drop", ac.drop[v], 0, 100);
-        tb3po_generate(&ac.line[v]);
+        // (only when its generator settings changed: a body naming one line's mute or voice, or the web card's
+        // empty entry for the other line, must not write over a line edited by hand - 12-13)
+        if (memcmp(&g0, g, sizeof(g0)) != 0) tb3po_generate(&ac.line[v]);
         v++;
     }
     ac.swing = (uint8_t)ac_num(node, "swing", ac.swing, 0, 100);

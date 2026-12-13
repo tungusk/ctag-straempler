@@ -59,6 +59,28 @@ label{display:block;color:#c2c2c2;font-size:11px;margin:8px 0 2px}
 input{background:#1e1e1e;color:#ccc;border:1px solid #3a3a3a;padding:4px 8px;font-family:monospace;font-size:12px;width:100%;border-radius:2px}
 select{background:#1e1e1e;color:#ccc;border:1px solid #3a3a3a;padding:4px;font-family:monospace;font-size:12px;width:100%;border-radius:2px}
 input[type=range]{padding:0;height:22px;accent-color:#0af}
+/* GROOVE card */
+.gvarr{display:flex;gap:3px;margin:8px 0 4px}
+.gvarr button{flex:1 1 0;min-width:0;height:30px;padding:0;border:1px solid #333;border-radius:3px;background:#1a1a1a;color:#888;font:inherit;font-size:12px;cursor:pointer;position:relative}
+.gvarr button.pk{border-color:#665200}
+.gvarr button.em{color:#444}
+.gvarr button.cur{color:#fff;border-color:var(--acc)}
+.gvrow{display:flex;align-items:center;gap:8px;margin:3px 0;font-size:12px}
+.gvrow>span.l{flex:0 0 104px;color:#aaa;white-space:nowrap}
+.gvrow>input[type=range]{flex:1 1 auto;min-width:60px;width:auto}
+.gvrow>span.v{flex:0 0 34px;text-align:right;color:#ccc}
+.gvrow select{flex:0 1 auto;width:auto}
+.gvrow label{display:flex;align-items:center;gap:4px;margin:0;color:#aaa;white-space:nowrap}
+.gvrow label input{width:auto;flex:0 0 auto;margin:0}
+.gvgrid{margin:6px 0 2px;user-select:none}
+.gvgrid .gr{display:flex;align-items:center;gap:2px;margin-bottom:2px}
+.gvgrid .gr>span{flex:0 0 26px;color:#aaa;font-size:11px}
+.gvgrid .gr>i{flex:1 1 0;height:13px;border-radius:2px;background:#1d1d1d;cursor:pointer}
+.gvgrid .gr>i.b{background:#272727}
+.gvgrid .gr>i.on{background:var(--acc)}
+.gvgrid .gr>i.ac{background:#fff}
+.gvlines{display:flex;gap:14px;flex-wrap:wrap}
+.gvlines>div{flex:1 1 300px;min-width:0}
 input[type=checkbox]{color-scheme:dark;accent-color:#2f5566;opacity:.8}
 .row{display:flex;gap:8px;margin-top:8px}
 .row>*{flex:1}
@@ -417,7 +439,7 @@ body.nosbar .sbar{display:none}
   .remtop{display:flex;flex-direction:column;align-items:center}
   .remtop .rcol{display:contents}
   #panel{order:1}#midicard{order:2}                                  /* the instrument */
-  #fscard{order:3}#rdcard{order:3}#edcard{order:3}                   /* the active machine's own card */
+  #fscard{order:3}#rdcard{order:3}#edcard{order:3}#gvcard{order:3}                   /* the active machine's own card */
   #rmatrix{order:4}#rfx{order:5}#clkcard{order:6}                   /* patching */
   #filescard{order:7}#machcard{order:8}                              /* library, then the selector */
   #rsetup{order:9}#rsys{order:10}#rglob{order:11}#rparams{order:12}  /* settings */
@@ -824,6 +846,11 @@ body.nosbar .sbar{display:none}
   </div>
   <div id="rmatrix"></div>
   <div id="rfx"></div>
+  <div class="card pnl" id="gvcard" style="display:none">
+    <div class="row tight" style="align-items:center;margin-top:0"><b class="ph" style="flex:1;padding:0;margin:0">GROOVE</b><span id="gvpos" style="color:#aaa;font-size:12px"></span></div>
+    <div id="gvbody"></div>
+    <div class="msg" id="gvm"></div>
+  </div>
   <div class="card pnl" id="clkcard">
     <div class="row tight" style="align-items:center;margin-top:0">
       <b class="ph" style="flex:1;padding:0;margin:0">CLOCK</b>
@@ -2443,7 +2470,7 @@ function makeFold(card,key,def){
 // (Arlo 2026-09-10). Everything else defaults open.
 var FOLDABLE=[['machcard','mach'],['midicard','midi'],['rmatrix','mtx'],['rfx','fx'],
               ['clkcard','clk'],
-              ['fscard','fs'],['rdcard','rd'],['edcard','ed'],
+              ['fscard','fs'],['rdcard','rd'],['edcard','ed'],['gvcard','gv'],
               ['filescard','files',false]];
 function foldAll(){
   FOLDABLE.forEach(function(f){
@@ -3460,11 +3487,126 @@ var CAPCARD=[['midicard',MC.MIDI],['rmatrix',MC.MATRIX],['rfx',MC.FX],
              ['clkcard',MC.CLOCK],['setup_card',MC.SETUP]];
 // the three ex-tabs, keyed by machine NAME: their content is bespoke per machine
 // so a caps bit would say nothing a name does not.
-var MACHCARD=[['fscard','Freesound'],['rdcard','Radio'],['edcard','Editor']];
+var MACHCARD=[['fscard','Freesound'],['rdcard','Radio'],['edcard','Editor'],['gvcard','Groove']];
 // the Radio and Editor pollers used to start when you opened their TAB. They now
 // follow the card, so they run exactly while the machine that needs them is up
 // — and, unlike before, they stop when you switch away rather than when you
 // happen to click another tab.
+
+// ---- GROOVE card ---------------------------------------------------------------
+// The machine's own card (2026-12-13). It keeps NO state of its own: every control
+// posts the one key it changed to /remote/params and the card is redrawn from what
+// the unit reports back (a 2 s poll while the card is open, held off for 1.5 s
+// after a touch so a redraw never lands under a finger).
+var gvTimer=null,gvD=null,gvHold=0;
+var GV_ROWS={'808':['BD','SD','LT','MT','HT','RS','CP','CB','CY','OH','CH'],'909':['BD','SD','LT','MT','HT','RS','CP','CH','OH','CR','RD']};
+var GV_ENG=['303','String','303 Mod','Glass'],GV_LVL=['Off','Low','Mid','High'],GV_NOTE=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+var GV_SCALE=['MIN','PHRY','HARM','MPEN','DOR','MAJ','ROOT','R+3','R57','DARK','R235'];
+var GV_TUNE=[['dfx_rate','Drum FX rate',0,120],['dfx_throw','Echo throw',0,150],['dfx_hat','Hat movement',0,50],['dfx_bd','Kick movement',0,50],['dfx_sd','Snare movement',0,50],
+             ['w_span','Wander drift',0,300],['w_bias','Wander builds',0,300],['sfx_lvl','SFX level',0,300],['sfx_echo','SFX echo',0,80],['build','Snare builds /8',0,8]];
+function gvOpen(){var b=document.getElementById('gv_body');return !b||b.style.display!=='none';}
+function gvPoll(){
+  if(document.hidden||curMach!=='Groove'||!gvOpen()||Date.now()-gvHold<1500)return;
+  fetch('/remote/params').then(function(r){return r.json();}).then(function(d){
+    if(!d||!d.drums||!d.acid||Date.now()-gvHold<1500)return;
+    gvD=d;gvDraw();
+  }).catch(function(){});
+}
+function gvPost(body,msg){
+  gvHold=Date.now();
+  fetch('/remote/params',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+    .then(function(r){return r.json();}).then(function(res){
+      var m=document.getElementById('gvm');if(!m)return;
+      m.className='msg '+(res&&res.error?'er':'ok');m.textContent=(res&&res.error)||msg||'';
+      if(msg)setTimeout(function(){if(m.textContent===msg)m.textContent='';},2500);
+    }).catch(function(){});
+}
+function gvSl(l,k,v,lo,hi,fn){   // a labelled slider; fn(value) posts
+  return '<div class="gvrow"><span class="l">'+l+'</span><input type="range" min="'+lo+'" max="'+hi+'" value="'+v+'" oninput="gvHold=Date.now();this.nextSibling.textContent=this.value" onchange="'+fn+'(\''+k+'\',+this.value)"><span class="v">'+v+'</span></div>';
+}
+function gvSel(opts,v,fn){
+  return '<select onchange="'+fn+'">'+opts.map(function(o,i){var val=Array.isArray(o)?o[0]:i,t=Array.isArray(o)?o[1]:o;return '<option value="'+val+'"'+(val===v?' selected':'')+'>'+t+'</option>';}).join('')+'</select>';
+}
+function gvKey(k,v){var b={};b[k]=v;gvPost(b);if(gvD)gvD[k]=v;}
+function gvMix(k,v){   // the faders go together: a body with alvl and no blvl is read as an old preset
+  if(!gvD)return;gvD[k]=v;
+  gvPost({dlvl:gvD.dlvl,alvl:gvD.alvl,blvl:gvD.blvl,ilvl:gvD.ilvl,mlvl:gvD.mlvl});
+}
+function gvTune(k,v){var t={};t[k]=v;gvPost({tune:t});if(gvD&&gvD.tune)gvD.tune[k]=v;}
+function gvSwing(k,v){gvPost({drums:{swing:v}});if(gvD)gvD.drums.swing=v;}
+function gvKit(){return gvD.drums.kit==='909'?1:0;}
+function gvCell(e,row,step){
+  if(!gvD)return;
+  var k=gvKit(),kits=gvD.drums.kits,on=kits[k].on,acc=kits[k].acc,bit=1<<step;
+  if(e.shiftKey||e.altKey){if(on[row]&bit)acc[row]^=bit;else{on[row]|=bit;acc[row]|=bit;}}
+  else{on[row]^=bit;if(!(on[row]&bit))acc[row]&=~bit;}
+  gvPost({drums:{kits:kits.map(function(x){return {on:x.on,acc:x.acc};})}});
+  gvDraw();
+}
+function gvLine(i,k,v){   // one generator setting of one line; the other line's entry stays empty (untouched)
+  if(!gvD)return;
+  gvD.acid.lines[i][k]=v;
+  var ls=[{},{}];ls[i][k]=v;
+  gvPost({acid:{lines:ls}});
+}
+function gvNewLine(i){gvLine(i,'seed',Math.floor(Math.random()*4294967295));}
+function gvDraw(){
+  var d=gvD,el=document.getElementById('gvbody');if(!d||!el)return;
+  var arr=d.arr|0,pat=d.pat|0,h='';
+  document.getElementById('gvpos').textContent=(arr?'track '+((d.track|0)+1)+' · ':'')+'section '+(pat+1)+(arr?' · bar '+((d.arrc|0)+1)+'/'+arr:'');
+  // the arrangement: eight sections, the two peaks marked, the playing one filled as far as its bar
+  h+='<div class="gvarr">';
+  for(var i=0;i<8;i++){
+    var used=d.pats&&d.pats[i]&&/[1-9a-f]/.test(d.pats[i]),cur=i===pat,pc=cur&&arr?Math.round(100*((d.arrc|0)+1)/arr):0;
+    h+='<button class="'+(cur?'cur':used?'':'em')+((i===3||i===6)?' pk':'')+'"'+(cur&&arr?' style="background:linear-gradient(to right,#0a4a66 '+pc+'%,#1a1a1a '+pc+'%)"':'')
+      +' title="'+((i===3||i===6)?'peak: both lines play as 303s':'section '+(i+1))+' — click to go there at the bar line" onclick="gvKey(\'pat\','+i+')">'+(i+1)+'</button>';
+  }
+  h+='</div>';
+  h+='<div class="gvrow"><span class="l">Arrange</span>'+gvSel([[0,'Off'],[8,'8 bars'],[16,'16 bars'],[32,'32 bars'],[64,'64 bars']],arr,'gvKey(\'arr\',+this.value)')
+    +'<label><input type="checkbox"'+(d.evolve?' checked':'')+' onchange="gvKey(\'evolve\',this.checked)">next tracks</label>'
+    +'<label><input type="checkbox"'+(d.sfx?' checked':'')+' onchange="gvKey(\'sfx\',this.checked)">SFX</label></div>';
+  h+='<div class="gvrow"><span class="l">Knob wander</span>'+gvSel(GV_LVL,d.wander|0,'gvKey(\'wander\',+this.value)')
+    +'<span class="l" style="flex:0 0 auto;margin-left:8px">Drum FX</span>'+gvSel(GV_LVL,d.dfx|0,'gvKey(\'dfx\',+this.value)')+'</div>';
+  h+=gvSl('Swing','swing',d.drums.swing|0,0,100,'gvSwing');
+  // mixer
+  var mx='<div class="gvrow"><span class="l">Parts</span><label><input type="checkbox"'+(d.don?' checked':'')+' onchange="gvKey(\'don\',this.checked)">drums</label>'
+        +'<label><input type="checkbox"'+(d.aon?' checked':'')+' onchange="gvKey(\'aon\',this.checked)">lines</label></div>';
+  [['Drums','dlvl'],['Line A','alvl'],['Line B','blvl'],['Input','ilvl'],['Master','mlvl']].forEach(function(m){mx+=gvSl(m[0],m[1],d[m[1]]|0,0,127,'gvMix');});
+  h+=subFold('gvmix','MIXER',mx);
+  // the drum grid of the playing kit
+  var k=gvKit(),kit=d.drums.kits[k],names=GV_ROWS[d.drums.kit]||GV_ROWS['808'];
+  var g='<div class="gvrow"><span class="l">Kit</span>'+gvSel([['808','808'],['909','909']],d.drums.kit,'gvPost({drums:{kit:this.value}});gvD.drums.kit=this.value;gvDraw()')
+       +'<button class="btn" style="flex:0 0 auto;margin-left:auto" onclick="gvPost({newbeat:true},\'new beat\');gvHold=0;setTimeout(gvPoll,500)">New beat</button></div><div class="gvgrid">';
+  for(var r=0;r<names.length;r++){
+    g+='<div class="gr"><span>'+names[r]+'</span>';
+    for(var st=0;st<16;st++){
+      var on=(kit.on[r]>>st)&1,ac=(kit.acc[r]>>st)&1;
+      g+='<i class="'+(on?(ac?'on ac':'on'):((st&4)?'':'b'))+'" onclick="gvCell(event,'+r+','+st+')"></i>';
+    }
+    g+='</div>';
+  }
+  g+='</div><div style="color:#666;font-size:11px">click = step on/off · shift-click = accent</div>';
+  h+=subFold('gvdr','DRUMS',g);
+  // the two lines
+  var ln='<div class="gvlines">';
+  d.acid.lines.forEach(function(l,i){
+    var f='gvLine('+i+',';
+    ln+='<div><div class="gvrow"><span class="l" style="color:#ccc">Line '+'AB'[i]+'</span>'+gvSel(GV_ENG,l.eng|0,f+'\'eng\',+this.value)')
+       +'<label><input type="checkbox"'+(l.mute?' checked':'')+' onchange="'+f+'\'mute\',this.checked)">mute</label></div>'
+       +'<div class="gvrow"><span class="l">Key</span>'+gvSel(GV_NOTE,l.root|0,f+'\'root\',+this.value)')+gvSel(GV_SCALE,l.scale|0,f+'\'scale\',+this.value)')
+       +gvSel([[1,'1 oct'],[2,'2 oct'],[3,'3 oct']],l.oct|0,f+'\'oct\',+this.value)')+'</div>';
+    [['Density','dens'],['Accent','acc'],['Slide','sld']].forEach(function(p){
+      ln+='<div class="gvrow"><span class="l">'+p[0]+'</span><input type="range" min="0" max="100" value="'+(l[p[1]]|0)+'" oninput="gvHold=Date.now();this.nextSibling.textContent=this.value" onchange="'+f+'\''+p[1]+'\',+this.value)"><span class="v">'+(l[p[1]]|0)+'</span></div>';
+    });
+    ln+='<div class="gvrow"><button class="btn" style="flex:0 0 auto" onclick="gvNewLine('+i+')">New line</button></div></div>';
+  });
+  h+=subFold('gvln','LINES',ln+'</div>');
+  // live tuning
+  if(d.tune){var tn='';GV_TUNE.forEach(function(t){if(d.tune[t[0]]!==undefined)tn+=gvSl(t[1],t[0],d.tune[t[0]]|0,t[2],t[3],'gvTune');});h+=subFold('gvtn','TUNING',tn);}
+  el.innerHTML=h;
+  balanceSoon();
+}
+document.addEventListener('pointerdown',function(e){var c=document.getElementById('gvcard');if(c&&c.contains(e.target))gvHold=Date.now();},true);
 function machCardPoll(name,on){
   if(name==='Freesound'){
     // load whatever the DEVICE is already holding, so opening the card shows the
@@ -3481,6 +3623,9 @@ function machCardPoll(name,on){
   }else if(name==='Editor'){
     if(on){edLoad();edState();edTimer=edTimer||setInterval(edState,1000);}
     else if(edTimer){clearInterval(edTimer);edTimer=null;}
+  }else if(name==='Groove'){
+    if(on){gvPoll();gvTimer=gvTimer||setInterval(gvPoll,2000);}
+    else if(gvTimer){clearInterval(gvTimer);gvTimer=null;}
   }
 }
 // ---- even the two columns' bottom edges -------------------------------------
@@ -3496,7 +3641,7 @@ function machCardPoll(name,on){
 var BAL_LEFT=['panel'];
 // FILES is PINNED at the TOP of the right column, above MACHINE (Arlo
 // 2026-09-10) — not dealt with the flow cards, open or folded.
-var BAL_RIGHT=['fileshome','machcard','fscard','rdcard','edcard'];
+var BAL_RIGHT=['fileshome','machcard','fscard','rdcard','edcard','gvcard'];
 // The FLOW cards, in deal order: dealt into whichever column is shortest.
 //
 // THE KEYBOARD'S PLACE IS CHOSEN TO MINIMISE TRAVEL. It was first in this list

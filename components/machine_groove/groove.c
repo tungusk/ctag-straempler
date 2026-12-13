@@ -494,7 +494,7 @@ static cJSON *groove_preset_save(void)
 #endif
     { int t[8]; for (int i = 0; i < 8; i++) t[i] = (int)gv.w_off[i >> 2][i & 3]; cJSON_AddItemToObject(o, "wdr", cJSON_CreateIntArray(t, 8)); cJSON_AddNumberToObject(o, "recst", gv.rec); cJSON_AddNumberToObject(o, "recbars", gv.rec_bars); cJSON_AddNumberToObject(o, "win", (int)(gv.w_i1 * 100.0f)); }   // the knob wander right now, pot units: line A cut/res/env/dec, line B (diagnostic)
     { int t[4]; for (int i = 0; i < 4; i++) t[i] = (int)(gv.t_us[i] / 256u); cJSON_AddItemToObject(o, "tus", cJSON_CreateIntArray(t, 4)); }
-    { int t[10]; for (int i = 0; i < 9; i++) { t[i] = gv.t_wst[i]; } t[9] = gv.t_over; cJSON_AddItemToObject(o, "wst", cJSON_CreateIntArray(t, 10)); for (int i = 0; i < 9; i++) gv.t_wst[i] = 0; gv.t_over = 0; }
+    { int t[10]; for (int i = 0; i < 9; i++) { t[i] = gv.t_wst[i]; } t[9] = gv.t_over; cJSON_AddItemToObject(o, "wst", cJSON_CreateIntArray(t, 10)); }      // (cleared by posting "wst": the web card reads this state every 2 s)
           // audio task stack never-used bytes (diagnostic)
     return o;
 }
@@ -525,6 +525,7 @@ static void groove_preset_load(const cJSON *node)
             // the macro pots last would overwrite the detail pots they stand for: skip them
             if (cJSON_IsNumber(e) && i != MST_COMP1 && i != MST_DJF && i != MST_PUMP) gv.mst_want[i] = (int16_t)e->valueint;
         }
+    if (cJSON_GetObjectItemCaseSensitive(node, "wst")) { for (int i = 0; i < 9; i++) gv.t_wst[i] = 0; gv.t_over = 0; }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "newbeat")) && cJSON_IsTrue(j)) { gv_new_beat(); gv.bank_cur = (int8_t)gv_bank_n(); gv_bank_tag(); }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "bank")) && cJSON_IsNumber(j)) gv_bank_load(j->valueint);        // remote: a bank beat by number
     // remote: the hub's pattern Copy / Paste / Clear (they act on the playing pattern)
