@@ -60,6 +60,12 @@ typedef struct {
     uint8_t arr_fixed;              // 1 = the arranger repeats one record; 0 = each time round is a new TRACK with a new feel
     uint8_t arr_track;              // times round the arc (0 = the record as written)
     uint8_t sfx_off;                // the arranger's punctuation sounds switched off
+    // DRUM FX (12-12, Arlo: "the beats vary but the drum sounds stay pretty static"): with the arranger on, the
+    // kit's voices move with the track's energy, and now and then a bar gets a MOVE on the drum bus.
+    uint8_t dfx;                    // 0 off, 1 Low, 2 Mid, 3 High
+    uint8_t dfx_move;               // this bar's move: GV_DFX_* (groove_pat.c picks it as the bar starts)
+    uint8_t dfx_from, dfx_to;       // the steps it covers, [from, to)
+    uint8_t dfx_var;                // a number for the move to vary by
     uint8_t arr_hit;                // what the arranger owes the next bar's one: 1 = boom (a big arrival, where the riser ends), 2 = fall (a drop)
     uint8_t arr_bars;               // THE ARRANGER: 0 off, else bars a pattern (8/16/32/64) before it moves on
     uint16_t arr_count;             // bars this pattern has played
@@ -112,6 +118,8 @@ void gv_sfx_fall(int in_frames, int frames);      // noise coming down, starting
 void gv_sfx_boom(int in_frames);
 void gv_sfx_ping(int in_frames, int note, int kind);   // kind 0 glass ping, 1 tock, -1 take turns
 void gv_sfx_stop(void);
+enum { GV_DFX_NONE = 0, GV_DFX_THROW, GV_DFX_STUTTER, GV_DFX_CRUSH, GV_DFX_DIP };
+void gv_dfx_block(float *l, float *r, int n, int step, int step_frames);   // audio task: the drum bus (int16 scale) through this bar's move
 bool gv_sfx_render(float *out, int n);
 // sampled loops in place of the drums (groove_loop.c)
 int  gv_loop_load(int i, const char *id);         // UI task; "" = empty the slot

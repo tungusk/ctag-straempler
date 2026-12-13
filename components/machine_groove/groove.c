@@ -60,6 +60,7 @@ static void gv_drum_step(int step, long idx)             // audio task, from the
 static esp_err_t groove_start(void)
 {
     memset(&gv, 0, sizeof(gv));
+    gv.dfx = 2;                                  // Drum FX: Mid
     esp_err_t e = machine_beats.start();
     if (e != ESP_OK) return e;
     e = machine_acid.start();
@@ -250,7 +251,20 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
                 else bt.mod[m].trk = -1;
             }
         }
-        for (int m = 0; m < BT_MODS; m++) bt.mod[m].off = cv[k_drum_dest[m].d] * 0.5f;
+        // DRUM FX, the slow part: the kit's voices follow the track's energy (the arranger's intensity, as the
+        // knob wander uses it). Hats open toward a build and tighten in a break, the kick rings longer at the
+        // top, the snare's tone drifts over 32 bars.
+        float dmv[BT_MODS] = { 0 };
+        if (gv.arr_bars && gv.dfx) {
+            static const float k_dl[4] = { 0.0f, 0.5f, 0.75f, 1.0f };
+            const float lv = k_dl[gv.dfx & 3], st16 = (float)(bt.step < 0 ? 0 : bt.step) * (1.0f / 16.0f);
+            const float in = gv.w_i0 + (gv.w_i1 - gv.w_i0) * st16;
+            const float x = (float)(int32_t)((uint32_t)(((float)(gv.arr_total & 31u) + st16) * (4294967296.0f / 32.0f))) * (1.0f / 2147483648.0f);
+            dmv[0] = (in > 0.0f ? in : 0.0f) * 0.10f * lv;
+            dmv[2] = 0.12f * lv * 4.0f * x * (1.0f - (x < 0.0f ? -x : x));
+            dmv[3] = dmv[4] = in * 0.16f * lv;
+        }
+        for (int m = 0; m < BT_MODS; m++) bt.mod[m].off = cv[k_drum_dest[m].d] * 0.5f + dmv[m];
         bt.swing_off = (int8_t)(cv[GC_SWING] * 50.0f);
         gv.lvl_off[0] = cv[GC_DRUM_LVL] * 100.0f;
         gv.lvl_off[1] = cv[GC_ACID_LVL] * 100.0f;
@@ -300,6 +314,7 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         memset(lp, 0, sizeof(lp));
         if (gv_loop_render(lp, N)) for (int f = 0; f < N; f++) { const float x = lp[f] * 26000.0f; l[f] += x; r[f] += x; }
     }
+    gv_dfx_block(l, r, N, bt.run ? bt.step : -1, ac.step_frames > 100 ? ac.step_frames : 5000);   // the arranger's drum FX move, if this bar has one
     if (gv.dhp_a > 0.0f) {                                     // the arranger's build: the drums lose their bottom
         const float a = gv.dhp_a;
         float zl = gv.dhp_z[0], zr = gv.dhp_z[1];

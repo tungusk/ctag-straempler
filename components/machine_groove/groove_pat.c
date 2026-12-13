@@ -188,6 +188,31 @@ void gv_pat_block(void)
             if (bt.host_fill && (big_up || (turn & 1))) ac.host_fill = bt.host_fill;
             ac.host_fill_var = (uint8_t)(turn + gv.arr_track);
             bt.host_fill_var = (uint8_t)((unsigned)(pat * 4 + ph) * 2654435761u >> 29);   // one of eight, fixed for this phrase
+            // DRUM FX: this bar's move, if any (groove_sfx.c). Where the arrangement turns it is likely; in an
+            // ordinary bar it is rare. A different set of bars each track.
+            gv.dfx_move = GV_DFX_NONE;
+            if (gv.dfx && (sc & (K | D))) {
+                uint32_t hx = (uint32_t)gv.arr_track * 7919u + (uint32_t)gv.arr_count * 104729u + (uint32_t)pat * 31u + 11u;
+                hx ^= hx >> 15; hx *= 0x2c1b3c6du; hx ^= hx >> 12; hx *= 0x297a2d39u; hx ^= hx >> 15;   // (a plain multiply put a throw on every third bar)
+                const unsigned h = hx >> 24;                                   // 0..255 for this bar
+                const unsigned p = 30u * gv.dfx;                               // Low 30, Mid 60, High 90
+                int mv = GV_DFX_NONE, from = 12, to = 16;
+                if (last && rise > 0) {
+                    if (sbuild) { if (h < p) mv = GV_DFX_THROW; }                                  // the top of the build rings on
+                    else if (big_up && h < p) { mv = GV_DFX_STUTTER; from = 8; }                   // the last half bar catches
+                    else if (h < p * 2) { mv = GV_DFX_THROW; from = bt.host_fill == 2 ? 8 : 12; }  // the fill goes into the echo
+                } else if (last && rise < 0) {
+                    const int cut = bt.host_cut_from;                                              // (8 or 12: the drums stop there)
+                    if (h < p) { mv = GV_DFX_DIP; from = 0; to = cut; }                            // sinking into the gap
+                    else if (h < p * 2) { mv = GV_DFX_THROW; from = cut - 4; to = cut; }           // the last beat echoes across it
+                } else if (!last && pl >= 4 && (sc & K)) {
+                    if (h < p / 8) { mv = GV_DFX_CRUSH; from = 0; }                                // a lo-fi bar
+                    else if (h < p * 3 / 8) mv = GV_DFX_THROW;                                     // the bar's last beat, thrown
+                    else if (h < p / 2) mv = GV_DFX_STUTTER;                                       // or caught
+                }
+                gv.dfx_from = (uint8_t)from; gv.dfx_to = (uint8_t)to; gv.dfx_var = (uint8_t)(h >> 3);
+                gv.dfx_move = (uint8_t)mv;
+            }
             if (!gv.sfx_off) {
                 const bool quiet = !(sc & K);
                 const int in_ph = gv.arr_count % pl;
@@ -208,6 +233,7 @@ void gv_pat_block(void)
             ac.host_mute = (uint8_t)((sc & A ? 0 : 1) | (sc & B ? 0 : 2));
         }
     } else {
+        gv.dfx_move = GV_DFX_NONE;
         bt.host_skip = 0; bt.host_fill = 0; bt.host_build = 0; bt.host_cut_from = 0; gv.arr_hp0 = gv.arr_hp1 = 0.0f; gv.arr_hit = 0; ac.host_mute = 0; ac.host_fill = 0; gv.arr_count = 0; gv.arr_total = 0;
         gv.w_i0 = gv.w_i1 = 0.0f;
         // Arrange turned off in a later track: the record as written comes back, or the
@@ -392,6 +418,8 @@ void gv_pat_save(cJSON *o)
     cJSON_AddNumberToObject(o, "arr", gv.arr_bars);
     cJSON_AddBoolToObject(o, "sfx", !gv.sfx_off);
     cJSON_AddNumberToObject(o, "wander", gv.wander);
+    cJSON_AddNumberToObject(o, "dfx", gv.dfx);
+    cJSON_AddNumberToObject(o, "dfxm", gv.dfx_move);
     cJSON_AddBoolToObject(o, "evolve", !gv.arr_fixed);
     cJSON_AddNumberToObject(o, "track", gv.arr_track);
     cJSON_AddBoolToObject(o, "arrloop", !gv.arr_noloop);
@@ -432,6 +460,7 @@ void gv_pat_load(const cJSON *node)
         gv.arr_bars = (uint8_t)(b >= 64 ? 64 : b >= 32 ? 32 : b >= 16 ? 16 : b >= 8 ? 8 : 0);
     }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "sfx")) && cJSON_IsBool(j)) gv.sfx_off = !cJSON_IsTrue(j);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "dfx")) && cJSON_IsNumber(j)) gv.dfx = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 3 ? 3 : j->valueint);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "wander")) && cJSON_IsNumber(j)) gv.wander = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 3 ? 3 : j->valueint);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "arrloop")) && cJSON_IsBool(j)) gv.arr_noloop = !cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "evolve")) && cJSON_IsBool(j)) gv.arr_fixed = !cJSON_IsTrue(j);

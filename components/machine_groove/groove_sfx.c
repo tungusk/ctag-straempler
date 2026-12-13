@@ -20,6 +20,7 @@
 // cache line touched costs microseconds, and at full rate it cost 50 us a block
 // (measured 12-10: the loop ran late). A quarter rate is two cache lines a block,
 // and an echo that dark suits it.
+#define DFX_ST 16384                 // stutter capture, mono frames (PSRAM): 372 ms, an 8th down to 81 BPM (a 16th below that)
 #define SFX_DL 8192                  // echo line, quarter-rate frames (PSRAM): 743 ms, three 16ths down to 61 BPM
 
 static struct {
@@ -37,8 +38,70 @@ static struct {
     float e_acc, e_prev, e_cur; int e_k;                  // the quarter-rate echo: send being gathered, last two outputs, phase 0..3
 } sx;
 
+// ---- DRUM FX: one move at a time on the drum bus ---------------------------------------------
+static struct {
+    float ext[64]; int ext_n;                    // the drums' send into the echo, this block (THROW)
+    float *st; int st_pos, st_slice; bool st_on; // STUTTER: capture, frames since the move began, slice length
+    float hold_l, hold_r; int hold_k;            // CRUSH
+    float lp_l, lp_r; bool lp_on;                // DIP
+} dx;
+
+void gv_dfx_block(float *l, float *r, int n, int step, int step_frames)
+{
+    const int mv = gv.dfx_move;
+    const bool on = mv && step >= gv.dfx_from && step < gv.dfx_to && n <= 64;
+    if (!(on && mv == GV_DFX_STUTTER)) dx.st_on = false;
+    if (!(on && mv == GV_DFX_DIP)) dx.lp_on = false;
+    if (!on) { dx.hold_k = 0; return; }
+    switch (mv) {
+    case GV_DFX_THROW:                           // into the SFX echo: three 16ths, a few repeats, dark
+        for (int i = 0; i < n; i++) dx.ext[i] = (l[i] + r[i]) * (0.5f * 0.8f / 32767.0f);
+        dx.ext_n = n;
+        break;
+    case GV_DFX_STUTTER: {
+        if (!dx.st) break;
+        if (!dx.st_on) {
+            dx.st_on = true; dx.st_pos = 0;
+            int sl = step_frames * ((gv.dfx_to - gv.dfx_from) >= 8 ? 2 : 1);          // an 8th over a half bar, a 16th over a beat
+            while (sl > DFX_ST) sl >>= 1;
+            dx.st_slice = sl < 64 ? 64 : sl;
+        }
+        const int sl = dx.st_slice;
+        const int half = step_frames * (gv.dfx_to - gv.dfx_from) / 2;                 // half-way, a long one doubles its rate
+        for (int i = 0; i < n; i++, dx.st_pos++) {
+            const int p = dx.st_pos;
+            if (p < sl) { dx.st[p] = (l[i] + r[i]) * 0.5f; continue; }                // the first slice plays as it is, and is kept
+            const int rep = (sl >= 128 && (gv.dfx_to - gv.dfx_from) >= 8 && p >= half) ? sl / 2 : sl;
+            const int q = p % rep;
+            float g = 1.0f;                                                           // 1.5 ms in and out at each seam
+            if (q < 64) g = (float)q * (1.0f / 64.0f); else if (rep - q <= 64) g = (float)(rep - q) * (1.0f / 64.0f);
+            l[i] = r[i] = dx.st[q] * g;
+        }
+    } break;
+    case GV_DFX_CRUSH: {                         // sample and hold: 44.1k / 4..7
+        const int k = 4 + (gv.dfx_var & 3);
+        for (int i = 0; i < n; i++) {
+            if (dx.hold_k <= 0) { dx.hold_k = k; dx.hold_l = l[i]; dx.hold_r = r[i]; }
+            dx.hold_k--;
+            l[i] = dx.hold_l; r[i] = dx.hold_r;
+        }
+    } break;
+    case GV_DFX_DIP: {                           // a low-pass closing over the move: 9 kHz down to 250 Hz
+        const float t = (float)(step - gv.dfx_from) / (float)(gv.dfx_to - gv.dfx_from);
+        float a = 9000.0f * fm_exp2f(-5.2f * t) * (6.2831853f / 44100.0f);
+        if (a > 0.9f) a = 0.9f;
+        if (!dx.lp_on) { dx.lp_on = true; dx.lp_l = l[0]; dx.lp_r = r[0]; }
+        float zl = dx.lp_l, zr = dx.lp_r;
+        for (int i = 0; i < n; i++) { zl += (l[i] - zl) * a; l[i] = zl; zr += (r[i] - zr) * a; r[i] = zr; }
+        dx.lp_l = zl; dx.lp_r = zr;
+    } break;
+    }
+}
+
 void gv_sfx_init(void)
 {
+    if (!dx.st) dx.st = heap_caps_malloc(sizeof(float) * DFX_ST, MALLOC_CAP_SPIRAM);
+    dx.ext_n = 0; dx.st_on = dx.lp_on = false;
     float *keep = sx.dl;
     memset(&sx, 0, sizeof(sx));
     sx.dl = keep;
@@ -97,7 +160,8 @@ bool gv_sfx_render(float *out, int n)
         sx.p_env = sx.p_kind ? 0.13f : 0.10f;
         sx.p_dec = sx.p_kind ? 0.99962f : 0.99975f;           // ~60 ms / ~90 ms
     }
-    const bool live = sx.n_left > 0 || sx.b_env > 1e-4f || sx.p_env > 1e-4f;
+    const int ext_n = dx.ext_n; dx.ext_n = 0;
+    const bool live = sx.n_left > 0 || sx.b_env > 1e-4f || sx.p_env > 1e-4f || ext_n > 0;
     if (live) sx.tail = sx.d_len * 24;
     else { if (sx.tail <= 0 || !sx.dl) return false; sx.tail -= n; }
 
@@ -108,7 +172,7 @@ bool gv_sfx_render(float *out, int n)
     float be = sx.b_env, bpit = sx.b_p, pe = sx.p_env, mi = sx.m_idx;
     const float pdec = sx.p_dec;
     for (int i = 0; i < n; i++) {
-        float dry = 0.0f, send = 0.0f;
+        float dry = 0.0f, send = i < ext_n ? dx.ext[i] : 0.0f;
         if (sw) {
             rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
             const float x = (float)(int32_t)rng * (1.0f / 2147483648.0f);
