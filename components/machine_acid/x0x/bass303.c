@@ -428,6 +428,12 @@ void bass303_set(bass303_t *b, int i, int v)
            of the knob (200 .. 1125 ms, nothing there changes), then on out to 6 s instead of 2 s */
         b->decay_c = rc_coeff(n <= 0.75f ? 200.0f * c_exp2f(n * 3.321928095f)
                                          : 1124.68f * c_exp2f((n - 0.75f) * 9.6620f), BASS303_SR);
+        /* Straempler (Arlo 12-12 again, "can we make the 303 max decay longer"): the knob above only slows
+           the FILTER sweep, and a note still stopped dead 1 ms after its half-step gate, so past ~1 s nothing
+           more was heard. The top quarter now also lets the note RING after the gate: the amp release grows
+           from the stock 1 ms to 1.5 s, so notes carry across the rests until the next one. */
+        if (n > 0.75f) { b->rel_ms = c_exp2f((n - 0.75f) * 42.2f); powers(b->rel_pw, rc_coeff(b->rel_ms, BASS303_SR)); }
+        else b->rel_ms = 0.0f;
         break;
     case BASS303_ACCDEC:
         b->accdec_c = rc_coeff(30.0f + 2970.0f * n, BASS303_SR);
@@ -1042,7 +1048,8 @@ static BASS303_PASS void run_control(bass303_t *b, bass303_cs_t *cs, float *ab, 
     float inc = b->c_inc, f_b0 = b->c_b0, k = b->c_k, g2 = b->c_g2, a = b->c_a;
     const float osc_freq = b->osc_freq, acc = b->accent_gain;
     const float scaler = b->env_scaler, offset = b->env_offset, cutoff = b->cutoff, r = b->reso;
-    const float *amp_pw = b->gate ? bass303_k.ampd_pw : b->amp_acc ? bass303_k.ampa_pw : bass303_k.ampn_pw;
+    const float *amp_pw = b->gate ? bass303_k.ampd_pw : b->rel_ms > (b->amp_acc ? 50.0f : 1.0f) ? b->rel_pw
+                        : b->amp_acc ? bass303_k.ampa_pw : bass303_k.ampn_pw;
     const float amp_boost = b->gate ? 0.45f + 4.0f * acc : 0.0f;
     /* the overload guard's lite mode: no oversampling; a change of rate jumps to the new rate's
      * coefficients (snap) rather than gliding between the two rates' values */

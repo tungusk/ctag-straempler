@@ -129,6 +129,7 @@ typedef struct bass303 {
      * closed-form gains, and the interpolated values the samples use */
     float slew_pw[BASS303_CTRL + 1];
     float env_pw[BASS303_CTRL + 1], g1[BASS303_CTRL + 1], g2[BASS303_CTRL + 1];
+    float rel_pw[BASS303_CTRL + 1], rel_ms;  /* Straempler: the amp release the top quarter of Decay sets (rel_ms 0 = stock) */
     float c_inc, c_b0, c_k, c_g2, c_a;
     float osc_freq, slew_y;
     float phase;             /* oscillator phase in turns, 0..1 */
