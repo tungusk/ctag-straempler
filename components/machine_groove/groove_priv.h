@@ -54,6 +54,8 @@ typedef struct {
     // the drum load governor (see bt.shed): the drums' cost over the last beat
     uint32_t gov_sum, gov_n, gov_hash; int16_t gov_budget; int8_t gov_step; uint8_t gov_skip, gov_quiet, gov_back;
     volatile uint32_t t_us[4];      // smoothed cost: mixer knobs / drums / 303 / out+rack (diagnostic)
+    volatile uint16_t t_wst[9];     // the costliest 16-block stretch since the last read (mean per block): the four stages, then pat, bar, drum FX move, build, fill ("wst")
+    volatile uint16_t t_over;       // 16-block stretches averaging over 640 us since the last read
     volatile uint32_t blocks;       // process() calls since start (diagnostic: 1378.1/s when on time)
     bool lite_auto;                 // Groove picks the 303's light mode itself (drive on / two lines)
     bool part_on[2];                // drums / 303: off = the engine stops, not just a closed fader

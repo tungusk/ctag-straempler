@@ -399,6 +399,22 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     bt_out_block(l, r, out);                             // FX1 > FX2 > limiter
     {   int64_t t4 = GV_T(); uint32_t d[4] = { (uint32_t)(t1 - t0), (uint32_t)(t2 - t1), (uint32_t)(t3 - t2), (uint32_t)(t4 - t3) };
         for (int i = 0; i < 4; i++) gv.t_us[i] += ((int32_t)(d[i] * 256u) - (int32_t)gv.t_us[i]) / 256;     // x256, ~0.2 s average
+        {   // the costliest 16 blocks in a row (12 ms: what the output buffer cannot ride out), by stage, and
+            // what the arranger was doing then (12-12: scratchy in a build). One block alone says little:
+            // the engines do their control work every fourth block, so blocks are uneven by design.
+            static uint32_t s_acc[4]; static uint8_t s_n;
+            for (int i = 0; i < 4; i++) s_acc[i] += d[i];
+            if (++s_n >= 16) {
+                const uint32_t tot = (s_acc[0] + s_acc[1] + s_acc[2] + s_acc[3]) / 16u;
+                if (tot > 640u && gv.t_over < 65000) gv.t_over++;
+                if (tot > (uint32_t)gv.t_wst[0] + gv.t_wst[1] + gv.t_wst[2] + gv.t_wst[3]) {
+                    for (int i = 0; i < 4; i++) gv.t_wst[i] = (uint16_t)(s_acc[i] / 16u);
+                    gv.t_wst[4] = (uint16_t)gv.pat_cur; gv.t_wst[5] = (uint16_t)gv.arr_count; gv.t_wst[6] = gv.dfx_move;
+                    gv.t_wst[7] = bt.host_build; gv.t_wst[8] = (uint16_t)(bt.host_fill * 10 + ac.host_fill);
+                }
+                s_acc[0] = s_acc[1] = s_acc[2] = s_acc[3] = 0; s_n = 0;
+            }
+        }
         // THE DRUM LOAD GOVERNOR. A tom costs ~100 us of the 726 us block and an
         // 808 cymbal 230 (measured 2026-12-10), so a busy beat beside two 303s and
         // the master runs the loop late, which is heard as scratchy dropouts. Once
@@ -477,7 +493,9 @@ static cJSON *groove_preset_save(void)
     cJSON_AddNumberToObject(o, "tms", (double)(esp_timer_get_time() / 1000));
 #endif
     { int t[8]; for (int i = 0; i < 8; i++) t[i] = (int)gv.w_off[i >> 2][i & 3]; cJSON_AddItemToObject(o, "wdr", cJSON_CreateIntArray(t, 8)); cJSON_AddNumberToObject(o, "recst", gv.rec); cJSON_AddNumberToObject(o, "recbars", gv.rec_bars); cJSON_AddNumberToObject(o, "win", (int)(gv.w_i1 * 100.0f)); }   // the knob wander right now, pot units: line A cut/res/env/dec, line B (diagnostic)
-    { int t[4]; for (int i = 0; i < 4; i++) t[i] = (int)(gv.t_us[i] / 256u); cJSON_AddItemToObject(o, "tus", cJSON_CreateIntArray(t, 4)); }          // audio task stack never-used bytes (diagnostic)
+    { int t[4]; for (int i = 0; i < 4; i++) t[i] = (int)(gv.t_us[i] / 256u); cJSON_AddItemToObject(o, "tus", cJSON_CreateIntArray(t, 4)); }
+    { int t[10]; for (int i = 0; i < 9; i++) { t[i] = gv.t_wst[i]; } t[9] = gv.t_over; cJSON_AddItemToObject(o, "wst", cJSON_CreateIntArray(t, 10)); for (int i = 0; i < 9; i++) gv.t_wst[i] = 0; gv.t_over = 0; }
+          // audio task stack never-used bytes (diagnostic)
     return o;
 }
 
