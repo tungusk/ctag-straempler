@@ -108,8 +108,13 @@ static bool ac_clock_16(double *pos, double *inc)
     if (clock_core_src() == CLK_SRC_OFF || !c->clk.locked || pf < 8.0f || ppb <= 0) return false;
     float fr = (float)c->clk.since / pf;
     if (fr > 1.0f) fr = 1.0f;
-    *pos = ((double)(int32_t)(clock_core_pulses() - ac.pulse0) + (double)fr) * 4.0 / (double)ppb;
-    *inc = 4.0 / ((double)pf * (double)ppb);
+    // (2026-12-13: the two double divisions here ran every block, in both sequencers, and a double divide is
+    //  software on this CPU. They depend only on the pulse length and pulses per beat, so they are kept until
+    //  one of those changes: a pulse at most, never for the internal clock.)
+    static float s_pf, s_ppb; static double s_k, s_inc;
+    if (pf != s_pf || ppb != s_ppb) { s_pf = pf; s_ppb = ppb; s_k = 4.0 / (double)ppb; s_inc = 4.0 / ((double)pf * (double)ppb); }
+    *pos = ((double)(int32_t)(clock_core_pulses() - ac.pulse0) + (double)fr) * s_k;
+    *inc = s_inc;
     return true;
 }
 
@@ -309,7 +314,7 @@ void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
     for (int f = 0; f < N; f++) ev[f] = -1;
     double pos, inc;
     if (ac.run && ac_clock_16(&pos, &inc)) {
-        ac.step_frames = (int)(1.0 / inc);
+        { static double s_for; static int s_sf; if (inc != s_for) { s_for = inc; s_sf = (int)(1.0 / inc); } ac.step_frames = s_sf; }
         if (!ac.have_idx) {
             if (ac.rebar) {                              // a restart: let go of what is held, and the step under the press plays now
                 for (int v = 0; v < AC_VOICES; v++) { v_all_off(v); ac.sounding[v] = false; ac.off_in[v] = 0; }
