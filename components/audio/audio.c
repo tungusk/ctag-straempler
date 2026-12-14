@@ -647,6 +647,9 @@ volatile uint32_t g_audio_ovh[5];
 // the loop is running late and the I2S ring is replaying stale buffers (2026-12-10).
 static volatile uint32_t s_audio_blocks;
 uint32_t audio_blocks(void) { return s_audio_blocks; }
+static volatile audio_underrun_t s_und;
+void audio_underruns(audio_underrun_t *out) { *out = s_und; }
+#define AUDIO_PREFILL 11
 #define OVH(i, d) g_audio_ovh[i] += ((int32_t)((uint32_t)(d) * 256u) - (int32_t)g_audio_ovh[i]) / 256
 static void audio_task(void *pvParams)
 {
@@ -654,6 +657,14 @@ static void audio_task(void *pvParams)
     size_t nb;
     uint16_t ctrlData[8];
     machine_io_t io = {0};
+
+    // PRE-FILL THE OUTPUT (2026-12-13). The loop is paced by the INPUT: it reads a block, makes one, writes one, so
+    // the output buffer holds only what was in it when the loop began, plus whatever past stalls have left there,
+    // and that is all the lateness the loop can ever absorb. Started empty, a pass a millisecond late was an
+    // underrun (a click) however deep the buffer was configured. Eleven blocks of silence first: 8 ms in hand
+    // from the first block, for 8 ms of output latency (the buffer holds twelve).
+    memset(out, 0, sizeof(out));
+    for (int i = 0; i < AUDIO_PREFILL; i++) i2s_write(I2S_NUM_0, out, BUF_SZ * 4, &nb, portMAX_DELAY);
 
     for (;;)
     {
@@ -806,7 +817,30 @@ static void audio_task(void *pvParams)
         }
         int64_t ov3 = esp_timer_get_time();
         i2s_write(I2S_NUM_0, out, BUF_SZ * 4, &nb, portMAX_DELAY);
-        OVH(0, ov1 - ov0); OVH(1, ov2 > ov1 ? 0 : 0); OVH(3, ov3 - ov2); OVH(4, esp_timer_get_time() - ov3);
+        const int64_t ov4 = esp_timer_get_time();
+        OVH(0, ov1 - ov0); OVH(1, ov2 > ov1 ? 0 : 0); OVH(3, ov3 - ov2); OVH(4, ov4 - ov3);
+        {   // the underrun recorder (audio.h)
+            // (slack in 1/8 us. A pass earns 726.5 us, a hair over the true 725.62: the codec's clock and this one differ
+            //  by some ppm, and at exactly a block the model drained in seconds and counted 795 underruns in 45 s that were not)
+            // The model: `have` is what the output holds, `room` the most it can (what the loop started with, grown
+            // by every underrun since: silence played while the input piled up, which then comes through as extra fill).
+            enum { SLK_MAX = 8700 * 8 };
+            static int32_t s_room = AUDIO_PREFILL * 5805, s_slack = AUDIO_PREFILL * 5805; static int64_t s_pass0; static uint32_t s_mx[4];
+            const uint32_t sg[4] = { (uint32_t)(ov1 - ov0), (uint32_t)(ov2 - ov1), (uint32_t)(ov3 - ov2), (uint32_t)(ov4 - ov3) };
+            for (int i = 0; i < 4; i++) if (sg[i] > s_mx[i]) s_mx[i] = sg[i];
+            if (s_pass0) {
+                s_slack += 5812 - 8 * (int32_t)(ov0 - s_pass0);
+                if (s_slack >= s_room) { s_slack = s_room; for (int i = 0; i < 4; i++) s_mx[i] = sg[i]; }
+                else if (s_slack < 0) {
+                    s_und.n++; s_und.us += (uint32_t)(-s_slack / 8); s_und.at_ms = (uint32_t)(ov0 / 1000);
+                    for (int i = 0; i < 4; i++) { s_und.seg[i] = s_mx[i]; s_mx[i] = 0; }
+                    s_room -= s_slack; if (s_room > SLK_MAX) s_room = SLK_MAX;
+                    s_slack = 0;
+                }
+            }
+            s_und.room_us = (uint32_t)(s_room / 8); s_und.have_us = (uint32_t)(s_slack / 8);
+            s_pass0 = ov0;
+        }
     }
 }
 

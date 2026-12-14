@@ -1423,16 +1423,20 @@ static esp_err_t status_get_handler(httpd_req_t *req)
     // the CORE clock: source, lock, BEAT tempo, ppq, fallback, accepted pulses
     // (the Remote tab's CLOCK card readout; bench scripts read it here too)
     const clockin_t *cc = clock_core();
-    char clk[176];
+    char clk[320];
     // blk/tms: blocks completed and the ms clock they were read at. (blk2-blk1)/(tms2-tms1)*1000
     // = blocks a second; under 1378.1 the audio loop is running late
     snprintf(clk, sizeof(clk), ",\"blk\":%u,\"tms\":%u,\"clk\":{\"src\":%d,\"lock\":%d,\"bpm\":%.2f,\"ppq\":%d,\"fb\":%d,\"pulses\":%u}",
              (unsigned)audio_blocks(), (unsigned)(esp_timer_get_time() / 1000),
              clock_core_src(), cc->clk.locked ? 1 : 0, (double)clock_core_beat_bpm(),
              (int)(cc->ppb + 0.5f), clock_core_fallback() ? 1 : 0, (unsigned)clock_core_pulses());
+    {   audio_underrun_t u; audio_underruns(&u);
+        const size_t k = strlen(clk);
+        snprintf(clk + k, sizeof(clk) - k, ",\"und\":{\"n\":%u,\"us\":%u,\"at\":%u,\"room\":%u,\"have\":%u,\"seg\":[%u,%u,%u,%u]}",
+                 (unsigned)u.n, (unsigned)u.us, (unsigned)u.at_ms, (unsigned)u.room_us, (unsigned)u.have_us, (unsigned)u.seg[0], (unsigned)u.seg[1], (unsigned)u.seg[2], (unsigned)u.seg[3]); }
 
     // build compact JSON by hand to avoid cJSON overhead in hot path
-    char buf[940];
+    char buf[1100];
     int n = snprintf(buf, sizeof(buf),
         "{\"machine\":\"%s\",\"caps\":%u,\"recording\":%s,\"v0\":\"%s\",\"v1\":\"%s\","
         "\"cv\":[%u,%u,%u,%u,%u,%u,%u,%u],\"trig\":%u,"

@@ -149,3 +149,10 @@ const char *audio_icepush_err(void);   // last error ("" if none)
 uint32_t audio_icepush_retries(void);
 // audio blocks completed since boot (on time = 1378.1 a second) — the only meter that shows an overrun
 uint32_t audio_blocks(void);
+// THE UNDERRUN RECORDER (2026-12-13). A model of the output buffer's slack, kept by the audio loop itself: every pass
+// that takes longer than a block spends slack, a faster one earns it back, and when it runs out that is an underrun
+// (heard as a click or crunch). n / us: how many since boot and how much audio they cost. seg[4]: the longest each
+// part of a pass took in the run-up to the LAST underrun, us: [0] control + codec, [1] waiting to read, [2] the
+// machine and the taps, [3] waiting to write. Sticky: reading it clears nothing.
+typedef struct { uint32_t n, us, seg[4], at_ms, room_us, have_us; } audio_underrun_t;   // room / have: the model's output slack, most and now
+void audio_underruns(audio_underrun_t *out);
