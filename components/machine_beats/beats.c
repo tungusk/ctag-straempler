@@ -248,7 +248,7 @@ static inline void bt_render(int kit, float *l, float *r, float *rev, float *dly
 // One block of the drum machine into l/r (float, int16 scale, before any FX).
 // tr1: TR1 is this engine's run/stop. knobs: K5..K8 belong to it this block (a
 // host that shares the panel between engines passes false while another has it).
-void bt_engine_block(float *l, float *r, const machine_io_t *io, bool tr1, bool knobs)
+MACHINE_HOT void bt_engine_block(float *l, float *r, const machine_io_t *io, bool tr1, bool knobs)
 {
     enum { N = MACHINE_BLOCK / 2 };
     memset(l, 0, N * sizeof(float)); memset(r, 0, N * sizeof(float));

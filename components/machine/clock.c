@@ -1,6 +1,7 @@
 #include <math.h>
 #include "clock.h"
 #include "beatlisten.h"
+#include "machine.h"
 
 // ---- shared clock-source selection (the looper's clock_level, generalized) ----
 // Trigs are active-low: a pulse pulls the line low, mapped to the "high" state.
@@ -66,7 +67,7 @@ void clock_reset(beatclock_t *c)
     c->since_raw = 0;
 }
 
-bool clock_tick(beatclock_t *c, uint16_t cv)
+MACHINE_HOT bool clock_tick(beatclock_t *c, uint16_t cv)
 {
     bool edge = false;
     c->since++;
@@ -224,7 +225,7 @@ void clockin_reset(clockin_t *ci, float ppb)
     clockin_set_ppb(ci, ppb);
 }
 
-bool clockin_block(clockin_t *ci, uint16_t cv, int frames)
+MACHINE_HOT bool clockin_block(clockin_t *ci, uint16_t cv, int frames)
 {
     // floor tracker: dips follow instantly, drift back up slowly
     if ((int)cv < ci->base) ci->base = cv;
@@ -324,7 +325,7 @@ static float cc_gen_bpm(void)
     return (s_cc.fallback && s_cc.last_ext_bpm >= 30.0f && s_cc.last_ext_bpm <= 300.0f) ? s_cc.last_ext_bpm : s_cc.int_bpm;
 }
 
-float clock_core_pulse_frames(void)
+MACHINE_HOT float clock_core_pulse_frames(void)
 {
     cc_ensure();
     if (!s_cc.ci.clk.locked) return 0.0f;
@@ -345,7 +346,7 @@ bool  clock_core_fallback(void)        { return s_cc.fallback; }
 // audio blocks: a true 120.000 reads 120.185 (tape_lock_test, 2026-12-09). The
 // long-run pulse length is sub-frame exact, so the beat tempo every machine reads
 // (displays, LFO and FX sync, take stamps) is built from that when it exists.
-float clock_core_beat_bpm(void)
+MACHINE_HOT float clock_core_beat_bpm(void)
 {
     cc_ensure();
     float pf = clock_core_pulse_frames(), ppb = clockin_ppb_eff(&s_cc.ci);
@@ -416,7 +417,7 @@ static uint16_t cc_int_level(int frames)
     return (s_cc.int_ph < period / 2) ? 4095 : 0;
 }
 
-void clock_core_block(const machine_io_t *io, int frames)
+MACHINE_HOT void clock_core_block(const machine_io_t *io, int frames)
 {
     cc_ensure();
     uint16_t level;

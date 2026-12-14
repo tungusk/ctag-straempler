@@ -185,3 +185,20 @@ bool machine_state_dirty_consume(void);   // read-and-clear (UI side)
 // boot order of WiFi vs. machine start doesn't matter. The server uses it
 // to (un)register the machine's web_uris.
 void machine_set_web_cb(void (*cb)(const machine_t *m));
+
+// PER-BLOCK CODE THAT MUST NOT RUN FROM FLASH (2026-12-14). Flash code and the PSRAM share one 32 KB cache, so a
+// machine that reads samples evicts its own sequencer and control code, which is then fetched again from flash on
+// most blocks. Measured in Groove: the drum sequencer 35 us a block for a few comparisons, the 303's control code
+// 19-27, the knobs 45; with these functions in IRAM 13, 9 and 28, the loop 370-560 us where it had been 580-790,
+// and no audio lost in eight minutes where 1.2 s had been.
+// IRAM only has the room (12 KB) when the PSRAM cache workaround is off, which needs CONFIG_ESP32_REV_MIN_3 (the
+// workaround's libc alone is 12 KB of IRAM). A build for older chips keeps this code in flash and is slower.
+#if defined(ESP_PLATFORM)
+#include "sdkconfig.h"
+#endif
+#if defined(ESP_PLATFORM) && !defined(CONFIG_SPIRAM_CACHE_WORKAROUND)
+#include "esp_attr.h"
+#define MACHINE_HOT IRAM_ATTR
+#else
+#define MACHINE_HOT
+#endif

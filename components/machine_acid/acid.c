@@ -222,7 +222,7 @@ static void ac_fire(int v, int step)
 
 // One block of both lines into mix (float, int16 scale, mono). tr1: TR1 is this
 // engine's run/stop. knobs: the panel knobs belong to it this block.
-void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
+MACHINE_HOT void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs)
 {
     enum { N = MACHINE_BLOCK / 2 };
     memset(mix, 0, N * sizeof(float));
