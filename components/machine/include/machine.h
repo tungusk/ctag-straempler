@@ -193,12 +193,4 @@ void machine_set_web_cb(void (*cb)(const machine_t *m));
 // and no audio lost in eight minutes where 1.2 s had been.
 // IRAM only has the room (12 KB) when the PSRAM cache workaround is off, which needs CONFIG_ESP32_REV_MIN_3 (the
 // workaround's libc alone is 12 KB of IRAM). A build for older chips keeps this code in flash and is slower.
-#if defined(ESP_PLATFORM)
-#include "sdkconfig.h"
-#endif
-#if defined(ESP_PLATFORM) && !defined(CONFIG_SPIRAM_CACHE_WORKAROUND)
-#include "esp_attr.h"
-#define MACHINE_HOT IRAM_ATTR
-#else
-#define MACHINE_HOT
-#endif
+#include "hot_attr.h"

@@ -1,4 +1,5 @@
 // fxrack — shared curated FX slot rack. See fxrack.h.
+#include "hot_attr.h"
 #include <math.h>
 #include "fxrack.h"
 #include "fxchain.h"
@@ -156,7 +157,7 @@ static void stage_meter(int st, const float *fb, int frames)
     audio_fx_report(st, (int)(pk * 100.0f / 32767.0f), (int)(jp * 100.0f / 32767.0f));
 }
 
-static void run_gen_slots(const fxrack_t *rk, float *fb, int frames)
+MACHINE_HOT static void run_gen_slots(const fxrack_t *rk, float *fb, int frames)
 {
     stage_meter(FXST_IN, fb, frames);
     for (int s = 0; s < FX_NSLOT_GEN; s++) {
@@ -195,7 +196,7 @@ static void run_gen_slots(const fxrack_t *rk, float *fb, int frames)
     }
 }
 
-void fxrack_process_i32(const fxrack_t *rk, int32_t *out, int frames)
+MACHINE_HOT void fxrack_process_i32(const fxrack_t *rk, int32_t *out, int frames)
 {
     float fb[FX_SCRATCH_N];
     fx_unpack_i32(out, fb, frames * 2);
@@ -208,7 +209,7 @@ void fxrack_process_i32(const fxrack_t *rk, int32_t *out, int frames)
     fx_pack_softclip(fb, out, frames * 2);
 }
 
-void fxrack_process_gen_i32(const fxrack_t *rk, int32_t *out, int frames)
+MACHINE_HOT void fxrack_process_gen_i32(const fxrack_t *rk, int32_t *out, int frames)
 {
     float fb[FX_SCRATCH_N];
     fx_unpack_i32(out, fb, frames * 2);

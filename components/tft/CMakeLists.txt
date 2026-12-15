@@ -9,3 +9,6 @@ idf_component_register(SRCS ${SRC_FILES}
 
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-unused-function -Wno-unused-but-set-variable -Wno-unused-variable)
 
+
+# the library's IRAM_ATTRs off: see tft_noiram.h
+target_compile_options(${COMPONENT_LIB} PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/tft_noiram.h)

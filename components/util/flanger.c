@@ -4,6 +4,7 @@
 // ~11 ms; the swept tap is fed back and mixed with the dry signal equal-power.
 // Interpolated read makes the sweep smooth (an integer tap would zipper).
 
+#include "hot_attr.h"
 #include <string.h>
 #include <math.h>
 #include "esp_heap_caps.h"
@@ -63,7 +64,7 @@ void flanger_clear(flanger_t *g)
     g->lpL = g->lpR = 0.0f;
 }
 
-void flanger_block_f(flanger_t *g, float *buf, int frames)
+MACHINE_HOT void flanger_block_f(flanger_t *g, float *buf, int frames)
 {
     if (!g->bufL) return;
     const int cap = g->cap;

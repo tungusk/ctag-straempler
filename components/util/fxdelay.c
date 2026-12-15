@@ -9,6 +9,7 @@
 // cost_us: EMA of process time, us per 64-frame block (1450 us = 100% of the
 // audio tick) — same instrumentation contract as reverb, for a live cost meter.
 
+#include "hot_attr.h"
 #include <string.h>
 #include <math.h>
 #include "esp_heap_caps.h"
@@ -111,7 +112,7 @@ void fxdelay_set_damp(fxdelay_t *d, float d01)
 
 void fxdelay_set_pingpong(fxdelay_t *d, bool on) { d->pingpong = on; }
 
-void fxdelay_block_f(fxdelay_t *d, float *buf, int frames)
+MACHINE_HOT void fxdelay_block_f(fxdelay_t *d, float *buf, int frames)
 {
     if (!d->bufL) { d->cost_us = 0; return; }
     int64_t t0 = esp_timer_get_time();

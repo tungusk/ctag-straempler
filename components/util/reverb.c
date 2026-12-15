@@ -7,6 +7,7 @@
 // rv->cost_us (EMA, us per 64-frame block; 1450 us = 100% of the audio tick).
 // No tank modulation in v1 — add the classic ±8-sample excursion later if the
 // tail reads metallic on hardware.
+#include "hot_attr.h"
 #include <string.h>
 #include <math.h>
 #include "esp_heap_caps.h"
@@ -581,7 +582,7 @@ void reverb_send_i32(reverb_t *rv, int32_t *dry, const int16_t *send, int frames
     audio_rv_cost(rv->cost_us);
 }
 
-void reverb_block_f(reverb_t *rv, float *buf, int frames)
+MACHINE_HOT void reverb_block_f(reverb_t *rv, float *buf, int frames)
 {
     if (!rv->slab) { rv->cost_us = 0; return; }
     // flushing after a NaN: pass DRY (buf is already the dry signal) and chip
