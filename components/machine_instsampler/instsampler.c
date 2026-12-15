@@ -483,7 +483,8 @@ static void keys_stop(void)
     flanger_free(&inst.flg);
 }
 
-static void keys_process(int32_t out[MACHINE_BLOCK],
+// (in IRAM, 12-14: from flash it cost 40-60 us a block more in the build without the PSRAM workaround; see machine.h)
+MACHINE_HOT static void keys_process(int32_t out[MACHINE_BLOCK],
                          const int32_t in[MACHINE_BLOCK],
                          const machine_io_t *io)
 {
