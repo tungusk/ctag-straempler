@@ -1759,7 +1759,7 @@ static esp_err_t sysinfo_get_handler(httpd_req_t *req)
              "\"iram\":{\"free\":%u,\"big\":%u},"
              "\"uptime\":%u,\"reset\":\"%s\","
              "\"tft\":{\"clk\":%u,\"shadow\":%d,\"gramrd\":%d,\"ev\":%u,\"worst\":%u,\"wev\":%d,"
-             "\"tick\":%u,\"tickw\":%u,\"avg\":%u,\"n\":%u},"
+             "\"tick\":%u,\"tickw\":%u,\"avg\":%u,\"n\":%u,\"vfy\":[%u,%u]},"
              "\"time\":%ld,\"tz\":%d,\"machines\":[%s]}",
              ip, (unsigned long long)freeb, (unsigned long long)totb,
              s_remote_on ? 1 : 0, rest_weblock_active() ? 1 : 0,
@@ -1769,6 +1769,7 @@ static esp_err_t sysinfo_get_handler(httpd_req_t *req)
              (unsigned)(spi_lobo_get_speed(disp_spi) / 1000000u), tft_shadow ? 1 : 0, s_gram_rd,
              (unsigned)ui_tft_stat(0), (unsigned)ui_tft_stat(1), (int)ui_tft_stat(6),
              (unsigned)ui_tft_stat(2), (unsigned)ui_tft_stat(3), (unsigned)ui_tft_stat(5), (unsigned)ui_tft_stat(4),
+             (unsigned)disp_vfy_n, (unsigned)disp_vfy_bad,
              (long)time(NULL), tzs, machines);
     send_json(req, buf);
     return ESP_OK;

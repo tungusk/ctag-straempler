@@ -1,4 +1,5 @@
 #pragma once
+#include <stdint.h>
 
 // Global TFT/display access lock.
 //
@@ -25,3 +26,8 @@
 void disp_lock_init(void);   // create the mutex; call once before the UI task
 void disp_lock_take(void);   // block until the display bus is ours
 void disp_lock_give(void);   // release the display bus
+
+// Write-then-verify counters for band blits that read their first pixels back
+// (Tape's waveform, 2026-12-15): bands checked, bands that came back wrong and
+// were sent again. Reported in /sysinfo tft.vfy.
+extern volatile uint32_t disp_vfy_n, disp_vfy_bad;

@@ -25,3 +25,5 @@ void disp_lock_give(void)
     if (s_disp_mutex != NULL)
         xSemaphoreGiveRecursive(s_disp_mutex);
 }
+
+volatile uint32_t disp_vfy_n = 0, disp_vfy_bad = 0;

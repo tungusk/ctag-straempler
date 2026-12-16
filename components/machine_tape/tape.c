@@ -494,19 +494,21 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     tp.mx_win = cvmtx_val(&tp.mtx, cvm, TPM_WIN);   // ABS Window is win_move above
     tp.mx_lvl = TP_MX(TPM_LVL);
     tp.mx_cut = cvmtx_val(&tp.mtx, cvm, TPM_CUT);   // ABS Cutoff is the base above
-    {   // Length: centre = the loop as cropped. A tape with a tempo steps in
-        // halvings and doublings (down to 1/256, up to the end of the tape) so
-        // the loop stays a musical division; a free tape sweeps smoothly.
+    {   // Length: the whole travel shortens. Top of the range = the loop as
+        // cropped, bottom = 1/256 of it. A tape with a tempo steps in halvings
+        // so the loop stays a musical division; a free tape sweeps smoothly.
+        // (An offset entry shortens by its depth, either polarity.)
         static int8_t lstep = 0;
-        float lv = TP_MX(TPM_LEN), mul;
+        float dn = cvmtx_abs(&tp.mtx, TPM_LEN, &kk) ? (1.0f - kk) * 8.4f - 0.4f     // a little flat at the top
+                                                    : fabsf(cvmtx_val(&tp.mtx, cvm, TPM_LEN)) * 8.0f;
+        if (dn < 0.0f) dn = 0.0f; else if (dn > 8.0f) dn = 8.0f;
+        float mul;
         if (tp.sync && tp.tape_bf > 0.0f) {
-            float t = lv * (lv < 0.0f ? 8.0f : 4.0f);     // 8 halvings down, 4 doublings up
-            if (fabsf(t - (float)lstep) > 0.65f) lstep = (int8_t)lrintf(t);
-            mul = ldexpf(1.0f, lstep);
+            if (fabsf(dn - (float)lstep) > 0.65f) lstep = (int8_t)lrintf(dn);
+            mul = ldexpf(1.0f, -lstep);
         } else {
             lstep = 0;
-            float a = fabsf(lv) - 0.04f;                 // flat spot at centre
-            mul = a <= 0.0f ? 1.0f : powf(2.0f, lv < 0.0f ? -8.0f * a : 4.0f * a);
+            mul = dn <= 0.0f ? 1.0f : powf(2.0f, -dn);
         }
         tp.len_mul = mul;
     }

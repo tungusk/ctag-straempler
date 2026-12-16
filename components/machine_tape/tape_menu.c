@@ -23,6 +23,7 @@
 #include "tape_priv.h"
 #include "clock_ui.h"
 #include "ui_call.h"
+#include "disp_lock.h"
 
 static const color_t WF_DIM   = {70, 70, 80};     // outside the crop
 static const color_t CROP_COL = {70, 200, 235};   // crop edge ticks (cyan)
@@ -356,9 +357,30 @@ static bool draw_wave_blit(void)
                 row[c] = px;
             }
         }
-        if (disp_select() != ESP_OK) break;
-        send_data(x0, y0 + r0, x0 + wcols - 1, y0 + r0 + rows - 1, (uint32_t)(wcols * rows), buf);
-        disp_deselect();
+        // Send, then read the band's first pixels back off the panel. Now and
+        // then a band arrives with stale bytes ahead of it (a red or blue bar
+        // across a green waveform, 2026-12-15); a band that reads back wrong is
+        // sent again. s_rb: -1 untried, 1 this panel reads back, 0 it does not.
+        static int8_t s_rb = -1;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            if (disp_select() != ESP_OK) break;
+            send_data(x0, y0 + r0, x0 + wcols - 1, y0 + r0 + rows - 1, (uint32_t)(wcols * rows), buf);
+            disp_deselect();
+            if (s_rb == 0) break;
+            enum { VN = 16 };
+            uint8_t rd[VN * 3 + 1];
+            if (read_data(x0, y0 + r0, x0 + VN - 1, y0 + r0, VN, rd, 1) != ESP_OK) { s_rb = 0; break; }
+            bool same = true;
+            for (int i = 0; i < VN && same; i++)
+                same = !(((rd[1 + i * 3] ^ buf[i].r) | (rd[2 + i * 3] ^ buf[i].g) | (rd[3 + i * 3] ^ buf[i].b)) & 0xFC);
+            if (s_rb < 0) {                       // first band ever: does this panel read back at all?
+                if (same) s_rb = 1; else if (attempt == 2) s_rb = 0;
+                if (same) break; else continue;
+            }
+            disp_vfy_n++;
+            if (same) break;
+            disp_vfy_bad++;
+        }
     }
     free(buf); free(desc);
     return true;
