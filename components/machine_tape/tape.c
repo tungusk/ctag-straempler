@@ -495,18 +495,18 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     tp.mx_lvl = TP_MX(TPM_LVL);
     tp.mx_cut = cvmtx_val(&tp.mtx, cvm, TPM_CUT);   // ABS Cutoff is the base above
     {   // Length: centre = the loop as cropped. A tape with a tempo steps in
-        // halvings and doublings (down to 1/16, up to the end of the tape) so
+        // halvings and doublings (down to 1/256, up to the end of the tape) so
         // the loop stays a musical division; a free tape sweeps smoothly.
         static int8_t lstep = 0;
         float lv = TP_MX(TPM_LEN), mul;
         if (tp.sync && tp.tape_bf > 0.0f) {
-            float t = lv * 4.0f;
+            float t = lv * (lv < 0.0f ? 8.0f : 4.0f);     // 8 halvings down, 4 doublings up
             if (fabsf(t - (float)lstep) > 0.65f) lstep = (int8_t)lrintf(t);
             mul = ldexpf(1.0f, lstep);
         } else {
             lstep = 0;
             float a = fabsf(lv) - 0.04f;                 // flat spot at centre
-            mul = a <= 0.0f ? 1.0f : powf(2.0f, 4.0f * (lv < 0.0f ? -a : a));
+            mul = a <= 0.0f ? 1.0f : powf(2.0f, lv < 0.0f ? -8.0f * a : 4.0f * a);
         }
         tp.len_mul = mul;
     }
