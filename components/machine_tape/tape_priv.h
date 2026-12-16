@@ -159,6 +159,7 @@ typedef struct {
     int8_t   tr_rec;                  // record punch gate, 8 / 9 (preset "rtr", default TR2)
     float    win_move;                // K5: -1..1 window shift (0 at noon)
     float    spd_k;                   // K8: 0..1 speed knob (0.5 = noon = straight); performance-only
+    volatile float len_mul;           // Length destination: the window's length times this (1 = as cropped)
     float    spd_user;                // the speed multiple it asks for, glided (1 = straight)
     // clipboard
     tp_bank_t clip;                   // PSRAM banks, lazy
@@ -252,6 +253,7 @@ enum { TPM_IN = 0, TPM_OUT, TPM_WIN, TPM_LVL, TPM_CUT,
        TPM_FX1A, TPM_FX1B, TPM_FX2A, TPM_FX2B, TPM_RVMX,
        TPM_RES,   // appended 2026-09-08 (K7's home) — after RVMX so old mxs indices hold
        TPM_SPD,   // appended 2026-12-15 (K8's home): tape speed
+       TPM_LEN,   // appended 2026-12-15: loop length, from the loop start (CV3 by default)
        TPM_N };
 
 // labels are LIVE (the FX rows rename with the slot's effect): tape.c owns the

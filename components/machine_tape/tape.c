@@ -138,6 +138,7 @@ void tape_eff_window(uint32_t *in, uint32_t *out)
     i += mov + (long)(tp.mx_in  * (float)tp.len);
     o += mov + (long)(tp.mx_out * (float)tp.len);
     long w = o - i;
+    if (tp.len_mul != 1.0f) w = (long)((float)w * tp.len_mul);   // Length: from the start, the end moves
     if (w < 64) w = 64;
     if (i < 0) i = 0;
     if (i > (long)tp.len - 64) i = (long)tp.len - 64;
@@ -493,6 +494,22 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     tp.mx_win = cvmtx_val(&tp.mtx, cvm, TPM_WIN);   // ABS Window is win_move above
     tp.mx_lvl = TP_MX(TPM_LVL);
     tp.mx_cut = cvmtx_val(&tp.mtx, cvm, TPM_CUT);   // ABS Cutoff is the base above
+    {   // Length: centre = the loop as cropped. A tape with a tempo steps in
+        // halvings and doublings (down to 1/16, up to the end of the tape) so
+        // the loop stays a musical division; a free tape sweeps smoothly.
+        static int8_t lstep = 0;
+        float lv = TP_MX(TPM_LEN), mul;
+        if (tp.sync && tp.tape_bf > 0.0f) {
+            float t = lv * 4.0f;
+            if (fabsf(t - (float)lstep) > 0.65f) lstep = (int8_t)lrintf(t);
+            mul = ldexpf(1.0f, lstep);
+        } else {
+            lstep = 0;
+            float a = fabsf(lv) - 0.04f;                 // flat spot at centre
+            mul = a <= 0.0f ? 1.0f : powf(2.0f, 4.0f * (lv < 0.0f ? -a : a));
+        }
+        tp.len_mul = mul;
+    }
     float mx_spd = cvmtx_val(&tp.mtx, cvm, TPM_SPD); // an offset source: +-1 = an octave either way
     // FX param modulation: hand the rack its per-slot offsets (applied inside
     // fxrack_process around each stage; base values stay menu/preset-clean)
@@ -1564,10 +1581,10 @@ const char *tape_mtx_labels[TPM_N] = { "Crop In", "Crop Out", "Window",
                                        "Level", "Cutoff",
                                        "FX1 (off)", "FX1 (off)",
                                        "FX2 (off)", "FX2 (off)", "Rev Mix",
-                                       "Reso", "Speed" };
+                                       "Reso", "Speed", "Length" };
 // the panel knobs as ABSOLUTE matrix entries: K5 window move, K6 cutoff,
 // K7 reso, K8 tape speed (CV5..8 = 4..7). Drive stays Setup-only (Arlo 2026-07-25).
-const int8_t tape_mtx_defaults[TPM_N] = { -1, -1, 4, -1, 5, -1, -1, -1, -1, -1, 6, 7 };
+const int8_t tape_mtx_defaults[TPM_N] = { -1, -1, 4, -1, 5, -1, -1, -1, -1, -1, 6, 7, 2 };
 
 void tape_mtx_refresh_labels(void)
 {
@@ -1604,8 +1621,8 @@ static esp_err_t tape_start(void)
     tp_rk = (fxrack_t){ .od = &tp.od, .flg = &tp.flg, .trem = &tp.trem, .dly = &tp.dly,
                         .filt = &tp.filt, .band = &tp.band, .rv = &tp.rv, .slot = tp.fx_slot, .no_filter = true };
     cvmtx_init(&tp.mtx, (const char *const *)tape_mtx_labels, TPM_N, tape_mtx_defaults);
-    tp.mtx.nodirty = (1u << TPM_WIN) | (1u << TPM_SPD);   // K5 window move and K8 speed are performance-only, never autosaved
-    tp.spd_k = 0.5f; tp.spd_user = 1.0f;
+    tp.mtx.nodirty = (1u << TPM_WIN) | (1u << TPM_SPD) | (1u << TPM_LEN);   // K5 window move and K8 speed are performance-only, never autosaved
+    tp.len_mul = 1.0f; tp.spd_k = 0.5f; tp.spd_user = 1.0f;
     if (bank_alloc(&tp.tape, TP_LEN_SECS[tp.len_sel] * TP_RATE) < 0) {
         ESP_LOGE(TAG, "tape bank alloc failed");
         return ESP_ERR_NO_MEM;
