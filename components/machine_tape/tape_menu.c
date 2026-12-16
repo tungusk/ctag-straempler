@@ -22,6 +22,7 @@
 #include "sample_ram.h"
 #include "tape_priv.h"
 #include "clock_ui.h"
+#include "ui_call.h"
 
 static const color_t WF_DIM   = {70, 70, 80};     // outside the crop
 static const color_t CROP_COL = {70, 200, 235};   // crop edge ticks (cyan)
@@ -90,7 +91,8 @@ static uint32_t s_wave_len = 0;       // len at last wave draw (record growth)
 
 // view spans the RECORDED length (zoom to content), not the full capacity — a
 // short take fills the bar instead of being a sliver on a 30 s tape.
-static uint32_t tape_view_span(void) { return tp.len ? tp.len : tp.cap; }
+// (tape_view_span() lives in tape.c: a take being recorded grows across a span
+// that doubles, so it can be drawn as it arrives)
 static int frame_x(uint32_t fr)
 {
     uint32_t span = tape_view_span();
@@ -175,6 +177,10 @@ static void draw_header_status(void)
     _bg = TFT_BLACK; CLEAR_RECT(0, 0, _width, HDR_A_H);
     TFT_setFont(DEF_SMALL_FONT, NULL);
     _fg = (color_t){150, 155, 172}; TFT_print("Tape", 6, 2);
+    if (fabsf(tp.spd_user - 1.0f) > 0.004f) {        // K8 off noon: say how fast the tape runs
+        char sp[12]; snprintf(sp, sizeof(sp), "x%.2f", tp.spd_user);
+        _fg = (color_t){235, 190, 60}; TFT_print(sp, 6 + TFT_getStringWidth("Tape") + 10, 2);
+    }
     draw_status_fields(true, true);
 }
 
@@ -270,7 +276,7 @@ static bool wave_col_desc(int x, wcol_t *d)
     // column -> frame (via the zoomed view span) -> cap-binned peak index, so the
     // waveform lines up with the crop/playhead (peaks are binned over tp.cap).
     long fr = (long)((uint64_t)(x - W_X) * tape_view_span() / W_W);
-    int pi = tp.cap ? (int)((uint64_t)fr * TP_PEAKS / tp.cap) : 0;
+    int pi = tp.peak_span ? (int)((uint64_t)fr * TP_PEAKS / tp.peak_span) : -1;
     if (pi >= 0 && pi < TP_PEAKS && tp.peaks[pi]) {
         int ph = tp.peaks[pi] * (h / 2 - 2) / 255;
         if (ph < 1) ph = 1;
@@ -576,7 +582,8 @@ static unsigned head_sig(void)          // state word + bpm/clock fields (colour
 {
     return (tp.playing ? 1u : 0u) + (tp.recording ? 2u : 0u)
          + (tp.play_cue ? 1u << 20 : 0u) + (tp.locked_now ? 1u << 21 : 0u)
-         + (unsigned)tp.disp_bpm * 8u + (tp.disp_clk ? 4u : 0u) + (tp.follow_now ? 1u << 22 : 0u) + ((unsigned)tp.rec_dest << 16);
+         + (unsigned)tp.disp_bpm * 8u + (tp.disp_clk ? 4u : 0u) + (tp.follow_now ? 1u << 22 : 0u) + ((unsigned)tp.rec_dest << 16)
+         + ((unsigned)(tp.spd_user * 25.0f + 0.5f) << 24);      // the speed readout, in steps of 0.04
 }
 // position at 0.1 s resolution so the readout visibly counts while rolling
 static unsigned pos_sig(void) { return (unsigned)((float)tp.pos * 10.0f / TP_RATE); }
@@ -616,6 +623,39 @@ static void main_full_redraw(void)
     draw_playhead();
     redraw_strip(); s_sig_crop = crop_sig();
     s_skip_clear = false;
+}
+
+// Every FAST tick: keep the strip in step with the tape. A full repaint only
+// when the view or the transport state changed; otherwise a take being recorded
+// gains the columns that arrived since the last tick, and an overdub repaints
+// the stretch the head has just written.
+static void wave_follow(void)
+{
+    static uint32_t ovr_from = UINT32_MAX;
+    int st = tp.recording ? 2 : tp.playing ? 1 : 0;
+    if (tp.rec_dest != TPD_TAPE) { s_last_state = st; return; }
+    if (tp.len && tape_view_span() != tp.peak_span) {
+        tape_rebuild_peaks(true);
+        draw_wave(); redraw_strip(); s_last_state = st;
+    } else if (st != s_last_state) {                  // state changed -> recolour the waveform
+        draw_wave(); redraw_strip(); s_last_state = st;
+    } else if (tp.recording && tp.rec_extend && tp.len != s_wave_len) {
+        uint32_t old = s_wave_len;
+        tape_rebuild_peaks(false);
+        int xa = frame_x(old) - 1, xb = frame_x(tp.len);
+        if (xa < W_X) xa = W_X;
+        for (int x = xa; x <= xb && x < W_X + W_W; x++) wave_col(x);
+        s_wave_len = tp.len;
+    }
+    bool ovr = tp.recording && !tp.rec_extend && tp.len;
+    if (ovr || ovr_from != UINT32_MAX) {
+        uint32_t p = (uint32_t)tp.pos;
+        if (ovr_from != UINT32_MAX && p > ovr_from) {
+            tape_peaks_refresh(ovr_from, p);
+            for (int x = frame_x(ovr_from), xb = frame_x(p); x <= xb && x < W_X + W_W; x++) wave_col(x);
+        }
+        ovr_from = ovr ? p : UINT32_MAX;
+    }
 }
 
 // ---- crop-point edit (only while a crop element is grabbed) --------------------
@@ -724,6 +764,8 @@ static int tape_main_handler(int it_id, int event, void *ev_data)
             tape_autosave_kick();
             tape_drop_adopt_kick();          // finish a crop once its file is closed
             tape_card_service();
+            ui_fast_tick_request(40);        // this page animates: ~25 frames a second while it is up
+            wave_follow();
             unsigned hs = head_sig(), ps = pos_sig();
             if (hs != s_sig_head) {
                 draw_header_status();                    // STATUS row only — repainting the
@@ -744,14 +786,7 @@ static int tape_main_handler(int it_id, int event, void *ev_data)
             tape_drop_adopt_kick();          // finish a crop once its file is closed
             tape_card_service();
             if (tape_web_load_service()) { main_full_redraw(); break; }   // a web load landed: new take, new page
-            if (tp.recording && tp.len != s_wave_len) {  // live record growth (throttled to 1 Hz)
-                tape_rebuild_peaks(false);
-                draw_wave();
-            }
-            int st = tp.recording ? 2 : tp.playing ? 1 : 0;
-            if (st != s_last_state) {                     // state changed -> recolor the waveform
-                draw_wave(); redraw_strip(); s_last_state = st;
-            }
+            // (record growth and the state recolour moved to the FAST tick: wave_follow)
             unsigned cs = crop_sig();
             if (cs != s_sig_crop) { draw_wave(); redraw_strip(); s_sig_crop = cs; }
             // expire the crop-drop note, repainting when the writer finishes so

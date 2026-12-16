@@ -10,3 +10,8 @@
 // caller should fall back; a result produced after the timeout is handed to
 // late_free (may be NULL) instead.
 void *ui_call_sync(void *(*fn)(void), void (*late_free)(void *), int timeout_ms, bool *ran);
+
+// A page that animates asks for a quicker FAST tick (normally 300 ms) and keeps
+// asking from its own FAST handler: the request lapses ~0.6 s after the last
+// call, so leaving the page restores the normal rate with nothing to undo.
+void ui_fast_tick_request(int ms);

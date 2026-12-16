@@ -379,7 +379,7 @@ static void tape_erase(void)
     tp.playing = false; tp.recording = false; tp.rec_stop_target = 0;
     tp.rec_target_b = 0.0f; tp.play_cue = false; tp.tape_bf = 0.0f; tp.speed = 1.0f;
     tp.len = 0; tp.in_pt = tp.out_pt = 0; tp.pos = 0.0;
-    tp.peaks_done = 0;
+    tp.peaks_done = 0; tp.peak_span = 0;
     tp.take_dirty = false; tp.cropped = false; tp.restore_id[0] = 0;
 }
 
@@ -388,7 +388,7 @@ static void tape_erase(void)
 // is nothing to save-before-overwrite here and no defer/stall.
 static void tape_begin_fresh(void)
 {
-    tp.peaks_done = 0;
+    tp.peaks_done = 0; tp.peak_span = 0;
     tape_rec_start();                    // rec_start's fresh branch clears len/crop
 }
 
@@ -925,7 +925,7 @@ int tape_set_len_sel(int sel)
     tp.len = 0; tp.in_pt = tp.out_pt = 0; tp.pos = 0;
     tp.tape_bf = 0.0f;
     memset(tp.peaks, 0, sizeof(tp.peaks));
-    tp.peaks_done = 0;
+    tp.peaks_done = 0; tp.peak_span = 0;
     tp.take_dirty = false; tp.cropped = false; tp.restore_id[0] = 0;
     return 0;
 }
@@ -1131,7 +1131,7 @@ void tape_clear(void)
     tp.len = 0; tp.in_pt = tp.out_pt = 0; tp.pos = 0;
     tp.tape_bf = 0.0f;
     memset(tp.peaks, 0, sizeof(tp.peaks));
-    tp.peaks_done = 0;
+    tp.peaks_done = 0; tp.peak_span = 0;
     tp.take_dirty = false; tp.cropped = false; tp.restore_id[0] = 0;   // explicit wipe = discard
 }
 
@@ -1502,28 +1502,56 @@ void tape_card_service(void)
 }
 
 // ---- peaks (UI task) ------------------------------------------------------------
-void tape_rebuild_peaks(bool full)
+// What the waveform strip shows. A finished take fills it. A take being
+// recorded grows across a span that doubles (2, 4, 8 ... s, up to the tape), so
+// it can be drawn column by column as it arrives and only rescales at a doubling.
+uint32_t tape_view_span(void)
 {
-    if (tp.tape.nblk == 0 || tp.cap == 0) return;
-    uint32_t upto = tp.len;
-    uint32_t from = full ? 0 : tp.peaks_done;
-    if (full) memset(tp.peaks, 0, sizeof(tp.peaks));
-    if (upto == 0) { tp.peaks_done = 0; return; }
-    // columns span the WHOLE tape cap, so material sits where it sits
-    int c0 = (int)((uint64_t)from * TP_PEAKS / tp.cap);
-    int c1 = (int)((uint64_t)(upto - 1) * TP_PEAKS / tp.cap);
-    for (int c = c0; c <= c1 && c < TP_PEAKS; c++) {
-        uint32_t a = (uint32_t)((uint64_t)c * tp.cap / TP_PEAKS);
-        uint32_t b = (uint32_t)((uint64_t)(c + 1) * tp.cap / TP_PEAKS);
+    if (tp.recording && tp.rec_extend) {
+        uint32_t s = 2 * TP_RATE;
+        while (s < tp.len && s < tp.cap) s *= 2;
+        return s < tp.cap ? s : tp.cap;
+    }
+    return tp.len ? tp.len : tp.cap;
+}
+
+// peak columns c0..c1 of a view `span` frames wide, from the audio up to `upto`
+static void tp_peak_cols(int c0, int c1, uint32_t span, uint32_t upto)
+{
+    for (int c = c0 < 0 ? 0 : c0; c <= c1 && c < TP_PEAKS; c++) {
+        uint32_t a = (uint32_t)((uint64_t)c * span / TP_PEAKS);
+        uint32_t b = (uint32_t)((uint64_t)(c + 1) * span / TP_PEAKS);
         if (b > upto) b = upto;
-        if (a >= b) continue;
+        if (a >= b) { tp.peaks[c] = 0; continue; }
         uint32_t step = (b - a) / 64 + 1;
         int pk = 0;
         for (uint32_t s = a; s < b; s += step) { int v = tp_rd(s); if (v < 0) v = -v; if (v > pk) pk = v; }
         pk >>= 7;
         tp.peaks[c] = (uint8_t)(pk > 255 ? 255 : pk);
     }
+}
+
+// The columns are spread over the VIEW (they used to be spread over the whole
+// tape, so a 3 s take on a 30 s tape had 30 columns of detail stretched to 300).
+void tape_rebuild_peaks(bool full)
+{
+    if (tp.tape.nblk == 0 || tp.cap == 0) return;
+    uint32_t span = tape_view_span();
+    if (span != tp.peak_span) full = true;           // the view changed: every column moves
+    uint32_t upto = tp.len;
+    uint32_t from = full ? 0 : tp.peaks_done;
+    if (full) memset(tp.peaks, 0, sizeof(tp.peaks));
+    tp.peak_span = span;
+    if (upto == 0 || span == 0) { tp.peaks_done = 0; return; }
+    tp_peak_cols((int)((uint64_t)from * TP_PEAKS / span), (int)((uint64_t)(upto - 1) * TP_PEAKS / span), span, upto);
     tp.peaks_done = upto;
+}
+
+void tape_peaks_refresh(uint32_t a, uint32_t b)
+{
+    uint32_t span = tp.peak_span;
+    if (tp.tape.nblk == 0 || span == 0 || b <= a) return;
+    tp_peak_cols((int)((uint64_t)a * TP_PEAKS / span), (int)((uint64_t)(b - 1) * TP_PEAKS / span), span, tp.len);
 }
 
 // ---- lifecycle / preset ----------------------------------------------------------

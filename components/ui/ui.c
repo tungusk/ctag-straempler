@@ -297,13 +297,25 @@ static void timerRepeatSlow(){
     vTaskDelete(NULL);
 }
 
+static volatile int s_fast_ms = 300;
+static volatile TickType_t s_fast_until = 0;
+void ui_fast_tick_request(int ms)
+{
+    s_fast_ms = ms < 20 ? 20 : ms > 300 ? 300 : ms;
+    s_fast_until = xTaskGetTickCount() + pdMS_TO_TICKS(600);
+}
+
 static void timerRepeatFast(){
     ui_ev_ts_t ev;
     for(;;){
         //ESP_LOGI("", "Tick");
         ev.event = EV_TIMER_REPEATING_FAST;
-        xQueueSend(ui_ev_queue, &ev, portMAX_DELAY);
-        vTaskDelay(300 / portTICK_RATE_MS);
+        // a quick tick that the UI has not caught up with is dropped, not queued:
+        // the encoder shares this queue and must not wait behind stale frames
+        int ms = ((int32_t)(s_fast_until - xTaskGetTickCount()) > 0) ? s_fast_ms : 300;
+        if (ms >= 300) xQueueSend(ui_ev_queue, &ev, portMAX_DELAY);
+        else if (uxQueueMessagesWaiting(ui_ev_queue) == 0) xQueueSend(ui_ev_queue, &ev, 0);
+        vTaskDelay(ms / portTICK_RATE_MS);
     }
     vTaskDelete(NULL);
 }

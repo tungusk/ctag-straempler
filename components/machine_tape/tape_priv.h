@@ -166,6 +166,7 @@ typedef struct {
     // overview peaks (rebuilt by the UI task; dirty range for live record)
     uint8_t  peaks[TP_PEAKS];
     volatile uint32_t peaks_done;     // frames covered by peaks so far
+    volatile uint32_t peak_span;      // frames the 300 peak columns are spread over (= the view when built)
     // background save job (Save Crop + auto-save both route through it)
     volatile bool save_busy;
     char     save_id[16];             // last minted take id ("" = none); 16: past 9999 it grows
@@ -330,6 +331,8 @@ void tape_drop_adopt_kick(void);          // UI task: finish the crop once the w
 void tape_crop_beats(int beats);          // out = in + beats * beat
 uint32_t tape_snap(uint32_t frame);       // grid beat (bpm known) else zero-cross
 void tape_rebuild_peaks(bool full);       // UI task; incremental while recording
+void tape_peaks_refresh(uint32_t a, uint32_t b);   // UI task: redo the columns over frames [a, b) (overdub)
+uint32_t tape_view_span(void);            // frames the waveform strip shows
 void tape_autosave_kick(void);            // UI task: spawn the deferred auto-save if requested
 void tape_restore_last(void);             // UI task: reload the persisted take (session continuity)
 void tape_card_service(void);             // UI task: re-arm the streaming recorder in card mode
