@@ -127,25 +127,44 @@ static bool tp_clock_beats(double *beats, float *bf)
     return true;
 }
 
-void tape_eff_window(uint32_t *in, uint32_t *out)
+// the window before Length: crop points + K5 window shift + the CV matrix
+// offsets. WIN slides both points, IN/OUT move their own (all fractions of
+// len; the clamps keep the window sane whatever the modulation does).
+static void tp_base_window(long *pi, long *pw)
 {
     long i = (long)tp.in_pt, o = (long)tp.out_pt;
-    if (tp.len == 0) { *in = *out = 0; return; }
-    // K5 window shift + the CV matrix offsets: WIN slides both points, IN/OUT
-    // move their own point (all fractions of len; the clamps below keep the
-    // window sane whatever the modulation does)
     long mov = (long)((tp.win_move + tp.mx_win) * (float)tp.len);
     i += mov + (long)(tp.mx_in  * (float)tp.len);
     o += mov + (long)(tp.mx_out * (float)tp.len);
     long w = o - i;
-    if (tp.len_mul != 1.0f) w = (long)((float)w * tp.len_mul);   // Length: from the start, the end moves
     if (w < 64) w = 64;
     if (i < 0) i = 0;
     if (i > (long)tp.len - 64) i = (long)tp.len - 64;
-    o = i + w;
-    if (o > (long)tp.len) o = (long)tp.len;
-    if (o <= i) o = i + 1;
-    *in = (uint32_t)i; *out = (uint32_t)o;
+    if (i + w > (long)tp.len) w = (long)tp.len - i;
+    if (w < 1) w = 1;
+    *pi = i; *pw = w;
+}
+
+// Length takes a slice of that window: len_mul of its length, len_off frames in
+// (the slice the playhead was in when it shortened; see tape_process).
+static long tp_len_slice(long w)
+{
+    long ws = (long)((float)w * tp.len_mul);
+    if (ws < 64) ws = 64;
+    return ws < w ? ws : w;
+}
+
+void tape_eff_window(uint32_t *in, uint32_t *out)
+{
+    if (tp.len == 0) { *in = *out = 0; return; }
+    long i, w; tp_base_window(&i, &w);
+    if (tp.len_mul < 1.0f) {
+        long ws = tp_len_slice(w), off = tp.len_off;
+        if (off > w - ws) off = w - ws;
+        if (off < 0) off = 0;
+        i += off; w = ws;
+    }
+    *in = (uint32_t)i; *out = (uint32_t)(i + w);
 }
 
 uint32_t tape_snap(uint32_t frame)
@@ -510,7 +529,36 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             lstep = 0;
             mul = dn <= 0.0f ? 1.0f : powf(2.0f, -dn);
         }
+        // The short loop GRABS WHERE THE PLAYHEAD IS. Stepping: the slice of
+        // that size the head is in, counted from the window start, so slices
+        // stay on the loop's own divisions. Sweeping: it starts at the head when
+        // it first shortens and keeps that start while the length moves.
+        static float pmul = 1.0f;
+        if (mul >= 1.0f || tp.len == 0) tp.len_off = 0;
+        else if (mul != pmul) {
+            long bi, bw; tp_base_window(&bi, &bw);
+            tp.len_mul = mul;
+            long ws = tp_len_slice(bw);
+            long rel = tp.playing ? (long)tp.pos - bi : 0;
+            if (rel < 0 || rel >= bw) rel = 0;
+            long off = lstep ? (rel / ws) * ws : (pmul >= 1.0f ? rel : tp.len_off);
+            if (off > bw - ws) off = bw - ws;
+            tp.len_off = off < 0 ? 0 : off;
+        }
+        pmul = mul;
         tp.len_mul = mul;
+        // and the loop CARRIES THE PLAYHEAD: a head left outside the window
+        // (the window slid or shrank away from it) comes in at the same place in
+        // the loop, instead of playing on until it happens to arrive
+        if (tp.playing && tp.len && !(tp.recording && tp.rec_extend)) {
+            uint32_t wi, wo; tape_eff_window(&wi, &wo);
+            long wl = (long)wo - (long)wi, p = (long)tp.pos;
+            if (wl > 0 && (p < (long)wi || p >= (long)wo)) {
+                long r = (p - (long)wi) % wl;
+                if (r < 0) r += wl;
+                tp.pos = (double)((long)wi + r); tp.ovr_last = (uint32_t)tp.pos;
+            }
+        }
     }
     float mx_spd = cvmtx_val(&tp.mtx, cvm, TPM_SPD); // an offset source: +-1 = an octave either way
     // FX param modulation: hand the rack its per-slot offsets (applied inside

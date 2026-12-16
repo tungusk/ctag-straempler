@@ -159,6 +159,7 @@ typedef struct {
     int8_t   tr_rec;                  // record punch gate, 8 / 9 (preset "rtr", default TR2)
     float    win_move;                // K5: -1..1 window shift (0 at noon)
     float    spd_k;                   // K8: 0..1 speed knob (0.5 = noon = straight); performance-only
+    volatile long  len_off;           // Length: where the short loop sits inside the window (frames from its start)
     volatile float len_mul;           // Length destination: the window's length times this (1 = as cropped)
     float    spd_user;                // the speed multiple it asks for, glided (1 = straight)
     // clipboard
