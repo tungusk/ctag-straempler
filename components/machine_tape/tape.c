@@ -502,7 +502,9 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     // Level/Cutoff modulation reaches the card-record path too.
     cvmtx_track(&tp.mtx, cvm);
     float kk;   // ABSOLUTE entries: the source REPLACES the base once moved (old knob curves)
-    if (cvmtx_abs(&tp.mtx, TPM_WIN, &kk)) tp.win_move = (kk - 0.5f) * 2.0f;     // K5 noon = home
+    bool win_live = cvmtx_abs(&tp.mtx, TPM_WIN, &kk);
+    float win_k = kk;
+    if (win_live) tp.win_move = (kk - 0.5f) * 2.0f;                             // K5 noon = home (free tapes)
     if (cvmtx_abs(&tp.mtx, TPM_CUT, &kk)) tp.cutoff   = 30.0f * powf(200.0f, kk); // 30 Hz .. 6 kHz
     if (cvmtx_abs(&tp.mtx, TPM_RES, &kk)) tp.res01    = kk;
     if (cvmtx_abs(&tp.mtx, TPM_SPD, &kk)) tp.spd_k    = kk;                       // K8 noon = straight
@@ -518,17 +520,38 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     // rules, quant.h): an index held with hysteresis, adopted once it has
     // stood for a few blocks so an ADC spike cannot move the loop.
     bool grid = tp.sync && tp.tape_bf > 0.0f && tp.len;
-    {   // WINDOW shift: whole beats on the grid, continuous on a free tape
-        static int wcell = -1, wcand = -1, wcnt = 0;
-        float mv = (tp.win_move + tp.mx_win) * (float)tp.len;
+    {   // WINDOW. A free tape: K5 slides the window either way from home, any
+        // amount. On the grid K5 is ABSOLUTE across the tape once it has moved
+        // (the Deck's rule): full left = the start of the tape, full right = the
+        // end, in steps of whole beats sized so the knob never has more than 64
+        // places (a 68-beat take moves in 2-beat steps). The steps sit on the
+        // loop's own beats. An offset source adds whole steps on top.
+        static int widx = -1, wcand = -1, wcnt = 0, ocell = -1;
+        static float ksm = 0.5f;
         if (grid) {
-            int ni = quant_cell(mv / tp.tape_bf + 4096.5f, wcell, 0.3f);
-            if (wcell < 0) wcell = ni;
-            else if (ni == wcell) { wcand = -1; wcnt = 0; }
-            else if (ni != wcand) { wcand = ni; wcnt = 1; }
-            else if (++wcnt >= 3) { wcell = ni; wcand = -1; wcnt = 0; }
-            tp.mov_fr = lrintf((float)(wcell - 4096) * tp.tape_bf);
-        } else { wcell = -1; tp.mov_fr = (long)mv; }
+            uint32_t unit = (uint32_t)lrintf(tp.tape_bf);
+            uint32_t step = quant_grid_step(tp.len, unit, 64);
+            float stepf = tp.tape_bf * (float)(step / (unit ? unit : 1));
+            int nb = (int)((float)tp.len / stepf);
+            if (nb < 1) nb = 1;
+            long mov = 0;
+            if (win_live) {
+                ksm += (win_k - ksm) * 0.25f;                    // a few blocks of smoothing ahead of the bins
+                int ni = quant_idx(ksm, nb, widx, quant_hyst12(nb, 10, 40));
+                if (widx < 0) widx = ni;
+                else if (ni == widx) { wcand = -1; wcnt = 0; }
+                else if (ni != wcand) { wcand = ni; wcnt = 1; }
+                else if (++wcnt >= 3) { widx = ni; wcand = -1; wcnt = 0; }
+                if (widx >= nb) widx = nb - 1;
+                long origin = (long)fmodf((float)tp.in_pt, stepf);
+                mov = origin + lrintf((float)widx * stepf) - (long)tp.in_pt;
+            } else { widx = -1; ksm = win_k; }
+            if (tp.mx_win != 0.0f) {
+                ocell = quant_cell(tp.mx_win * (float)tp.len / stepf + 4096.5f, ocell, 0.3f);
+                mov += lrintf((float)(ocell - 4096) * stepf);
+            } else ocell = -1;
+            tp.mov_fr = mov;
+        } else { widx = -1; ocell = -1; ksm = win_k; tp.mov_fr = (long)((tp.win_move + tp.mx_win) * (float)tp.len); }
     }
     {   // LENGTH: the whole travel shortens, top of the range = the loop as
         // cropped. On the grid it is a ladder in BEATS (1/64 beat, doubling,
@@ -545,7 +568,11 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         if (grid) {
             float u = tp.tape_bf / 64.0f;
             int n = 0;                                   // rungs shorter than the window
-            while (n < 16 && u * (float)(1 << n) < (float)bw - 32.0f) n++;
+            // counted against the loop AS CROPPED, not the shifted window: K5
+            // near the end of the tape squeezes the window, and that must not
+            // re-deal the rungs under a knob that has not moved
+            long w0 = tp.out_pt > tp.in_pt ? (long)(tp.out_pt - tp.in_pt) : (long)tp.len;
+            while (n < 16 && u * (float)(1 << n) < (float)w0 - 32.0f) n++;
             int ni = quant_idx(k01, n + 1, lidx, quant_hyst12(n + 1, 10, 40));
             if (lidx < 0) lidx = ni;
             else if (ni == lidx) { lcand = -1; lcnt = 0; }
