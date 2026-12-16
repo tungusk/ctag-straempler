@@ -1,6 +1,7 @@
 // Tape engine (see tape_priv.h). process() reads/writes the PSRAM tape only —
 // destructive edits (cut/paste/normalize/...) are UI-context and REQUIRE the
 // transport stopped, so the audio task never sees a moving buffer.
+#include "quant.h"
 #include "esp_timer.h"
 #include <string.h>
 #include <stdio.h>
@@ -133,7 +134,7 @@ static bool tp_clock_beats(double *beats, float *bf)
 static void tp_base_window(long *pi, long *pw)
 {
     long i = (long)tp.in_pt, o = (long)tp.out_pt;
-    long mov = (long)((tp.win_move + tp.mx_win) * (float)tp.len);
+    long mov = tp.mov_fr;                            // set per block in tape_process
     i += mov + (long)(tp.mx_in  * (float)tp.len);
     o += mov + (long)(tp.mx_out * (float)tp.len);
     long w = o - i;
@@ -145,20 +146,20 @@ static void tp_base_window(long *pi, long *pw)
     *pi = i; *pw = w;
 }
 
-// Length takes a slice of that window: len_mul of its length, len_off frames in
+// Length takes a slice of that window: len_fr frames long, len_off frames in
 // (the slice the playhead was in when it shortened; see tape_process).
 static long tp_len_slice(long w)
 {
-    long ws = (long)((float)w * tp.len_mul);
-    if (ws < 64) ws = 64;
-    return ws < w ? ws : w;
+    long ws = tp.len_fr;
+    if (ws <= 0 || ws >= w) return w;
+    return ws < 64 ? 64 : ws;
 }
 
 void tape_eff_window(uint32_t *in, uint32_t *out)
 {
     if (tp.len == 0) { *in = *out = 0; return; }
     long i, w; tp_base_window(&i, &w);
-    if (tp.len_mul < 1.0f) {
+    if (tp.len_fr > 0) {
         long ws = tp_len_slice(w), off = tp.len_off;
         if (off > w - ws) off = w - ws;
         if (off < 0) off = 0;
@@ -513,40 +514,80 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     tp.mx_win = cvmtx_val(&tp.mtx, cvm, TPM_WIN);   // ABS Window is win_move above
     tp.mx_lvl = TP_MX(TPM_LVL);
     tp.mx_cut = cvmtx_val(&tp.mtx, cvm, TPM_CUT);   // ABS Cutoff is the base above
-    {   // Length: the whole travel shortens. Top of the range = the loop as
-        // cropped, bottom = 1/256 of it. A tape with a tempo steps in halvings
-        // so the loop stays a musical division; a free tape sweeps smoothly.
+    // A tape with a tempo puts both loop controls on its beats (the Deck's
+    // rules, quant.h): an index held with hysteresis, adopted once it has
+    // stood for a few blocks so an ADC spike cannot move the loop.
+    bool grid = tp.sync && tp.tape_bf > 0.0f && tp.len;
+    {   // WINDOW shift: whole beats on the grid, continuous on a free tape
+        static int wcell = -1, wcand = -1, wcnt = 0;
+        float mv = (tp.win_move + tp.mx_win) * (float)tp.len;
+        if (grid) {
+            int ni = quant_cell(mv / tp.tape_bf + 4096.5f, wcell, 0.3f);
+            if (wcell < 0) wcell = ni;
+            else if (ni == wcell) { wcand = -1; wcnt = 0; }
+            else if (ni != wcand) { wcand = ni; wcnt = 1; }
+            else if (++wcnt >= 3) { wcell = ni; wcand = -1; wcnt = 0; }
+            tp.mov_fr = lrintf((float)(wcell - 4096) * tp.tape_bf);
+        } else { wcell = -1; tp.mov_fr = (long)mv; }
+    }
+    {   // LENGTH: the whole travel shortens, top of the range = the loop as
+        // cropped. On the grid it is a ladder in BEATS (1/64 beat, doubling,
+        // up to the last rung shorter than the window, then the full window),
+        // so every rung is a musical length whatever the loop's own length. A
+        // free tape sweeps smoothly down to 1/256 of the loop.
         // (An offset entry shortens by its depth, either polarity.)
-        static int8_t lstep = 0;
-        float dn = cvmtx_abs(&tp.mtx, TPM_LEN, &kk) ? (1.0f - kk) * 8.4f - 0.4f     // a little flat at the top
-                                                    : fabsf(cvmtx_val(&tp.mtx, cvm, TPM_LEN)) * 8.0f;
-        if (dn < 0.0f) dn = 0.0f; else if (dn > 8.0f) dn = 8.0f;
-        float mul;
-        if (tp.sync && tp.tape_bf > 0.0f) {
-            if (fabsf(dn - (float)lstep) > 0.65f) lstep = (int8_t)lrintf(dn);
-            mul = ldexpf(1.0f, -lstep);
-        } else {
-            lstep = 0;
-            mul = dn <= 0.0f ? 1.0f : powf(2.0f, -dn);
+        static int lidx = -1, lcand = -1, lcnt = 0;
+        static long plen = 0;
+        float k01 = cvmtx_abs(&tp.mtx, TPM_LEN, &kk) ? kk : 1.0f - fabsf(cvmtx_val(&tp.mtx, cvm, TPM_LEN));
+        if (k01 < 0.0f) k01 = 0.0f; else if (k01 > 1.0f) k01 = 1.0f;
+        long bi = 0, bw = 0, nl = 0;
+        if (tp.len) tp_base_window(&bi, &bw);
+        if (grid) {
+            float u = tp.tape_bf / 64.0f;
+            int n = 0;                                   // rungs shorter than the window
+            while (n < 16 && u * (float)(1 << n) < (float)bw - 32.0f) n++;
+            int ni = quant_idx(k01, n + 1, lidx, quant_hyst12(n + 1, 10, 40));
+            if (lidx < 0) lidx = ni;
+            else if (ni == lidx) { lcand = -1; lcnt = 0; }
+            else if (ni != lcand) { lcand = ni; lcnt = 1; }
+            else if (++lcnt >= 3) { lidx = ni; lcand = -1; lcnt = 0; }
+            if (lidx > n) lidx = n;
+            nl = lidx >= n ? 0 : lrintf(u * (float)(1 << lidx));
+        } else if (tp.len) {
+            lidx = -1;
+            float dn = (1.0f - k01) * 8.4f - 0.4f;       // a little flat at the top
+            if (dn > 8.0f) dn = 8.0f;
+            if (dn > 0.0f) { nl = (long)((float)bw * powf(2.0f, -dn)); if (nl < 64) nl = 64; }
         }
-        // The short loop GRABS WHERE THE PLAYHEAD IS. Stepping: the slice of
-        // that size the head is in, counted from the window start, so slices
-        // stay on the loop's own divisions. Sweeping: it starts at the head when
-        // it first shortens and keeps that start while the length moves.
-        static float pmul = 1.0f;
-        if (mul >= 1.0f || tp.len == 0) tp.len_off = 0;
-        else if (mul != pmul) {
-            long bi, bw; tp_base_window(&bi, &bw);
-            tp.len_mul = mul;
-            long ws = tp_len_slice(bw);
-            long rel = tp.playing ? (long)tp.pos - bi : 0;
-            if (rel < 0 || rel >= bw) rel = 0;
-            long off = lstep ? (rel / ws) * ws : (pmul >= 1.0f ? rel : tp.len_off);
-            if (off > bw - ws) off = bw - ws;
-            tp.len_off = off < 0 ? 0 : off;
+        // The short loop GRABS WHERE THE PLAYHEAD IS. On the grid: the slice of
+        // that size the head is in, counted from the window start. Sweeping: it
+        // starts at the head when it first shortens and keeps that start.
+        // LENGTHENING on the grid goes back to the timeline instead: a shadow
+        // head keeps running through the full window while the loop is short,
+        // and a longer rung (or the full loop) picks the music up where it
+        // would have been, so the loop comes back on its own bar.
+        static double shadow = 0.0;
+        if (nl <= 0 || nl >= bw) nl = 0;
+        if (plen > 0 && tp.playing && bw > 0) {
+            shadow += (double)tp.speed * (double)(MACHINE_BLOCK / 2);
+            double r = fmod(shadow - (double)bi, (double)bw);
+            shadow = (double)bi + (r < 0.0 ? r + (double)bw : r);
         }
-        pmul = mul;
-        tp.len_mul = mul;
+        if (nl != plen) {
+            if (plen == 0) shadow = tp.pos;
+            bool back = grid && tp.playing && plen > 0 && (nl == 0 || nl > plen);
+            if (back) { tp.pos = shadow; tp.ovr_last = (uint32_t)tp.pos; }
+            if (nl == 0) tp.len_off = 0;
+            else {
+                long rel = tp.playing ? (long)tp.pos - bi : 0;
+                if (rel < 0 || rel >= bw) rel = 0;
+                long off = grid ? (rel / nl) * nl : (plen == 0 ? rel : tp.len_off);
+                if (off > bw - nl) off = bw - nl;
+                tp.len_off = off < 0 ? 0 : off;
+            }
+        }
+        plen = nl;
+        tp.len_fr = nl;
         // and the loop CARRIES THE PLAYHEAD: a head left outside the window
         // (the window slid or shrank away from it) comes in at the same place in
         // the loop, instead of playing on until it happens to arrive
@@ -1672,7 +1713,7 @@ static esp_err_t tape_start(void)
                         .filt = &tp.filt, .band = &tp.band, .rv = &tp.rv, .slot = tp.fx_slot, .no_filter = true };
     cvmtx_init(&tp.mtx, (const char *const *)tape_mtx_labels, TPM_N, tape_mtx_defaults);
     tp.mtx.nodirty = (1u << TPM_WIN) | (1u << TPM_SPD) | (1u << TPM_LEN);   // K5 window move and K8 speed are performance-only, never autosaved
-    tp.len_mul = 1.0f; tp.spd_k = 0.5f; tp.spd_user = 1.0f;
+    tp.len_fr = 0; tp.mov_fr = 0; tp.spd_k = 0.5f; tp.spd_user = 1.0f;
     if (bank_alloc(&tp.tape, TP_LEN_SECS[tp.len_sel] * TP_RATE) < 0) {
         ESP_LOGE(TAG, "tape bank alloc failed");
         return ESP_ERR_NO_MEM;

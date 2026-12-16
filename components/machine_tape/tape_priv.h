@@ -160,7 +160,8 @@ typedef struct {
     float    win_move;                // K5: -1..1 window shift (0 at noon)
     float    spd_k;                   // K8: 0..1 speed knob (0.5 = noon = straight); performance-only
     volatile long  len_off;           // Length: where the short loop sits inside the window (frames from its start)
-    volatile float len_mul;           // Length destination: the window's length times this (1 = as cropped)
+    volatile long  len_fr;            // Length destination: the loop's length in frames (0 = the window as cropped)
+    volatile long  mov_fr;            // the window shift (K5 + matrix) in frames, on the beat grid when the tape has one
     float    spd_user;                // the speed multiple it asks for, glided (1 = straight)
     // clipboard
     tp_bank_t clip;                   // PSRAM banks, lazy
