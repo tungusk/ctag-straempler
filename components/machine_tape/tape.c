@@ -182,6 +182,36 @@ static inline float tp_softclip(float x, float amt)
     return y * 1.5f;
 }
 
+// ---- small crossfades -----------------------------------------------------------
+// Every change of what the tape path is playing used to be a hard cut: input to
+// tape at punch-out, the loop seam on every pass, tape to input at stop, a
+// retrigger. tp_dk_t is a step absorber: at the frame of a cut it takes the
+// size of the step as an offset and lets that offset die away over ~5 ms, so
+// the signal stays continuous without reading two sources at once (the loop
+// seam has nothing past its end to blend with). It costs nothing between cuts.
+#define TP_DK_N   220                 // ~5 ms
+typedef struct { float prev, amp; int n; } tp_dk_t;
+static tp_dk_t s_dk_src, s_dk_out;    // before the rack (source cuts) / after it (rack on-off)
+static uint8_t  s_dk_id;              // what the last frame played: 0 nothing, 1 input, 2 tape
+static uint32_t s_dk_lastp;           // tape frame it read
+static bool     s_dk_rack;            // rack state of the last block
+static inline float tp_dk(tp_dk_t *d, float v, bool cut)
+{
+    if (cut) { d->amp = d->prev - v; d->n = TP_DK_N; }
+    if (d->n) {
+        float x = (float)d->n * (1.0f / TP_DK_N);
+        v += d->amp * x * x * (3.0f - 2.0f * x);
+        d->n--;
+    }
+    d->prev = v;
+    return v;
+}
+// An overdub's punch-OUT leaves new audio butting against old ON THE TAPE, a
+// step that would then play on every pass. The punch-out rolls on for ~3 ms
+// while the head blends from the new audio back to what was there.
+#define TP_OVR_N  132
+static int s_ovr_out;                 // frames of that blend still to write (0 = none)
+
 // punch IN. From STOP = a FRESH take: clear the tape and fill from 0 (extend
 // len as it rolls). While already PLAYING = overdub over the running loop.
 static void tape_rec_start(void)
@@ -208,6 +238,7 @@ static void tape_rec_start(void)
     // POST latches to PRE on the first punch-in and stays (see TPFX_* notes):
     // from here on the chain is printed, not just monitored.
     if (tp.fx_route == TPFX_POST) tp.fx_route = TPFX_PRE;
+    s_ovr_out = 0;
     tp.recording = true;
     tp.take_dirty = true;                // unsaved recorded audio now in the buffer
     tp.dirty_gen++;                      // a save that started before this can't mark it clean
@@ -295,6 +326,7 @@ static void tape_rec_stop_locked(float n, double e, float bf)
 static void tape_rec_stop_request(void)
 {
     if (!tp.recording) return;
+    if (s_ovr_out) return;                                        // an overdub is already blending out
     // clock locked at both ends of the take: count BEATS OF THE CLOCK, not frames
     // at an estimated tempo (the estimate's error went straight into the length)
     if (tp.rec_extend && tp.rec_quant != TPQ_OFF && tp.rec_b0_ok && !tp.rec_target_b) {
@@ -320,6 +352,7 @@ static void tape_rec_stop_request(void)
             return;
         }
     }
+    if (!tp.rec_extend && tp.playing) { s_ovr_out = TP_OVR_N; return; }   // overdub: blend out, then stop
     tape_rec_stop();
 }
 
@@ -663,6 +696,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     bool     wdo[MACHINE_BLOCK / 2];
     bool     wfill[MACHINE_BLOCK / 2];
     int16_t  dryv[MACHINE_BLOCK / 2];   // pre-FX source per frame — what POST route prints
+    float    wg[MACHINE_BLOCK / 2];     // share of the NEW audio in the write (overdub blend-out)
     for (int f = 0; f < frames; f++) {
         // source: input while recording-from-input or monitoring; else tape
         float src = 0.0f;
@@ -700,7 +734,13 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             }
             if (tp.drive > 0.005f) y = tp_softclip(y, tp.drive);
         }
-        float u = y * 32767.0f;
+        // a cut = the source changed, or the tape head jumped (seam, retrigger,
+        // a take finalized back to its start)
+        uint8_t sid = (tp.recording && tp.rec_src == TPS_INPUT) ? 1 : on_tape ? 2
+                    : (!tp.playing && tp.monitor) ? 1 : 0;
+        bool cut = sid != s_dk_id || (sid == 2 && (p < s_dk_lastp || p > s_dk_lastp + 3));
+        s_dk_id = sid; s_dk_lastp = p;
+        float u = tp_dk(&s_dk_src, y * 32767.0f, cut);
         if (u > 32767.0f) u = 32767.0f; else if (u < -32768.0f) u = -32768.0f;
         // what the POST route prints: post-tone, PRE-rack. "Dry" here means dry
         // of EFFECTS — the tone stage is the preamp and always reaches the tape.
@@ -711,7 +751,12 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
 
         // plan the record write (the POST-CHAIN sample is stored below). Fresh take
         // extends len; overdub writes within the existing loop.
-        wdo[f] = false; wfill[f] = false;
+        wdo[f] = false; wfill[f] = false; wg[f] = 1.0f;
+        bool ovr_end = false;
+        if (s_ovr_out && tp.recording) {
+            wg[f] = (float)s_ovr_out * (1.0f / TP_OVR_N);
+            ovr_end = (--s_ovr_out == 0);
+        }
         if (tp.recording && have_tape) {
             uint32_t w = (uint32_t)tp.pos;
             if (empty_rec && w < tp.cap) {
@@ -731,6 +776,8 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                 tp.ovr_last = w;
             }
         }
+
+        if (ovr_end) tape_rec_stop();            // the overdub's blend-out is written: disarm
 
         // advance + loop the crop window (or the whole fill while first-recording)
         if (tp.playing) {
@@ -768,19 +815,26 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     // LAST as a master — turning Level down no longer changes what's recorded, and
     // the chain always sees the full-scale reference.
     float lvl = tp_lvl_eff();                     // Level + CV matrix offset
+    bool rack_cut = rack_on != s_dk_rack;
+    s_dk_rack = rack_on;
     bool wr_chk = tp.save_busy;                   // a background writer is reading the bank
     for (int f = 0; f < frames; f++) {
         int32_t v = ((out[f * 2] >> 16) + (out[f * 2 + 1] >> 16)) >> 1;   // mono, post-chain
         if (wdo[f]) {
             // PRE prints the post-chain sample; POST prints the dry snapshot, so
             // the chain lives after the head and never lands on the tape
-            tp_wr(wpos[f], fx_post ? dryv[f] : (int16_t)v);
-            if (wfill[f]) tp_wr(wpos[f] - 1, fx_post ? dryv[f] : (int16_t)v);
+            int16_t nv = fx_post ? dryv[f] : (int16_t)v;
+            if (wg[f] < 1.0f) nv = (int16_t)((float)tp_rd(wpos[f]) * (1.0f - wg[f]) + (float)nv * wg[f]);
+            tp_wr(wpos[f], nv);
+            if (wfill[f]) tp_wr(wpos[f] - 1, nv);
             // recording over the region a drop/auto-save is emitting: the file
             // will hold a blend, so mark it instead of shipping a silent lie
             if (wr_chk && wpos[f] >= tp.save_a && wpos[f] < tp.save_b) tp.drop_spoiled = true;
         }
-        float o = (float)v * lvl * tp_mute_step() * (28000.0f / 32767.0f);
+        // the rack switching in or out (PRE: on for input, off for playback)
+        // is a cut of its own, after the chain
+        float vo = tp_dk(&s_dk_out, (float)v, f == 0 && rack_cut);
+        float o = vo * lvl * tp_mute_step() * (28000.0f / 32767.0f);
         if (o > 32000.0f) o = 32000.0f; else if (o < -32000.0f) o = -32000.0f;
         int32_t s = ((int32_t)(int16_t)o) << 16;
         out[f * 2] = s;
