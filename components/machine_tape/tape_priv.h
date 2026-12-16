@@ -158,6 +158,8 @@ typedef struct {
     bool     an_want;                 // load: start the tempo finder once the load has returned
     int8_t   tr_rec;                  // record punch gate, 8 / 9 (preset "rtr", default TR2)
     float    win_move;                // K5: -1..1 window shift (0 at noon)
+    float    spd_k;                   // K8: 0..1 speed knob (0.5 = noon = straight); performance-only
+    float    spd_user;                // the speed multiple it asks for, glided (1 = straight)
     // clipboard
     tp_bank_t clip;                   // PSRAM banks, lazy
     uint32_t clip_len;
@@ -248,6 +250,7 @@ extern fxrack_t     tp_rk;        // pointer-view over tp's effect instances
 enum { TPM_IN = 0, TPM_OUT, TPM_WIN, TPM_LVL, TPM_CUT,
        TPM_FX1A, TPM_FX1B, TPM_FX2A, TPM_FX2B, TPM_RVMX,
        TPM_RES,   // appended 2026-09-08 (K7's home) — after RVMX so old mxs indices hold
+       TPM_SPD,   // appended 2026-12-15 (K8's home): tape speed
        TPM_N };
 
 // labels are LIVE (the FX rows rename with the slot's effect): tape.c owns the

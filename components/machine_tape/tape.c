@@ -484,6 +484,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     if (cvmtx_abs(&tp.mtx, TPM_WIN, &kk)) tp.win_move = (kk - 0.5f) * 2.0f;     // K5 noon = home
     if (cvmtx_abs(&tp.mtx, TPM_CUT, &kk)) tp.cutoff   = 30.0f * powf(200.0f, kk); // 30 Hz .. 6 kHz
     if (cvmtx_abs(&tp.mtx, TPM_RES, &kk)) tp.res01    = kk;
+    if (cvmtx_abs(&tp.mtx, TPM_SPD, &kk)) tp.spd_k    = kk;                       // K8 noon = straight
     // offset reads; an ABS source on a dest with no absolute meaning (crop
     // points, level, FX rows) acts as a bipolar knob around centre
     #define TP_MX(d) (cvmtx_abs(&tp.mtx, (d), &kk) ? (kk - 0.5f) * 2.0f : cvmtx_val(&tp.mtx, cvm, (d)))
@@ -492,6 +493,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     tp.mx_win = cvmtx_val(&tp.mtx, cvm, TPM_WIN);   // ABS Window is win_move above
     tp.mx_lvl = TP_MX(TPM_LVL);
     tp.mx_cut = cvmtx_val(&tp.mtx, cvm, TPM_CUT);   // ABS Cutoff is the base above
+    float mx_spd = cvmtx_val(&tp.mtx, cvm, TPM_SPD); // an offset source: +-1 = an octave either way
     // FX param modulation: hand the rack its per-slot offsets (applied inside
     // fxrack_process around each stage; base values stay menu/preset-clean)
     tp_rk.cv1[0] = TP_MX(TPM_FX1A);
@@ -632,25 +634,56 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         // integrator to remove, and P alone cannot ring.
         tp.lock_err = 0.0f;
         bool held = false;
-        if (tp.playing && !tp.rec_extend && tp.sync && tp.tape_bf > 0.0f && clk && eout > ein) {
-            double base = (double)tp.tape_bf / (double)cbf;
+        bool follow = tp.playing && !tp.rec_extend && tp.sync && tp.tape_bf > 0.0f && clk && eout > ein;
+        // TAPE SPEED (K8). Following the clock it has three places, half /
+        // straight / double, so the loop stays on the beat; free, it is a
+        // varispeed of an octave either way with a flat spot at noon. Either
+        // way the change GLIDES (a few tens of ms), as a transport would.
+        {
+            static int8_t step;                               // -1 half, 0 straight, +1 double
+            float k = tp_clampf(tp.spd_k + 0.5f * mx_spd, 0.0f, 1.0f);
+            float tgt;
+            if (follow) {
+                if (step == 0) { if (k < 0.20f) step = -1; else if (k > 0.80f) step = 1; }
+                else if (step < 0) { if (k > 0.28f) step = (k > 0.80f) ? 1 : 0; }
+                else               { if (k < 0.72f) step = (k < 0.20f) ? -1 : 0; }
+                tgt = step < 0 ? 0.5f : step > 0 ? 2.0f : 1.0f;
+            } else {
+                step = 0;
+                float e = fabsf(k - 0.5f) - 0.04f;
+                tgt = e <= 0.0f ? 1.0f : exp2f((k < 0.5f ? -e : e) * (1.0f / 0.46f));
+            }
+            tp.spd_user += (tgt - tp.spd_user) * 0.08f;
+            if (fabsf(tgt - tp.spd_user) < 1e-4f * tgt) tp.spd_user = tgt;
+            if (follow) held = (tp.spd_user == tgt);           // hold the beat only once it has arrived
+        }
+        double m = (double)tp.spd_user;
+        if (tp.playing && !tp.rec_extend) spd = m;
+        if (follow) {
+            double base = (double)tp.tape_bf / (double)cbf * m;
             float lb = (float)(eout - ein) / tp.tape_bf;
             float corr = 0.0f;
             if (lb > 0.5f && fabsf(lb - floorf(lb + 0.5f)) < 0.02f) {
-                double d = cb - ((double)tp.tape_g0 + tp.pos / (double)tp.tape_bf);
+                // at half or double speed the tape's beats still have to land
+                // on the clock's: m clock-beats of tape pass per clock beat
+                double d = m * cb - ((double)tp.tape_g0 + tp.pos / (double)tp.tape_bf);
                 float err = (float)(d - floor(d + 0.5));           // nearest beat: -0.5..0.5
                 tp.lock_err = err;
-                held = true;
+                if (!held) err = 0.0f;                             // still gliding: tempo only
                 corr = 0.5f * err;
                 if (corr > 0.06f) corr = 0.06f; else if (corr < -0.06f) corr = -0.06f;
             }
+            else held = false;
             spd = base * (1.0 + (double)corr);
-            if (spd < 0.5) spd = 0.5; else if (spd > 2.0) spd = 2.0;
-            if (fabs(spd - 1.0) < 1e-5) spd = 1.0;                // dead straight stays bit-exact
         }
+        // an overdub's head can only cover one skipped frame; playback has more room
+        { double hi = tp.recording ? 2.0 : 4.0, lo = tp.recording ? 0.5 : 0.25;
+          if (spd < lo) spd = lo; else if (spd > hi) spd = hi; }
+        if (fabs(spd - 1.0) < 1e-5) spd = 1.0;                    // dead straight stays bit-exact
         tp.speed = (float)spd;
         tp.locked_now = held;
         tp.follow_now = tp.playing && !tp.rec_extend && tp.sync && tp.tape_bf > 0.0f && clk;
+        (void)follow;
     }
     tape_eff_window(&ein, &eout);                    // a take finalized just above moved the window
     bool empty_rec = tp.rec_extend;                  // latched at punch-in (not per-block)
@@ -738,7 +771,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         // a take finalized back to its start)
         uint8_t sid = (tp.recording && tp.rec_src == TPS_INPUT) ? 1 : on_tape ? 2
                     : (!tp.playing && tp.monitor) ? 1 : 0;
-        bool cut = sid != s_dk_id || (sid == 2 && (p < s_dk_lastp || p > s_dk_lastp + 3));
+        bool cut = sid != s_dk_id || (sid == 2 && (p < s_dk_lastp || p > s_dk_lastp + 5));
         s_dk_id = sid; s_dk_lastp = p;
         float u = tp_dk(&s_dk_src, y * 32767.0f, cut);
         if (u > 32767.0f) u = 32767.0f; else if (u < -32768.0f) u = -32768.0f;
@@ -1503,10 +1536,10 @@ const char *tape_mtx_labels[TPM_N] = { "Crop In", "Crop Out", "Window",
                                        "Level", "Cutoff",
                                        "FX1 (off)", "FX1 (off)",
                                        "FX2 (off)", "FX2 (off)", "Rev Mix",
-                                       "Reso" };
+                                       "Reso", "Speed" };
 // the panel knobs as ABSOLUTE matrix entries: K5 window move, K6 cutoff,
-// K7 reso (CV5..7 = 4..6); no K8 — Drive stays Setup-only (Arlo 2026-07-25)
-const int8_t tape_mtx_defaults[TPM_N] = { -1, -1, 4, -1, 5, -1, -1, -1, -1, -1, 6 };
+// K7 reso, K8 tape speed (CV5..8 = 4..7). Drive stays Setup-only (Arlo 2026-07-25).
+const int8_t tape_mtx_defaults[TPM_N] = { -1, -1, 4, -1, 5, -1, -1, -1, -1, -1, 6, 7 };
 
 void tape_mtx_refresh_labels(void)
 {
@@ -1543,7 +1576,8 @@ static esp_err_t tape_start(void)
     tp_rk = (fxrack_t){ .od = &tp.od, .flg = &tp.flg, .trem = &tp.trem, .dly = &tp.dly,
                         .filt = &tp.filt, .band = &tp.band, .rv = &tp.rv, .slot = tp.fx_slot, .no_filter = true };
     cvmtx_init(&tp.mtx, (const char *const *)tape_mtx_labels, TPM_N, tape_mtx_defaults);
-    tp.mtx.nodirty = 1u << TPM_WIN;            // K5 window move is performance-only, never autosaved
+    tp.mtx.nodirty = (1u << TPM_WIN) | (1u << TPM_SPD);   // K5 window move and K8 speed are performance-only, never autosaved
+    tp.spd_k = 0.5f; tp.spd_user = 1.0f;
     if (bank_alloc(&tp.tape, TP_LEN_SECS[tp.len_sel] * TP_RATE) < 0) {
         ESP_LOGE(TAG, "tape bank alloc failed");
         return ESP_ERR_NO_MEM;
