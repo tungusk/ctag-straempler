@@ -463,6 +463,16 @@ static void tape_begin_fresh(void)
 // pushing ours as well would double that file the same way the core's line-in
 // push used to double a card take (machine_t.feeds_recorder, 2026-10-06).
 static bool s_card_take = false;
+// THE FILTER SITS ON THE OUTPUT (2026-12-16). It was part of the input preamp,
+// printed to tape and bypassed on playback, so its knob did nothing to a playing
+// loop. Now it shapes what is heard (playback, monitor, an overdub's monitor)
+// and the tape records unfiltered. Drive stays on the input.
+static inline float tp_flt_out(svf_t *sv, float x, float coef, float q)
+{
+    float lp, bp, hp;
+    svf_step(sv, x, coef, q, &lp, &bp, &hp);
+    return tp.flt_mode == TPF_LP ? lp : tp.flt_mode == TPF_BP ? bp : hp;
+}
 static void tape_card_process(int32_t out[MACHINE_BLOCK],
                               const int32_t in[MACHINE_BLOCK],
                               const machine_io_t *io)
@@ -495,10 +505,6 @@ static void tape_card_process(int32_t out[MACHINE_BLOCK],
                                 (int32_t)(int16_t)(in[f*2+1] >> 16)) >> 1) / 32768.0f;
         float y = in_mid;
         if (tp.stereo) y = (float)(int16_t)(in[f*2] >> 16) / 32768.0f;
-        if (tp.flt_mode != TPF_OFF) {
-            float lp, bp, hp; svf_step(&tp.flt, y, coef, q, &lp, &bp, &hp);
-            y = tp.flt_mode == TPF_LP ? lp : tp.flt_mode == TPF_BP ? bp : hp;
-        }
         if (tp.drive > 0.005f) y = tp_softclip(y, tp.drive);
         float u = y * 32767.0f;
         if (u > 32767.0f) u = 32767.0f; else if (u < -32768.0f) u = -32768.0f;
@@ -506,10 +512,6 @@ static void tape_card_process(int32_t out[MACHINE_BLOCK],
         out[f * 2] = su; out[f * 2 + 1] = su;
         if (tp.stereo) {                              // the right channel through its own tone stage
             float yr = (float)(int16_t)(in[f*2+1] >> 16) / 32768.0f;
-            if (tp.flt_mode != TPF_OFF) {
-                float lp, bp, hp; svf_step(&tp.flt_r, yr, coef, q, &lp, &bp, &hp);
-                yr = tp.flt_mode == TPF_LP ? lp : tp.flt_mode == TPF_BP ? bp : hp;
-            }
             if (tp.drive > 0.005f) yr = tp_softclip(yr, tp.drive);
             float ur = yr * 32767.0f;
             if (ur > 32767.0f) ur = 32767.0f; else if (ur < -32768.0f) ur = -32768.0f;
@@ -527,12 +529,17 @@ static void tape_card_process(int32_t out[MACHINE_BLOCK],
     for (int f = 0; f < frames; f++) {            // monitor output (level applied last)
         int32_t v = out[f * 2] >> 16, vr = out[f * 2 + 1] >> 16;
         float g = lvl * tp_mute_step();
-        float o = (float)v * g;
+        float fv = (float)v, fvr = (float)vr;
+        if (tp.flt_mode != TPF_OFF) {                 // the OUTPUT filter: heard, not recorded
+            fv = tp_flt_out(&tp.flt, fv, coef, q);
+            if (tp.stereo) fvr = tp_flt_out(&tp.flt_r, fvr, coef, q);
+        }
+        float o = fv * g;
         if (o > 32000.0f) o = 32000.0f; else if (o < -32000.0f) o = -32000.0f;
         int32_t s = ((int32_t)(int16_t)o) << 16;
         out[f * 2] = s; out[f * 2 + 1] = s;
         if (tp.stereo) {
-            float orr = (float)vr * g;
+            float orr = fvr * g;
             if (orr > 32000.0f) orr = 32000.0f; else if (orr < -32000.0f) orr = -32000.0f;
             out[f * 2 + 1] = ((int32_t)(int16_t)orr) << 16;
         }
@@ -562,10 +569,10 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     float kk;   // ABSOLUTE entries: the source REPLACES the base once moved (old knob curves)
     bool win_live = cvmtx_abs(&tp.mtx, TPM_WIN, &kk);
     float win_k = kk;
-    if (win_live) tp.win_move = (kk - 0.5f) * 2.0f;                             // K5 noon = home (free tapes)
-    if (cvmtx_abs(&tp.mtx, TPM_CUT, &kk)) tp.cutoff   = 30.0f * powf(200.0f, kk); // 30 Hz .. 6 kHz
+    if (win_live) tp.win_move = (kk - 0.5f) * 2.0f;                             // noon = home (free tapes)
+    if (cvmtx_abs(&tp.mtx, TPM_CUT, &kk)) tp.cutoff   = 30.0f * powf(533.0f, kk); // 30 Hz .. 16 kHz (top of the knob = open)
     if (cvmtx_abs(&tp.mtx, TPM_RES, &kk)) tp.res01    = kk;
-    if (cvmtx_abs(&tp.mtx, TPM_SPD, &kk)) tp.spd_k    = kk;                       // K8 noon = straight
+    if (cvmtx_abs(&tp.mtx, TPM_SPD, &kk)) tp.spd_k    = kk;                       // noon = straight
     // offset reads; an ABS source on a dest with no absolute meaning (crop
     // points, level, FX rows) acts as a bipolar knob around centre
     #define TP_MX(d) (cvmtx_abs(&tp.mtx, (d), &kk) ? (kk - 0.5f) * 2.0f : cvmtx_val(&tp.mtx, cvm, (d)))
@@ -1005,20 +1012,10 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         // filter -> drive, staged at UNITY into out[] for the chain
         float y = src;
         if (fx_apply) {
-            if (tp.flt_mode != TPF_OFF) {
-                float lp, bp, hp;
-                svf_step(&tp.flt, y, coef, q, &lp, &bp, &hp);
-                y = tp.flt_mode == TPF_LP ? lp : tp.flt_mode == TPF_BP ? bp : hp;
-            }
             if (tp.drive > 0.005f) y = tp_softclip(y, tp.drive);
         }
         float yr = srcr;
         if (st && fx_apply) {
-            if (tp.flt_mode != TPF_OFF) {
-                float lp, bp, hp;
-                svf_step(&tp.flt_r, yr, coef, q, &lp, &bp, &hp);
-                yr = tp.flt_mode == TPF_LP ? lp : tp.flt_mode == TPF_BP ? bp : hp;
-            }
             if (tp.drive > 0.005f) yr = tp_softclip(yr, tp.drive);
         }
         // a cut = the source changed, or the tape head jumped (seam, retrigger,
@@ -1168,8 +1165,10 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             }
             if (mixm[f]) { vl += (int32_t)tmon[f]; vr += (int32_t)tmonr[f]; }   // hear the loop under the overdub
             float g = lvl * tp_mute_step() * (28000.0f / 32767.0f);
-            float ol = tp_dk(&s_dk_out, (float)vl, f == 0 && rack_cut) * g;
-            float orr = tp_dk(&s_dk_out_r, (float)vr, f == 0 && rack_cut) * g;
+            float ol = tp_dk(&s_dk_out, (float)vl, f == 0 && rack_cut);
+            float orr = tp_dk(&s_dk_out_r, (float)vr, f == 0 && rack_cut);
+            if (tp.flt_mode != TPF_OFF) { ol = tp_flt_out(&tp.flt, ol, coef, q); orr = tp_flt_out(&tp.flt_r, orr, coef, q); }
+            ol *= g; orr *= g;
             if (ol > 32000.0f) ol = 32000.0f; else if (ol < -32000.0f) ol = -32000.0f;
             if (orr > 32000.0f) orr = 32000.0f; else if (orr < -32000.0f) orr = -32000.0f;
             out[f * 2] = ((int32_t)(int16_t)ol) << 16;
@@ -1180,6 +1179,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         // the rack switching in or out (PRE: on for input, off for playback)
         // is a cut of its own, after the chain
         float vo = tp_dk(&s_dk_out, (float)v, f == 0 && rack_cut);
+        if (tp.flt_mode != TPF_OFF) vo = tp_flt_out(&tp.flt, vo, coef, q);
         float o = vo * lvl * tp_mute_step() * (28000.0f / 32767.0f);
         if (o > 32000.0f) o = 32000.0f; else if (o < -32000.0f) o = -32000.0f;
         int32_t s = ((int32_t)(int16_t)o) << 16;
@@ -1894,6 +1894,21 @@ void tape_rebuild_peaks(bool full)
 {
     if (tp.tape.nblk == 0 || tp.cap == 0) return;
     uint32_t span = tape_view_span();
+    if (tp.recording && tp.rec_extend && tp.peak_span && span > tp.peak_span && tp.peaks_done) {
+        // A take being recorded zoomed out: squeeze the columns already drawn
+        // instead of reading the whole take again. That re-read was tens of
+        // thousands of PSRAM reads on the UI task while the audio task was
+        // writing the same memory, and it glitched the recording (Arlo 12-16).
+        float r = (float)span / (float)tp.peak_span;
+        for (int c = 0; c < TP_PEAKS; c++) {
+            int a0 = (int)((float)c * r), a1 = (int)((float)(c + 1) * r);
+            uint8_t pk = 0;
+            for (int k = a0; k <= a1 && k < TP_PEAKS; k++) if (tp.peaks[k] > pk) pk = tp.peaks[k];
+            tp.peaks[c] = a0 < TP_PEAKS ? pk : 0;     // (reads run ahead of writes: a0 >= c)
+        }
+        tp.peak_span = span;
+        full = false;
+    }
     if (span != tp.peak_span) full = true;           // the view changed: every column moves
     uint32_t upto = tp.len;
     uint32_t from = full ? 0 : tp.peaks_done;
@@ -1922,9 +1937,11 @@ const char *tape_mtx_labels[TPM_N] = { "Crop In", "Crop Out", "Window",
                                        "FX1 (off)", "FX1 (off)",
                                        "FX2 (off)", "FX2 (off)", "Rev Mix",
                                        "Reso", "Speed", "Length" };
-// the panel knobs as ABSOLUTE matrix entries: K5 window move, K6 cutoff,
-// K7 reso, K8 tape speed (CV5..8 = 4..7). Drive stays Setup-only (Arlo 2026-07-25).
-const int8_t tape_mtx_defaults[TPM_N] = { -1, -1, 4, -1, 5, -1, -1, -1, -1, -1, 6, 7, 2 };
+// the panel knobs as ABSOLUTE matrix entries (CV5..8 = 4..7), since 2026-12-16:
+// K5 tape speed, K6 window move (scrub), K7 loop length, K8 output filter
+// cutoff. Scrub and Length sit on the middle pair (Arlo). Reso is a Setup value
+// unless a jack is given to it. Drive stays Setup-only (Arlo 2026-07-25).
+const int8_t tape_mtx_defaults[TPM_N] = { -1, -1, 5, -1, 7, -1, -1, -1, -1, -1, -1, 4, 6 };
 
 void tape_mtx_refresh_labels(void)
 {
@@ -1943,9 +1960,9 @@ static esp_err_t tape_start(void)
     tp.len_sel = 1;                            // 30 s default
     tp.tr_play = 8; tp.tr_rec = 9;            // TR1 play, TR2 record unless the preset says otherwise
     tp.level = 0.9f;
-    tp.cutoff = 2000.0f;
+    tp.cutoff = 16000.0f;
     tp.res01 = 0.1f;
-    tp.flt_mode = TPF_OFF;
+    tp.flt_mode = TPF_LP;                      // on the output, with K8 on its cutoff: open at the top
     tp.monitor = true;
     tp.sync = true; tp.tape_bf = 0.0f; tp.speed = 1.0f; tp.play_cue = false; tp.rec_target_b = 0.0f;
     tp.mute_g = 1.0f;                          // monitor open (tp_mute_step ducks it during loads)
@@ -2044,7 +2061,7 @@ static void tape_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "ptr"))  && cJSON_IsNumber(j)) tp.tr_play = (j->valueint == 9) ? 9 : 8;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "rtr"))  && cJSON_IsNumber(j)) tp.tr_rec  = (j->valueint == 8) ? 8 : 9;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "flt"))  && cJSON_IsNumber(j)) tp.flt_mode = tp_clampi(j->valueint, 0, TPF_N - 1);
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "cut"))  && cJSON_IsNumber(j)) tp.cutoff = tp_clampf((float)j->valuedouble, 30, 6000);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "cut"))  && cJSON_IsNumber(j)) tp.cutoff = tp_clampf((float)j->valuedouble, 30, 16000);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "res"))  && cJSON_IsNumber(j)) tp.res01 = tp_clampf((float)j->valuedouble, 0, 1);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "drv"))  && cJSON_IsNumber(j)) tp.drive = tp_clampf((float)j->valuedouble, 0, 1);
     fxrack_load(&tp_rk, node);                  // slots + effect params; migrates legacy on/off bools + divisions

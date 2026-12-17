@@ -316,7 +316,7 @@ static inline float tp_cut_eff(void){
         float m = tp.mx_cut * tp.mx_cut * (tp.mx_cut < 0 ? -1.0f : 1.0f);
         c *= powf(200.0f, m);
     }
-    return tp_clampf(c, 20.0f, 6500.0f);
+    return tp_clampf(c, 20.0f, 16000.0f);
 }
 
 // effective crop window after the K5 window-move performance offset

@@ -959,7 +959,7 @@ static void tape_adj(int i, int dir)
         case 2: clock_ui_adj_bpm(d); break;
         case 3: { int m = tp.flt_mode + dir; if (m < 0) m = TPF_N - 1; if (m >= TPF_N) m = 0;
                   tp.flt_mode = m; } break;
-        case 4: tp.cutoff = tp_clampf(tp.cutoff * (dir > 0 ? 1.12f : 0.893f), 30, 6000); break;
+        case 4: tp.cutoff = tp_clampf(tp.cutoff * (dir > 0 ? 1.12f : 0.893f), 30, 16000); break;
         case 5: tp.res01 = tp_clampf(tp.res01 + d * 0.05f, 0, 1); break;
         case 6: tp.drive = tp_clampf(tp.drive + d * 0.05f, 0, 1); break;
         case 7: tp.level = tp_clampf(tp.level + d * 0.05f, 0, 1.2f); break;
