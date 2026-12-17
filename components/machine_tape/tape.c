@@ -86,6 +86,28 @@ static int bank_alloc(tp_bank_t *b, uint32_t frames)
     return b->cap == frames ? 0 : 1;      // 1 = trimmed
 }
 
+// The tape itself. Stereo is two banks of the same length out of the same
+// memory: ask for the length, and if the second bank comes up short, split
+// what there is between them.
+static int tp_tape_alloc(uint32_t want)
+{
+    bank_free(&tp.tape_r);
+    if (!tp.stereo) return bank_alloc(&tp.tape, want);
+    bank_free(&tp.tape);
+    for (int pass = 0; pass < 3; pass++) {
+        int r = bank_alloc(&tp.tape, want);
+        if (r < 0) return -1;
+        uint32_t l = tp.tape.cap;
+        int r2 = bank_alloc(&tp.tape_r, l);
+        uint32_t rr = r2 < 0 ? 0 : tp.tape_r.cap;
+        if (rr >= l) return r;
+        bank_free(&tp.tape_r); bank_free(&tp.tape);
+        want = ((l + rr) / 2) & ~TP_BLK_MASK;          // whole blocks each
+        if (want == 0) return -1;
+    }
+    return -1;
+}
+
 // ---- helpers -----------------------------------------------------------------
 uint32_t tape_beat_frames(void)
 {
@@ -213,6 +235,7 @@ static inline float tp_softclip(float x, float amt)
 #define TP_DK_N   220                 // ~5 ms
 typedef struct { float prev, amp; int n; } tp_dk_t;
 static tp_dk_t s_dk_src, s_dk_out;    // before the rack (source cuts) / after it (rack on-off)
+static tp_dk_t s_dk_src_r, s_dk_out_r;   // the right channel's (stereo)
 static uint8_t  s_dk_id;              // what the last frame played: 0 nothing, 1 input, 2 tape
 static uint32_t s_dk_lastp;           // tape frame it read
 static bool     s_dk_rack;            // rack state of the last block
@@ -455,12 +478,14 @@ static void tape_card_process(int32_t out[MACHINE_BLOCK],
         coef = svf_coef(fc, TP_RATE, 1.0f);
         q = svf_damp(tp.res01, 0.6f, 2.0f);
         if (!(fabsf(tp.flt.lp) < 1e9f) || !(fabsf(tp.flt.bp) < 1e9f)) svf_reset(&tp.flt);
+        if (!(fabsf(tp.flt_r.lp) < 1e9f) || !(fabsf(tp.flt_r.bp) < 1e9f)) svf_reset(&tp.flt_r);
     }
     int frames = MACHINE_BLOCK / 2;
     for (int f = 0; f < frames; f++) {
         float in_mid = (float)(((int32_t)(int16_t)(in[f*2] >> 16) +
                                 (int32_t)(int16_t)(in[f*2+1] >> 16)) >> 1) / 32768.0f;
         float y = in_mid;
+        if (tp.stereo) y = (float)(int16_t)(in[f*2] >> 16) / 32768.0f;
         if (tp.flt_mode != TPF_OFF) {
             float lp, bp, hp; svf_step(&tp.flt, y, coef, q, &lp, &bp, &hp);
             y = tp.flt_mode == TPF_LP ? lp : tp.flt_mode == TPF_BP ? bp : hp;
@@ -470,6 +495,17 @@ static void tape_card_process(int32_t out[MACHINE_BLOCK],
         if (u > 32767.0f) u = 32767.0f; else if (u < -32768.0f) u = -32768.0f;
         int32_t su = ((int32_t)(int16_t)u) << 16;
         out[f * 2] = su; out[f * 2 + 1] = su;
+        if (tp.stereo) {                              // the right channel through its own tone stage
+            float yr = (float)(int16_t)(in[f*2+1] >> 16) / 32768.0f;
+            if (tp.flt_mode != TPF_OFF) {
+                float lp, bp, hp; svf_step(&tp.flt_r, yr, coef, q, &lp, &bp, &hp);
+                yr = tp.flt_mode == TPF_LP ? lp : tp.flt_mode == TPF_BP ? bp : hp;
+            }
+            if (tp.drive > 0.005f) yr = tp_softclip(yr, tp.drive);
+            float ur = yr * 32767.0f;
+            if (ur > 32767.0f) ur = 32767.0f; else if (ur < -32768.0f) ur = -32768.0f;
+            out[f * 2 + 1] = ((int32_t)(int16_t)ur) << 16;
+        }
     }
     float bpm = clock_core_beat_bpm();
     if (bpm <= 0.0f) bpm = clock_core_int_bpm();
@@ -480,11 +516,17 @@ static void tape_card_process(int32_t out[MACHINE_BLOCK],
 
     float lvl = tp_lvl_eff();                     // Level + CV matrix offset
     for (int f = 0; f < frames; f++) {            // monitor output (level applied last)
-        int32_t v = out[f * 2] >> 16;
-        float o = (float)v * lvl * tp_mute_step();
+        int32_t v = out[f * 2] >> 16, vr = out[f * 2 + 1] >> 16;
+        float g = lvl * tp_mute_step();
+        float o = (float)v * g;
         if (o > 32000.0f) o = 32000.0f; else if (o < -32000.0f) o = -32000.0f;
         int32_t s = ((int32_t)(int16_t)o) << 16;
         out[f * 2] = s; out[f * 2 + 1] = s;
+        if (tp.stereo) {
+            float orr = (float)vr * g;
+            if (orr > 32000.0f) orr = 32000.0f; else if (orr < -32000.0f) orr = -32000.0f;
+            out[f * 2 + 1] = ((int32_t)(int16_t)orr) << 16;
+        }
     }
 }
 
@@ -841,6 +883,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         coef = svf_coef(fc, TP_RATE, 1.0f);
         q = svf_damp(tp.res01, 0.6f, 2.0f);
         if (!(fabsf(tp.flt.lp) < 1e9f) || !(fabsf(tp.flt.bp) < 1e9f)) svf_reset(&tp.flt);
+        if (!(fabsf(tp.flt_r.lp) < 1e9f) || !(fabsf(tp.flt_r.bp) < 1e9f)) svf_reset(&tp.flt_r);
     }
 
     bool have_tape = tp.tape.nblk > 0;
@@ -876,19 +919,26 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     bool     wdo[MACHINE_BLOCK / 2];
     bool     wfill[MACHINE_BLOCK / 2];
     int16_t  dryv[MACHINE_BLOCK / 2];   // pre-FX source per frame — what POST route prints
+    int16_t  dryr[MACHINE_BLOCK / 2];   // its right channel (stereo)
+    const bool st = tp_st();            // two channels end to end; mono runs exactly as before
     float    wg[MACHINE_BLOCK / 2];     // share of the NEW audio in the write (overdub blend-out)
     if (s_xf_arm) { s_xf_arm = false; s_xf_n = TP_XF_N; }
     for (int f = 0; f < frames; f++) {
         // source: input while recording-from-input or monitoring; else tape
-        float src = 0.0f;
+        float src = 0.0f, srcr = 0.0f;
         uint32_t p = (uint32_t)tp.pos;
         bool on_tape = tp.playing && have_tape && tp.len && p < tp.len;
         float in_mid = (float)(((int32_t)(int16_t)(in[f*2] >> 16) +
                                 (int32_t)(int16_t)(in[f*2+1] >> 16)) >> 1) / 32768.0f;
-        if (tp.recording && tp.rec_src == TPS_INPUT)      src = in_mid;
+        float in_l = in_mid, in_r = in_mid;
+        if (st) { in_l = (float)(int16_t)(in[f*2] >> 16) / 32768.0f; in_r = (float)(int16_t)(in[f*2+1] >> 16) / 32768.0f; }
+        if (tp.recording && tp.rec_src == TPS_INPUT)      { src = in_l; srcr = in_r; }
         else if (on_tape) {
             float fr = (float)(tp.pos - (double)p);
-            if (spd == 1.0 && fr == 0.0f)                 src = (float)tp_rd(p) / 32768.0f;
+            if (spd == 1.0 && fr == 0.0f) {
+                src = (float)tp_rd(p) / 32768.0f;
+                if (st) srcr = (float)tp_rdc(1, p) / 32768.0f;
+            }
             else {
                 // off-speed: 4-point Hermite across the loop seam (neighbours wrap
                 // inside the window, so the seam is read the way it is played)
@@ -901,14 +951,22 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                 float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
                 float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
                 src = (((c3 * fr + c2) * fr + c1) * fr + y1) / 32768.0f;
+                if (st) {
+                    y0 = (float)tp_rdc(1, i0); y1 = (float)tp_rdc(1, p); y2 = (float)tp_rdc(1, i2); y3 = (float)tp_rdc(1, i3);
+                    c1 = 0.5f * (y2 - y0);
+                    c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+                    c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+                    srcr = (((c3 * fr + c2) * fr + c1) * fr + y1) / 32768.0f;
+                }
             }
         }
-        else if (!tp.playing && tp.monitor)               src = in_mid;
+        else if (!tp.playing && tp.monitor)               { src = in_l; srcr = in_r; }
         if (s_xf_n) {
             if (on_tape && !(tp.recording && tp.rec_src == TPS_INPUT) && s_xf_pos >= 0.0 && s_xf_pos < (double)tp.len) {
                 float x = (float)s_xf_n * (1.0f / TP_XF_N);
                 float g = x * x * (3.0f - 2.0f * x);              // 1 -> 0
                 src += ((float)tp_rd((uint32_t)s_xf_pos) / 32768.0f - src) * g;
+                if (st) srcr += ((float)tp_rdc(1, (uint32_t)s_xf_pos) / 32768.0f - srcr) * g;
                 s_xf_pos += spd; s_xf_n--;
             } else s_xf_n = 0;
         }
@@ -922,6 +980,15 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                 y = tp.flt_mode == TPF_LP ? lp : tp.flt_mode == TPF_BP ? bp : hp;
             }
             if (tp.drive > 0.005f) y = tp_softclip(y, tp.drive);
+        }
+        float yr = srcr;
+        if (st && fx_apply) {
+            if (tp.flt_mode != TPF_OFF) {
+                float lp, bp, hp;
+                svf_step(&tp.flt_r, yr, coef, q, &lp, &bp, &hp);
+                yr = tp.flt_mode == TPF_LP ? lp : tp.flt_mode == TPF_BP ? bp : hp;
+            }
+            if (tp.drive > 0.005f) yr = tp_softclip(yr, tp.drive);
         }
         // a cut = the source changed, or the tape head jumped (seam, retrigger,
         // a take finalized back to its start)
@@ -937,6 +1004,12 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         int32_t su = ((int32_t)(int16_t)u) << 16;
         out[f * 2] = su;
         out[f * 2 + 1] = su;
+        if (st) {
+            float ur = tp_dk(&s_dk_src_r, yr * 32767.0f, cut);
+            if (ur > 32767.0f) ur = 32767.0f; else if (ur < -32768.0f) ur = -32768.0f;
+            dryr[f] = (int16_t)ur;
+            out[f * 2 + 1] = ((int32_t)(int16_t)ur) << 16;
+        }
 
         // plan the record write (the POST-CHAIN sample is stored below). Fresh take
         // extends len; overdub writes within the existing loop.
@@ -1012,13 +1085,37 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         if (wdo[f]) {
             // PRE prints the post-chain sample; POST prints the dry snapshot, so
             // the chain lives after the head and never lands on the tape
+            if (!st) {
             int16_t nv = fx_post ? dryv[f] : (int16_t)v;
             if (wg[f] < 1.0f) nv = (int16_t)((float)tp_rd(wpos[f]) * (1.0f - wg[f]) + (float)nv * wg[f]);
             tp_wr(wpos[f], nv);
             if (wfill[f]) tp_wr(wpos[f] - 1, nv);
+            }
             // recording over the region a drop/auto-save is emitting: the file
             // will hold a blend, so mark it instead of shipping a silent lie
             if (wr_chk && wpos[f] >= tp.save_a && wpos[f] < tp.save_b) tp.drop_spoiled = true;
+        }
+        if (st) {
+            // two channels: each side of the post-chain buffer goes to its own
+            // bank and its own output
+            int32_t vl = out[f * 2] >> 16, vr = out[f * 2 + 1] >> 16;
+            if (wdo[f]) {
+                int16_t nl = fx_post ? dryv[f] : (int16_t)vl, nr = fx_post ? dryr[f] : (int16_t)vr;
+                if (wg[f] < 1.0f) {
+                    nl = (int16_t)((float)tp_rd(wpos[f]) * (1.0f - wg[f]) + (float)nl * wg[f]);
+                    nr = (int16_t)((float)tp_rdc(1, wpos[f]) * (1.0f - wg[f]) + (float)nr * wg[f]);
+                }
+                tp_wr(wpos[f], nl); tp_wrc(1, wpos[f], nr);
+                if (wfill[f]) { tp_wr(wpos[f] - 1, nl); tp_wrc(1, wpos[f] - 1, nr); }
+            }
+            float g = lvl * tp_mute_step() * (28000.0f / 32767.0f);
+            float ol = tp_dk(&s_dk_out, (float)vl, f == 0 && rack_cut) * g;
+            float orr = tp_dk(&s_dk_out_r, (float)vr, f == 0 && rack_cut) * g;
+            if (ol > 32000.0f) ol = 32000.0f; else if (ol < -32000.0f) ol = -32000.0f;
+            if (orr > 32000.0f) orr = 32000.0f; else if (orr < -32000.0f) orr = -32000.0f;
+            out[f * 2] = ((int32_t)(int16_t)ol) << 16;
+            out[f * 2 + 1] = ((int32_t)(int16_t)orr) << 16;
+            continue;
         }
         // the rack switching in or out (PRE: on for input, off for playback)
         // is a cut of its own, after the chain
@@ -1075,7 +1172,7 @@ int tape_set_len_sel(int sel)
     sel = tp_clampi(sel, 0, TP_LEN_OPTS - 1);
     uint32_t want = TP_LEN_SECS[sel] * TP_RATE;
     tp.cap = 0; tp.len = 0;                     // nothing to play or record into meanwhile
-    if (bank_alloc(&tp.tape, want) < 0) { tp.cap = 0; return -2; }
+    if (tp_tape_alloc(want) < 0) { tp.cap = 0; return -2; }
     tp.cap = tp.tape.cap;                       // may be trimmed (fail-soft)
     tp.len_sel = sel;
     tp.len = 0; tp.in_pt = tp.out_pt = 0; tp.pos = 0;
@@ -1084,6 +1181,21 @@ int tape_set_len_sel(int sel)
     tp.peaks_done = 0; tp.peak_span = 0;
     tp.take_dirty = false; tp.cropped = false; tp.restore_id[0] = 0;
     return 0;
+}
+
+// Setup "Channels". Like a length change it starts from an empty tape: the
+// two layouts cannot hold each other's audio in place.
+int tape_set_stereo(bool on)
+{
+    if (!tp_stopped()) return -1;
+    if (on == tp.stereo) return 0;
+    tp_settle_saves();
+    tp.cap = 0; tp.len = 0;
+    bank_free(&tp.clip); bank_free(&tp.clip_r); tp.clip_len = 0;   // a clipboard of the other layout
+    tp.stereo = on;
+    int r = tape_set_len_sel(tp.len_sel);
+    svf_reset(&tp.flt_r);
+    return r;
 }
 
 // The monitor is muted for the whole load (see tp.loading) — this streams from
@@ -1129,6 +1241,7 @@ static int tape_load_inner(const char *name)
         sd_lock_give();
         if (got == 0) break;
         for (size_t i = 0; i < got; i++) {
+            if (tp_st()) { tp_wr(done + (uint32_t)i, stage[i*2]); tp_wrc(1, done + (uint32_t)i, stage[i*2+1]); continue; }
             int32_t mid = ((int32_t)stage[i*2] + (int32_t)stage[i*2+1]) >> 1;
             tp_wr(done + (uint32_t)i, (int16_t)mid);
         }
@@ -1296,12 +1409,15 @@ void tape_norm(void)
     if (!tp_can_edit()) return;
     crop_clamp();
     int pk = 1;
-    for (uint32_t i = tp.in_pt; i < tp.out_pt; i++) { int v = tp_rd(i); if (v < 0) v = -v; if (v > pk) pk = v; }
+    const int nch = TP_NCH;                       // one gain for both sides: the image stays put
+    for (int c = 0; c < nch; c++)
+    for (uint32_t i = tp.in_pt; i < tp.out_pt; i++) { int v = tp_rdc(c, i); if (v < 0) v = -v; if (v > pk) pk = v; }
     float g = 31000.0f / (float)pk;
     if (g <= 1.001f && g >= 0.999f) return;
+    for (int c = 0; c < nch; c++)
     for (uint32_t i = tp.in_pt; i < tp.out_pt; i++) {
-        float v = (float)tp_rd(i) * g;
-        tp_wr(i, (int16_t)tp_clampf(v, -32768.0f, 32767.0f));
+        float v = (float)tp_rdc(c, i) * g;
+        tp_wrc(c, i, (int16_t)tp_clampf(v, -32768.0f, 32767.0f));
     }
     tp_edited();
     tape_rebuild_peaks(true);
@@ -1311,8 +1427,10 @@ void tape_reverse(void)
 {
     if (!tp_can_edit()) return;
     crop_clamp();
-    uint32_t a = tp.in_pt, b = tp.out_pt - 1;
-    while (a < b) { int16_t t = tp_rd(a); tp_wr(a, tp_rd(b)); tp_wr(b, t); a++; b--; }
+    for (int c = 0, nch = TP_NCH; c < nch; c++) {
+        uint32_t a = tp.in_pt, b = tp.out_pt - 1;
+        while (a < b) { int16_t t = tp_rdc(c, a); tp_wrc(c, a, tp_rdc(c, b)); tp_wrc(c, b, t); a++; b--; }
+    }
     tp.tape_bf = 0.0f;                    // the beat grid is mirrored: the stamp no longer fits
     tp_edited();
     tape_rebuild_peaks(true);
@@ -1327,8 +1445,10 @@ void tape_fade(void)
     if (F * 2 > n) F = n / 2;
     for (uint32_t i = 0; i < F; i++) {
         float g = (float)i / (float)F;
-        tp_wr(tp.in_pt + i, (int16_t)((float)tp_rd(tp.in_pt + i) * g));
-        tp_wr(tp.out_pt - 1 - i, (int16_t)((float)tp_rd(tp.out_pt - 1 - i) * g));
+        for (int c = 0, nch = TP_NCH; c < nch; c++) {
+            tp_wrc(c, tp.in_pt + i, (int16_t)((float)tp_rdc(c, tp.in_pt + i) * g));
+            tp_wrc(c, tp.out_pt - 1 - i, (int16_t)((float)tp_rdc(c, tp.out_pt - 1 - i) * g));
+        }
     }
     if (F) tp_edited();
     tape_rebuild_peaks(true);
@@ -1341,9 +1461,16 @@ int tape_copy(void)
     if (!tp_can_edit()) return -1;
     crop_clamp();
     uint32_t n = tp.out_pt - tp.in_pt;
+    bank_free(&tp.clip_r);
     int r = bank_alloc(&tp.clip, n);
     if (r < 0) { tp.clip_len = 0; return -2; }
     if (tp.clip.cap < n) n = tp.clip.cap;             // trimmed (fail-soft)
+    if (tp_st()) {
+        int r2 = bank_alloc(&tp.clip_r, n);
+        if (r2 < 0) { bank_free(&tp.clip); tp.clip_len = 0; return -2; }
+        if (tp.clip_r.cap < n) { n = tp.clip_r.cap; r = 1; }
+        for (uint32_t i = 0; i < n; i++) bank_wr(&tp.clip_r, i, tp_rdc(1, tp.in_pt + i));
+    }
     for (uint32_t i = 0; i < n; i++) bank_wr(&tp.clip, i, tp_rd(tp.in_pt + i));
     tp.clip_len = n;
     return r;
@@ -1359,20 +1486,26 @@ int tape_cut(void)
     // stage the cut in a fresh bank: a refused Cut used to have replaced the
     // clipboard already (G2-8). Only when the old clipboard is what's in the
     // way is it given up for one more try.
-    static tp_bank_t nb;
-    if (bank_alloc(&nb, n) != 0) {
-        bank_free(&nb);
+    static tp_bank_t nb, nbr;
+    const bool st = tp_st();
+    #define TP_CUT_GET() (bank_alloc(&nb, n) == 0 && (!st || bank_alloc(&nbr, n) == 0))
+    if (!TP_CUT_GET()) {
+        bank_free(&nb); bank_free(&nbr);
         if (!tp.clip_len) return -1;
-        bank_free(&tp.clip); tp.clip_len = 0;
-        if (bank_alloc(&nb, n) != 0) { bank_free(&nb); return -1; }
+        bank_free(&tp.clip); bank_free(&tp.clip_r); tp.clip_len = 0;
+        if (!TP_CUT_GET()) { bank_free(&nb); bank_free(&nbr); return -1; }
     }
-    bank_free(&tp.clip);
-    tp.clip = nb;
+    #undef TP_CUT_GET
+    bank_free(&tp.clip); bank_free(&tp.clip_r);
+    tp.clip = nb; tp.clip_r = nbr;
     memset(&nb, 0, sizeof(nb));                       // the blocks belong to clip now
+    memset(&nbr, 0, sizeof(nbr));
     for (uint32_t i = 0; i < n; i++) bank_wr(&tp.clip, i, tp_rd(tp.in_pt + i));
+    if (st) for (uint32_t i = 0; i < n; i++) bank_wr(&tp.clip_r, i, tp_rdc(1, tp.in_pt + i));
     tp.clip_len = n;
+    for (int c = 0, nch = TP_NCH; c < nch; c++)
     for (uint32_t i = tp.out_pt; i < tp.len; i++)     // close the gap (forward)
-        tp_wr(i - n, tp_rd(i));
+        tp_wrc(c, i - n, tp_rdc(c, i));
     tp.len -= n;
     tp.out_pt = tp.in_pt;                             // collapse: splice point
     if (tp.len) {
@@ -1393,10 +1526,14 @@ int tape_paste(void)
     if (tp.len + n > tp.cap) n = tp.cap - tp.len;     // clamp: paste what fits
     if (n == 0) return -2;
     uint32_t at = tp.len ? tp.in_pt : 0;
-    for (uint32_t i = tp.len; i > at; i--)            // shift right (backward)
-        tp_wr(i - 1 + n, tp_rd(i - 1));
-    for (uint32_t i = 0; i < n; i++)
-        tp_wr(at + i, bank_rd(&tp.clip, i));
+    for (int c = 0, nch = TP_NCH; c < nch; c++) {
+        // a mono clipboard pastes onto both sides
+        const tp_bank_t *cb = (c && tp.clip_r.nblk) ? &tp.clip_r : &tp.clip;
+        for (uint32_t i = tp.len; i > at; i--)            // shift right (backward)
+            tp_wrc(c, i - 1 + n, tp_rdc(c, i - 1));
+        for (uint32_t i = 0; i < n; i++)
+            tp_wrc(c, at + i, bank_rd(cb, i));
+    }
     tp.len += n;
     tp.in_pt = at;
     tp.out_pt = at + n;                               // crop = the pasted material
@@ -1443,7 +1580,7 @@ static void save_task(void *pv)
     bool ok = true;
     for (uint32_t i = a; i < b; ) {
         int n = 0;
-        while (n < 512 && i < b) { int16_t v = tp_rd(i); chunk[n*2] = v; chunk[n*2+1] = v; n++; i++; }
+        while (n < 512 && i < b) { int16_t v = tp_rd(i); chunk[n*2] = v; chunk[n*2+1] = tp_st() ? tp_rdc(1, i) : v; n++; i++; }
         sd_lock_take();
         if (fwrite(chunk, sizeof(int16_t) * 2, n, f) != (size_t)n) ok = false;   // card full
         sd_lock_give();
@@ -1681,7 +1818,11 @@ static void tp_peak_cols(int c0, int c1, uint32_t span, uint32_t upto)
         if (a >= b) { tp.peaks[c] = 0; continue; }
         uint32_t step = (b - a) / 64 + 1;
         int pk = 0;
-        for (uint32_t s = a; s < b; s += step) { int v = tp_rd(s); if (v < 0) v = -v; if (v > pk) pk = v; }
+        const bool st = tp_st();
+        for (uint32_t s = a; s < b; s += step) {
+            int v = tp_rd(s); if (v < 0) v = -v; if (v > pk) pk = v;
+            if (st) { v = tp_rdc(1, s); if (v < 0) v = -v; if (v > pk) pk = v; }
+        }
         pk >>= 7;
         tp.peaks[c] = (uint8_t)(pk > 255 ? 255 : pk);
     }
@@ -1762,7 +1903,7 @@ static esp_err_t tape_start(void)
     cvmtx_init(&tp.mtx, (const char *const *)tape_mtx_labels, TPM_N, tape_mtx_defaults);
     tp.mtx.nodirty = (1u << TPM_WIN) | (1u << TPM_SPD) | (1u << TPM_LEN);   // K5 window move and K8 speed are performance-only, never autosaved
     tp.len_fr = 0; tp.mov_fr = 0; tp.spd_k = 0.5f; tp.spd_user = 1.0f;
-    if (bank_alloc(&tp.tape, TP_LEN_SECS[tp.len_sel] * TP_RATE) < 0) {
+    if (tp_tape_alloc(TP_LEN_SECS[tp.len_sel] * TP_RATE) < 0) {
         ESP_LOGE(TAG, "tape bank alloc failed");
         return ESP_ERR_NO_MEM;
     }
@@ -1785,7 +1926,9 @@ static void tape_stop(void)
     // remember what's in the buffer so we can reload it on return (empty = nothing)
     configSetStringSetting("tapelast", tp.len > 1 ? tp.restore_id : "");
     bank_free(&tp.tape);
+    bank_free(&tp.tape_r);
     bank_free(&tp.clip);
+    bank_free(&tp.clip_r);
     tp.clip_len = 0;
     tp.cap = 0; tp.len = 0;
     reverb_free(&tp.rv);
@@ -1797,6 +1940,7 @@ static cJSON *tape_preset_save(void)
 {
     cJSON *o = cJSON_CreateObject();
     cJSON_AddNumberToObject(o, "lsel", tp.len_sel);
+    cJSON_AddBoolToObject(o, "st", tp.stereo);
     cJSON_AddNumberToObject(o, "ptr", tp.tr_play);
     cJSON_AddNumberToObject(o, "rtr", tp.tr_rec);
     cJSON_AddNumberToObject(o, "flt", tp.flt_mode);
@@ -1828,6 +1972,7 @@ static void tape_preset_load(const cJSON *node)
 {
     if (!node) return;
     cJSON *j;
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "st")) && cJSON_IsBool(j)) tape_set_stereo(cJSON_IsTrue(j));
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "lsel")) && cJSON_IsNumber(j)) {
         int s = tp_clampi(j->valueint, 0, TP_LEN_OPTS - 1);
         if (s != tp.len_sel) tape_set_len_sel(s);

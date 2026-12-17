@@ -79,7 +79,9 @@ enum { TPQ_OFF = 0, TPQ_BEAT, TPQ_BAR, TPQ_PHRASE, TPQ_N };
 
 typedef struct {
     // tape
-    tp_bank_t tape;                   // PSRAM banks, mono
+    tp_bank_t tape;                   // PSRAM banks: mono, or the LEFT channel
+    tp_bank_t tape_r;                 // the RIGHT channel (stereo only; same length)
+    bool      stereo;                 // Setup "Channels": two banks share the memory, so half the time
     uint32_t cap;                     // usable frames (== tape.cap)
     uint32_t len;                     // used extent (record/load high-water)
     int      len_sel;                 // 0/1/2 -> 15/30/60 s (realloc on change)
@@ -116,6 +118,7 @@ typedef struct {
     float    res01;
     float    drive;                   // 0..1 cubic soft-clip amount
     svf_t    flt;
+    svf_t    flt_r;                   // right channel of the same stage (stereo)
     // FX rack: the shared curated slot rack (FX1/FX2 generic + FX3 reverb). Tape
     // owns these effect instances; tp_rk is a pointer-view over them. Rate effects
     // are clock-synced (Tape sets tp_rk.bpm each block -> dub delays lock to grid).
@@ -165,6 +168,7 @@ typedef struct {
     float    spd_user;                // the speed multiple it asks for, glided (1 = straight)
     // clipboard
     tp_bank_t clip;                   // PSRAM banks, lazy
+    tp_bank_t clip_r;                 // right channel of a stereo copy
     uint32_t clip_len;
     // overview peaks (rebuilt by the UI task; dirty range for live record)
     uint8_t  peaks[TP_PEAKS];
@@ -268,6 +272,11 @@ static inline float tp_clampf(float x, float lo, float hi){ return x < lo ? lo :
 static inline int   tp_clampi(int x, int lo, int hi){ return x < lo ? lo : x > hi ? hi : x; }
 static inline int16_t tp_rd(uint32_t i){ return bank_rd(&tp.tape, i); }
 static inline void    tp_wr(uint32_t i, int16_t v){ bank_wr(&tp.tape, i, v); }
+// per channel (0 = left / mono, 1 = right); TP_NCH is what the edits loop over
+static inline bool    tp_st(void){ return tp.stereo && tp.tape_r.nblk > 0; }
+#define TP_NCH        (tp_st() ? 2 : 1)
+static inline int16_t tp_rdc(int c, uint32_t i){ return bank_rd(c ? &tp.tape_r : &tp.tape, i); }
+static inline void    tp_wrc(int c, uint32_t i, int16_t v){ bank_wr(c ? &tp.tape_r : &tp.tape, i, v); }
 
 // FX ROUTE — where the chain sits relative to the RECORD HEAD:
 //   PRE   chain colours incoming audio and is PRINTED to tape; playback dry
@@ -323,6 +332,7 @@ void tape_clear(void);
 void tape_norm(void);                     // normalize crop to -0.5 dBFS
 void tape_reverse(void);                  // reverse crop
 void tape_fade(void);                     // TP_FADE_MS ramps at crop edges
+int  tape_set_stereo(bool on);            // Setup Channels; clears the tape. 0 ok
 int  tape_copy(void);                     // crop -> clipboard. 0 ok
 int  tape_cut(void);                      // copy + delete crop (close gap)
 int  tape_paste(void);                    // insert clipboard at IN. 0 ok
