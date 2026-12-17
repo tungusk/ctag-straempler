@@ -153,6 +153,11 @@ static bool tp_clock_beats(double *beats, float *bf)
 // the window before Length: crop points + K5 window shift + the CV matrix
 // offsets. WIN slides both points, IN/OUT move their own (all fractions of
 // len; the clamps keep the window sane whatever the modulation does).
+// A window pushed against the end of the tape KEEPS ITS LENGTH and stops with
+// its end on the endpoint (it used to keep its start and shrink to nothing,
+// which at full travel left a loop too short to hear). `over` = how far the
+// move asked for beyond that stop: a short Length slice still travels by it.
+static long s_base_over;
 static void tp_base_window(long *pi, long *pw)
 {
     long i = (long)tp.in_pt, o = (long)tp.out_pt;
@@ -161,10 +166,12 @@ static void tp_base_window(long *pi, long *pw)
     o += mov + (long)(tp.mx_out * (float)tp.len);
     long w = o - i;
     if (w < 64) w = 64;
-    if (i < 0) i = 0;
-    if (i > (long)tp.len - 64) i = (long)tp.len - 64;
-    if (i + w > (long)tp.len) w = (long)tp.len - i;
+    if (w > (long)tp.len) w = (long)tp.len;
     if (w < 1) w = 1;
+    long want = i;
+    if (i + w > (long)tp.len) i = (long)tp.len - w;
+    if (i < 0) i = 0;
+    s_base_over = want - i;
     *pi = i; *pw = w;
 }
 
@@ -182,10 +189,12 @@ void tape_eff_window(uint32_t *in, uint32_t *out)
     if (tp.len == 0) { *in = *out = 0; return; }
     long i, w; tp_base_window(&i, &w);
     if (tp.len_fr > 0) {
-        long ws = tp_len_slice(w), off = tp.len_off;
-        if (off > w - ws) off = w - ws;
-        if (off < 0) off = 0;
-        i += off; w = ws;
+        // the slice sits len_off into the window, plus whatever the window
+        // move could not do itself; it keeps its length to the end of the tape
+        long ws = tp_len_slice(w), st = i + s_base_over + tp.len_off;
+        if (st > (long)tp.len - ws) st = (long)tp.len - ws;
+        if (st < 0) st = 0;
+        i = st; w = ws;
     }
     *in = (uint32_t)i; *out = (uint32_t)(i + w);
 }
@@ -661,9 +670,8 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             else {
                 long rel = tp.playing ? (long)tp.pos - bi : 0;
                 if (rel < 0 || rel >= bw) rel = 0;
-                long off = grid ? (rel / nl) * nl : (plen == 0 ? rel : tp.len_off);
-                if (off > bw - nl) off = bw - nl;
-                tp.len_off = off < 0 ? 0 : off;
+                // (less what the window move adds on its own: see tape_eff_window)
+                tp.len_off = grid ? (rel / nl) * nl - s_base_over : (plen == 0 ? rel - s_base_over : tp.len_off);
             }
         }
         plen = nl;
