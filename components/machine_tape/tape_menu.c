@@ -800,6 +800,14 @@ static int tape_main_handler(int it_id, int event, void *ev_data)
             }
             unsigned ns = name_sig();                    // cheap; no TFT writes unless it moved
             if (ns != s_sig_name) { draw_header_name(); s_sig_name = ns; }
+            // the loop highlight follows Length / K5 about six times a second
+            // (it waited for the slow tick, a second behind the knob)
+            static uint8_t s_cdiv;
+            if (++s_cdiv >= 4) {
+                s_cdiv = 0;
+                unsigned cs = crop_sig();
+                if (cs != s_sig_crop) { draw_wave(); redraw_strip(); s_sig_crop = cs; }
+            }
             draw_playhead();
             break;
         }

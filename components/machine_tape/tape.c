@@ -216,6 +216,13 @@ static tp_dk_t s_dk_src, s_dk_out;    // before the rack (source cuts) / after i
 static uint8_t  s_dk_id;              // what the last frame played: 0 nothing, 1 input, 2 tape
 static uint32_t s_dk_lastp;           // tape frame it read
 static bool     s_dk_rack;            // rack state of the last block
+// A DROPPED playhead (Length or K5 moved the loop away from it, or a longer
+// loop went back to the timeline) has somewhere to blend FROM: the old head
+// plays on for ~10 ms under the new one.
+#define TP_XF_N   441
+static double s_xf_pos;               // the old head, still running
+static int    s_xf_n;                 // frames of blend left
+static bool   s_xf_arm;               // set where the head is dropped, taken by the frame loop
 static inline float tp_dk(tp_dk_t *d, float v, bool cut)
 {
     if (cut) { d->amp = d->prev - v; d->n = TP_DK_N; }
@@ -538,10 +545,14 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             if (win_live) {
                 ksm += (win_k - ksm) * 0.25f;                    // a few blocks of smoothing ahead of the bins
                 int ni = quant_idx(ksm, nb, widx, quant_hyst12(nb, 10, 40));
-                if (widx < 0) widx = ni;
+                // a K5 move places a SHORT loop itself: the slice drops to the
+                // start of the step K5 points at (it used to keep the offset it
+                // was grabbed at, so full left was not the start of the tape and
+                // the right of the travel did nothing)
+                if (widx < 0) { widx = ni; tp.len_off = 0; }
                 else if (ni == widx) { wcand = -1; wcnt = 0; }
                 else if (ni != wcand) { wcand = ni; wcnt = 1; }
-                else if (++wcnt >= 3) { widx = ni; wcand = -1; wcnt = 0; }
+                else if (++wcnt >= 3) { widx = ni; wcand = -1; wcnt = 0; tp.len_off = 0; }
                 if (widx >= nb) widx = nb - 1;
                 long origin = (long)fmodf((float)tp.in_pt, stepf);
                 mov = origin + lrintf((float)widx * stepf) - (long)tp.in_pt;
@@ -603,7 +614,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         if (nl != plen) {
             if (plen == 0) shadow = tp.pos;
             bool back = grid && tp.playing && plen > 0 && (nl == 0 || nl > plen);
-            if (back) { tp.pos = shadow; tp.ovr_last = (uint32_t)tp.pos; }
+            if (back) { s_xf_pos = tp.pos; s_xf_arm = true; tp.pos = shadow; tp.ovr_last = (uint32_t)tp.pos; }
             if (nl == 0) tp.len_off = 0;
             else {
                 long rel = tp.playing ? (long)tp.pos - bi : 0;
@@ -624,6 +635,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             if (wl > 0 && (p < (long)wi || p >= (long)wo)) {
                 long r = (p - (long)wi) % wl;
                 if (r < 0) r += wl;
+                if (!s_xf_arm) { s_xf_pos = tp.pos; s_xf_arm = true; }
                 tp.pos = (double)((long)wi + r); tp.ovr_last = (uint32_t)tp.pos;
             }
         }
@@ -865,6 +877,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     bool     wfill[MACHINE_BLOCK / 2];
     int16_t  dryv[MACHINE_BLOCK / 2];   // pre-FX source per frame — what POST route prints
     float    wg[MACHINE_BLOCK / 2];     // share of the NEW audio in the write (overdub blend-out)
+    if (s_xf_arm) { s_xf_arm = false; s_xf_n = TP_XF_N; }
     for (int f = 0; f < frames; f++) {
         // source: input while recording-from-input or monitoring; else tape
         float src = 0.0f;
@@ -891,6 +904,14 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             }
         }
         else if (!tp.playing && tp.monitor)               src = in_mid;
+        if (s_xf_n) {
+            if (on_tape && !(tp.recording && tp.rec_src == TPS_INPUT) && s_xf_pos >= 0.0 && s_xf_pos < (double)tp.len) {
+                float x = (float)s_xf_n * (1.0f / TP_XF_N);
+                float g = x * x * (3.0f - 2.0f * x);              // 1 -> 0
+                src += ((float)tp_rd((uint32_t)s_xf_pos) / 32768.0f - src) * g;
+                s_xf_pos += spd; s_xf_n--;
+            } else s_xf_n = 0;
+        }
 
         // filter -> drive, staged at UNITY into out[] for the chain
         float y = src;
