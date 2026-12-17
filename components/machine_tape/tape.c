@@ -153,9 +153,9 @@ static bool tp_clock_beats(double *beats, float *bf)
 // the window before Length: crop points + K5 window shift + the CV matrix
 // offsets. WIN slides both points, IN/OUT move their own (all fractions of
 // len; the clamps keep the window sane whatever the modulation does).
-// A window pushed against the end of the tape KEEPS ITS LENGTH and stops with
-// its end on the endpoint (it used to keep its start and shrink to nothing,
-// which at full travel left a loop too short to hear). `over` = how far the
+// A window pushed against the end of the tape: with Length short it KEEPS ITS
+// LENGTH and stops with its end on the endpoint; at full length it keeps its
+// START and gives up its front (see below). `over` = how far the
 // move asked for beyond that stop: a short Length slice still travels by it.
 static long s_base_over;
 static void tp_base_window(long *pi, long *pw)
@@ -169,7 +169,18 @@ static void tp_base_window(long *pi, long *pw)
     if (w > (long)tp.len) w = (long)tp.len;
     if (w < 1) w = 1;
     long want = i;
-    if (i + w > (long)tp.len) i = (long)tp.len - w;
+    if (i + w > (long)tp.len) {
+        if (tp.len_fr > 0) i = (long)tp.len - w;     // a short Length slice rides in a window of fixed length
+        else {
+            // FULL LENGTH: the move takes the START and the end stays on the
+            // endpoint, so scrubbing a whole loop shortens it from the front
+            // (Arlo 12-16). It always leaves something to play.
+            long mn = (long)tp.len / 64; if (mn < 64) mn = 64;
+            if (i > (long)tp.len - mn) i = (long)tp.len - mn;
+            if (i < 0) i = 0;
+            w = (long)tp.len - i;
+        }
+    }
     if (i < 0) i = 0;
     s_base_over = want - i;
     *pi = i; *pw = w;
