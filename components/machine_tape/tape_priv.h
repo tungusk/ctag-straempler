@@ -62,7 +62,7 @@ static inline void bank_wr(tp_bank_t *b, uint32_t i, int16_t v)
     b->blk[i >> TP_BLK_SHIFT][i & TP_BLK_MASK] = v;
 }
 
-enum { TPF_OFF = 0, TPF_LP, TPF_BP, TPF_HP, TPF_N };
+enum { TPF_OFF = 0, TPF_LP, TPF_BP, TPF_HP, TPF_DJ, TPF_N };   // DJ: one knob, low-pass left of noon, high-pass right
 enum { TPS_INPUT = 0, TPS_TAPE };     // record source
 enum { TPT_TOGGLE = 0, TPT_RETRIG, TPT_GATE, TPT_N };
 enum { TPS_NONE = 0, TPS_TAKE, TPS_GUESS, TPS_FOUND };
@@ -119,6 +119,7 @@ typedef struct {
     float    res01;
     float    drive;                   // 0..1 cubic soft-clip amount
     svf_t    flt;
+    float    dj_k;                    // the cutoff knob 0..1 as DJ mode reads it (0.5 = open)
     svf_t    flt_r;                   // right channel of the same stage (stereo)
     // FX rack: the shared curated slot rack (FX1/FX2 generic + FX3 reverb). Tape
     // owns these effect instances; tp_rk is a pointer-view over them. Rate effects

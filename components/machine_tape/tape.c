@@ -478,11 +478,43 @@ static bool s_card_take = false;
 // printed to tape and bypassed on playback, so its knob did nothing to a playing
 // loop. Now it shapes what is heard (playback, monitor, an overdub's monitor)
 // and the tape records unfiltered. Drive stays on the input.
+static int  s_fmode;                  // the mode this block runs (TPF_OFF = no filter)
+static bool s_fdry;                   // DJ centre: the filter runs but the output is the dry signal
 static inline float tp_flt_out(svf_t *sv, float x, float coef, float q)
 {
     float lp, bp, hp;
     svf_step(sv, x, coef, q, &lp, &bp, &hp);
-    return tp.flt_mode == TPF_LP ? lp : tp.flt_mode == TPF_BP ? bp : hp;
+    if (s_fdry) return x;
+    return s_fmode == TPF_LP ? lp : s_fmode == TPF_BP ? bp : hp;
+}
+// Once per block: which filter, where. DJ mode (the default) reads the knob
+// around NOON: a dead zone in the middle is open, left of it a low-pass comes
+// down from 16 kHz to 30 Hz, right of it a high-pass goes up from 20 Hz to 8 kHz.
+static void tp_flt_plan(float *coef, float *q)
+{
+    static int was_hp = 0;
+    float fc;
+    s_fmode = tp.flt_mode; s_fdry = false;
+    if (s_fmode == TPF_OFF) { was_hp = 0; return; }
+    if (s_fmode == TPF_DJ) {
+        const float dz = 0.08f;
+        float d = tp_clampf((tp.dj_k - 0.5f) * 2.0f + tp.mx_cut, -1.0f, 1.0f);
+        if (d > dz) {
+            // coming in from the open centre the high-pass starts from rest, so
+            // its first output is the signal itself
+            if (!was_hp) { svf_reset(&tp.flt); svf_reset(&tp.flt_r); }
+            was_hp = 1; s_fmode = TPF_HP;
+            fc = 20.0f * powf(400.0f, (d - dz) / (1.0f - dz));
+        } else {
+            was_hp = 0; s_fmode = TPF_LP;
+            if (d < -dz) fc = 16000.0f * powf(30.0f / 16000.0f, (-d - dz) / (1.0f - dz));
+            else { fc = 16000.0f; s_fdry = true; }   // kept running, so the low-pass is ready when the knob leaves the centre
+        }
+    } else { was_hp = 0; fc = tp_cut_eff(); }
+    *coef = svf_coef(fc, TP_RATE, 1.0f);
+    *q = svf_damp(tp.res01, 0.6f, 2.0f);
+    if (!(fabsf(tp.flt.lp) < 1e9f) || !(fabsf(tp.flt.bp) < 1e9f)) svf_reset(&tp.flt);
+    if (!(fabsf(tp.flt_r.lp) < 1e9f) || !(fabsf(tp.flt_r.bp) < 1e9f)) svf_reset(&tp.flt_r);
 }
 static void tape_card_process(int32_t out[MACHINE_BLOCK],
                               const int32_t in[MACHINE_BLOCK],
@@ -503,13 +535,7 @@ static void tape_card_process(int32_t out[MACHINE_BLOCK],
     tp.recording = recording_is_active();
 
     float coef = 0, q = 0;
-    if (tp.flt_mode != TPF_OFF) {
-        float fc = tp_cut_eff();               // Setup cutoff + CV matrix offset
-        coef = svf_coef(fc, TP_RATE, 1.0f);
-        q = svf_damp(tp.res01, 0.6f, 2.0f);
-        if (!(fabsf(tp.flt.lp) < 1e9f) || !(fabsf(tp.flt.bp) < 1e9f)) svf_reset(&tp.flt);
-        if (!(fabsf(tp.flt_r.lp) < 1e9f) || !(fabsf(tp.flt_r.bp) < 1e9f)) svf_reset(&tp.flt_r);
-    }
+    tp_flt_plan(&coef, &q);
     int frames = MACHINE_BLOCK / 2;
     for (int f = 0; f < frames; f++) {
         float in_mid = (float)(((int32_t)(int16_t)(in[f*2] >> 16) +
@@ -541,7 +567,7 @@ static void tape_card_process(int32_t out[MACHINE_BLOCK],
         int32_t v = out[f * 2] >> 16, vr = out[f * 2 + 1] >> 16;
         float g = lvl * tp_mute_step();
         float fv = (float)v, fvr = (float)vr;
-        if (tp.flt_mode != TPF_OFF) {                 // the OUTPUT filter: heard, not recorded
+        if (s_fmode != TPF_OFF) {                 // the OUTPUT filter: heard, not recorded
             fv = tp_flt_out(&tp.flt, fv, coef, q);
             if (tp.stereo) fvr = tp_flt_out(&tp.flt_r, fvr, coef, q);
         }
@@ -581,7 +607,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     bool win_live = cvmtx_abs(&tp.mtx, TPM_WIN, &kk);
     float win_k = kk;
     if (win_live) tp.win_move = (kk - 0.5f) * 2.0f;                             // noon = home (free tapes)
-    if (cvmtx_abs(&tp.mtx, TPM_CUT, &kk)) tp.cutoff   = 30.0f * powf(533.0f, kk); // 30 Hz .. 16 kHz (top of the knob = open)
+    if (cvmtx_abs(&tp.mtx, TPM_CUT, &kk)) { tp.dj_k = kk; tp.cutoff = 30.0f * powf(533.0f, kk); }   // DJ: around noon; LP/BP/HP: 30 Hz .. 16 kHz
     if (cvmtx_abs(&tp.mtx, TPM_RES, &kk)) tp.res01    = kk;
     if (cvmtx_abs(&tp.mtx, TPM_SPD, &kk)) tp.spd_k    = kk;                       // noon = straight
     // offset reads; an ABS source on a dest with no absolute meaning (crop
@@ -602,7 +628,8 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         // end, in steps of whole beats sized so the knob never has more than 64
         // places (a 68-beat take moves in 2-beat steps). The steps sit on the
         // loop's own beats. An offset source adds whole steps on top.
-        static int widx = -1, wcand = -1, wcnt = 0, ocell = -1;
+        static int widx = -1, wcand = 9999, wcnt = 0, ocell = -1;   // widx is SIGNED now: steps from home
+        static bool s_wlive = false;
         static float ksm = 0.5f;
         if (grid) {
             uint32_t unit = (uint32_t)lrintf(tp.tape_bf);
@@ -618,25 +645,30 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             long mov = 0;
             if (win_live) {
                 ksm += (win_k - ksm) * 0.25f;                    // a few blocks of smoothing ahead of the bins
-                int ni = quant_idx(ksm, nb, widx, quant_hyst12(nb, 10, 40));
+                // NOON IS HOME (the knob convention, 12-16): the place under the
+                // centre of the knob is the start of the tape, right of it moves
+                // later, left of it wraps round from the END (the last step, then
+                // back through the tail). The two ends of the knob meet in the
+                // middle of the tape, so every place is still there.
+                int ni = quant_cell((ksm - 0.5f) * (float)nb + 4096.5f, s_wlive ? widx + 4096 : -1, quant_hyst12(nb, 10, 40)) - 4096;
                 // a K5 move places a SHORT loop itself: the slice drops to the
                 // start of the step K5 points at (it used to keep the offset it
                 // was grabbed at, so full left was not the start of the tape and
                 // the right of the travel did nothing)
-                if (widx < 0) { widx = ni; tp.len_off = 0; }
-                else if (ni == widx) { wcand = -1; wcnt = 0; }
+                if (!s_wlive) { s_wlive = true; widx = ni; tp.len_off = 0; }
+                else if (ni == widx) { wcand = 9999; wcnt = 0; }
                 else if (ni != wcand) { wcand = ni; wcnt = 1; }
-                else if (++wcnt >= 3) { widx = ni; wcand = -1; wcnt = 0; tp.len_off = 0; }
-                if (widx >= nb) widx = nb - 1;
+                else if (++wcnt >= 3) { widx = ni; wcand = 9999; wcnt = 0; tp.len_off = 0; }
+                int wstep = ((widx % nb) + nb) % nb;
                 long origin = (long)fmodf((float)tp.in_pt, stepf);
-                mov = origin + lrintf((float)widx * stepf) - (long)tp.in_pt;
-            } else { widx = -1; ksm = win_k; }
+                mov = origin + lrintf((float)wstep * stepf) - (long)tp.in_pt;
+            } else { widx = -1; s_wlive = false; ksm = win_k; }
             if (tp.mx_win != 0.0f) {
                 ocell = quant_cell(tp.mx_win * (float)tp.len / stepf + 4096.5f, ocell, 0.3f);
                 mov += lrintf((float)(ocell - 4096) * stepf);
             } else ocell = -1;
             tp.mov_fr = mov;
-        } else { widx = -1; ocell = -1; ksm = win_k; tp.mov_fr = (long)((tp.win_move + tp.mx_win) * (float)tp.len); }
+        } else { widx = -1; s_wlive = false; ocell = -1; ksm = win_k; tp.mov_fr = (long)((tp.win_move + tp.mx_win) * (float)tp.len); }
     }
     {   // LENGTH: the whole travel shortens, top of the range = the loop as
         // cropped. On the grid it is a ladder in BEATS (1/64 beat, doubling,
@@ -644,10 +676,19 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         // so every rung is a musical length whatever the loop's own length. A
         // free tape sweeps smoothly down to 1/256 of the loop.
         // (An offset entry shortens by its depth, either polarity.)
-        static int lidx = -1, lcand = -1, lcnt = 0;
+        static int lcell = 0, lcand = 9999, lcnt = 0;
+        static bool s_lset = false;
         static long plen = 0;
-        float k01 = cvmtx_abs(&tp.mtx, TPM_LEN, &kk) ? kk : 1.0f - fabsf(cvmtx_val(&tp.mtx, cvm, TPM_LEN));
-        if (k01 < 0.0f) k01 = 0.0f; else if (k01 > 1.0f) k01 = 1.0f;
+        // NOON IS THE FULL LOOP (the knob convention, 12-16). RIGHT of it the
+        // loop shortens through the even lengths (half, quarter, eighth...);
+        // LEFT of it through the ODD ones, three of each even step (3/4, 3/8,
+        // 3/16...), which turn against the clock. What the left side means is
+        // the one thing likely to become a Setup choice (tail / reverse were
+        // the other candidates): it lives in the `lcell < 0` branch below.
+        // An offset entry does the same around zero: positive even, negative odd.
+        float kb = cvmtx_abs(&tp.mtx, TPM_LEN, &kk) ? (kk - 0.5f) * 2.0f : cvmtx_val(&tp.mtx, cvm, TPM_LEN);
+        if (kb < -1.0f) kb = -1.0f; else if (kb > 1.0f) kb = 1.0f;
+        float k01 = 1.0f - fabsf(kb);                   // (free tapes: either side sweeps the same)
         long bi = 0, bw = 0, nl = 0;
         if (tp.len) tp_base_window(&bi, &bw);
         if (grid) {
@@ -658,15 +699,22 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             // re-deal the rungs under a knob that has not moved
             long w0 = tp.out_pt > tp.in_pt ? (long)(tp.out_pt - tp.in_pt) : (long)tp.len;
             while (n < 16 && u * (float)(1 << n) < (float)w0 - 32.0f) n++;
-            int ni = quant_idx(k01, n + 1, lidx, quant_hyst12(n + 1, 10, 40));
-            if (lidx < 0) lidx = ni;
-            else if (ni == lidx) { lcand = -1; lcnt = 0; }
+            int no = 0;                                  // odd rungs: 3 * 2^m sixty-fourths of a beat
+            while (no < 16 && u * 3.0f * (float)(1 << no) < (float)w0 - 32.0f) no++;
+            // one signed cell: 0 = full, +1 the longest even rung ... +n the
+            // shortest; -1 the longest odd rung ... -no the shortest
+            int side = kb >= 0.0f ? n : no;
+            int ni = quant_cell(kb * ((float)side + 0.5f) + 4096.5f, s_lset ? lcell + 4096 : -1, quant_hyst12(2 * side + 1, 10, 40)) - 4096;
+            if (!s_lset) { s_lset = true; lcell = ni; }
+            else if (ni == lcell) { lcand = 9999; lcnt = 0; }
             else if (ni != lcand) { lcand = ni; lcnt = 1; }
-            else if (++lcnt >= 3) { lidx = ni; lcand = -1; lcnt = 0; }
-            if (lidx > n) lidx = n;
-            nl = lidx >= n ? 0 : lrintf(u * (float)(1 << lidx));
+            else if (++lcnt >= 3) { lcell = ni; lcand = 9999; lcnt = 0; }
+            if (lcell > n) lcell = n; else if (lcell < -no) lcell = -no;
+            if (lcell > 0)      nl = lrintf(u * (float)(1 << (n - lcell)));
+            else if (lcell < 0) nl = lrintf(u * 3.0f * (float)(1 << (no + lcell)));
+            else                nl = 0;
         } else if (tp.len) {
-            lidx = -1;
+            s_lset = false;
             float dn = (1.0f - k01) * 8.4f - 0.4f;       // a little flat at the top
             if (dn > 8.0f) dn = 8.0f;
             if (dn > 0.0f) { nl = (long)((float)bw * powf(2.0f, -dn)); if (nl < 64) nl = 64; }
@@ -927,13 +975,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     bool empty_rec = tp.rec_extend;                  // latched at punch-in (not per-block)
 
     float coef = 0, q = 0;
-    if (tp.flt_mode != TPF_OFF) {
-        float fc = tp_cut_eff();               // Setup cutoff + CV matrix offset
-        coef = svf_coef(fc, TP_RATE, 1.0f);
-        q = svf_damp(tp.res01, 0.6f, 2.0f);
-        if (!(fabsf(tp.flt.lp) < 1e9f) || !(fabsf(tp.flt.bp) < 1e9f)) svf_reset(&tp.flt);
-        if (!(fabsf(tp.flt_r.lp) < 1e9f) || !(fabsf(tp.flt_r.bp) < 1e9f)) svf_reset(&tp.flt_r);
-    }
+    tp_flt_plan(&coef, &q);
 
     bool have_tape = tp.tape.nblk > 0;
     // FX ROUTE — pre/post the RECORD HEAD; see TPFX_* in tape_priv.h. Read once
@@ -1201,7 +1243,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             float g = lvl * tp_mute_step() * (28000.0f / 32767.0f);
             float ol = tp_dk(&s_dk_out, (float)vl, f == 0 && rack_cut);
             float orr = tp_dk(&s_dk_out_r, (float)vr, f == 0 && rack_cut);
-            if (tp.flt_mode != TPF_OFF) { ol = tp_flt_out(&tp.flt, ol, coef, q); orr = tp_flt_out(&tp.flt_r, orr, coef, q); }
+            if (s_fmode != TPF_OFF) { ol = tp_flt_out(&tp.flt, ol, coef, q); orr = tp_flt_out(&tp.flt_r, orr, coef, q); }
             ol *= g; orr *= g;
             if (ol > 32000.0f) ol = 32000.0f; else if (ol < -32000.0f) ol = -32000.0f;
             if (orr > 32000.0f) orr = 32000.0f; else if (orr < -32000.0f) orr = -32000.0f;
@@ -1213,7 +1255,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         // the rack switching in or out (PRE: on for input, off for playback)
         // is a cut of its own, after the chain
         float vo = tp_dk(&s_dk_out, (float)v, f == 0 && rack_cut);
-        if (tp.flt_mode != TPF_OFF) vo = tp_flt_out(&tp.flt, vo, coef, q);
+        if (s_fmode != TPF_OFF) vo = tp_flt_out(&tp.flt, vo, coef, q);
         float o = vo * lvl * tp_mute_step() * (28000.0f / 32767.0f);
         if (o > 32000.0f) o = 32000.0f; else if (o < -32000.0f) o = -32000.0f;
         int32_t s = ((int32_t)(int16_t)o) << 16;
@@ -1996,7 +2038,8 @@ static esp_err_t tape_start(void)
     tp.level = 0.9f;
     tp.cutoff = 16000.0f;
     tp.res01 = 0.1f;
-    tp.flt_mode = TPF_LP;                      // on the output, with K8 on its cutoff: open at the top
+    tp.flt_mode = TPF_DJ;                      // on the output, K8 around noon: low-pass left, high-pass right
+    tp.dj_k = 0.5f;
     tp.monitor = true;
     tp.sync = true; tp.tape_bf = 0.0f; tp.speed = 1.0f; tp.play_cue = false; tp.rec_target_b = 0.0f;
     tp.mute_g = 1.0f;                          // monitor open (tp_mute_step ducks it during loads)

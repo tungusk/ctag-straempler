@@ -880,8 +880,9 @@ static void tape_val(int i, char *v, size_t n)
         case 1: snprintf(v, n, "%s", clock_source_name(clock_core_src())); break;   // core clock
         case 2: snprintf(v, n, "%.0f", clock_core_int_bpm()); break;                 // INT / fallback tempo
         case 3: snprintf(v, n, "%s", tp.flt_mode == TPF_LP ? "LP" : tp.flt_mode == TPF_BP ? "BP" :
-                                     tp.flt_mode == TPF_HP ? "HP" : "off"); break;
+                                     tp.flt_mode == TPF_HP ? "HP" : tp.flt_mode == TPF_DJ ? "DJ (LP<>HP)" : "off"); break;
         case 4: {
+            if (tp.flt_mode == TPF_DJ) { snprintf(v, n, "knob"); break; }
             if (tp.cutoff >= 1000) snprintf(v, n, "%.1fk", tp.cutoff / 1000);
             else                   snprintf(v, n, "%.0f", tp.cutoff);
             break;
