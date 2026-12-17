@@ -104,6 +104,7 @@ typedef struct {
                                       // Not set by a punch-OUT press, so holding after punching
                                       // out can never wipe the take you just finished.
     int      rec_src;                 // TPS_INPUT | TPS_TAPE (re-print)
+    bool     ovr_mix;                 // Setup Overdub: add the input to the tape (false = replace)
     bool     monitor;                 // hear input through FX while stopped
     int      fx_route;                // TPFX_* — where the chain sits vs the record head
     bool     play_oneshot;            // crop end: stop (one-shot) vs wrap (loop, default)

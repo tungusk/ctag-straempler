@@ -929,6 +929,8 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     int16_t  dryv[MACHINE_BLOCK / 2];   // pre-FX source per frame — what POST route prints
     int16_t  dryr[MACHINE_BLOCK / 2];   // its right channel (stereo)
     const bool st = tp_st();            // two channels end to end; mono runs exactly as before
+    bool     mixm[MACHINE_BLOCK / 2];   // this frame is an overdub in MIX mode
+    float    tmon[MACHINE_BLOCK / 2], tmonr[MACHINE_BLOCK / 2];   // the tape under the head (its monitor)
     float    wg[MACHINE_BLOCK / 2];     // share of the NEW audio in the write (overdub blend-out)
     if (s_xf_arm) { s_xf_arm = false; s_xf_n = TP_XF_N; }
     for (int f = 0; f < frames; f++) {
@@ -940,12 +942,30 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                                 (int32_t)(int16_t)(in[f*2+1] >> 16)) >> 1) / 32768.0f;
         float in_l = in_mid, in_r = in_mid;
         if (st) { in_l = (float)(int16_t)(in[f*2] >> 16) / 32768.0f; in_r = (float)(int16_t)(in[f*2+1] >> 16) / 32768.0f; }
-        if (tp.recording && tp.rec_src == TPS_INPUT)      { src = in_l; srcr = in_r; }
-        else if (on_tape) {
+        // OVERDUB MIX (Setup): an overdub adds the input to what is on the tape
+        // instead of replacing it. The head still reads the tape, for the monitor
+        // (you hear the loop under what you play) — the sum is made at the write.
+        const bool rec_in = tp.recording && tp.rec_src == TPS_INPUT;
+        const bool mixod = rec_in && tp.ovr_mix && !empty_rec && on_tape;
+        float tl = 0.0f, tr = 0.0f;                       // the tape under the head
+        if (mixod) {
+            // Off-speed (the clock lock is rarely dead straight) the head must
+            // only read frames the overdub has NOT yet added to: this one and
+            // the next. This one is kept in case the head is still on it in the
+            // next block, after it has been written.
+            static uint32_t mp = 0xFFFFFFFFu; static float ml, mr;
+            if (p != mp) { mp = p; ml = (float)tp_rd(p); mr = st ? (float)tp_rdc(1, p) : 0.0f; }
+            uint32_t hi = eout < tp.len ? eout : tp.len;
+            uint32_t i2 = p + 1 < hi ? p + 1 : ein;
+            float fr = (float)(tp.pos - (double)p);
+            tl = (ml + ((float)tp_rd(i2) - ml) * fr) / 32768.0f;
+            if (st) tr = (mr + ((float)tp_rdc(1, i2) - mr) * fr) / 32768.0f;
+        }
+        else if (on_tape && !rec_in) {
             float fr = (float)(tp.pos - (double)p);
             if (spd == 1.0 && fr == 0.0f) {
-                src = (float)tp_rd(p) / 32768.0f;
-                if (st) srcr = (float)tp_rdc(1, p) / 32768.0f;
+                tl = (float)tp_rd(p) / 32768.0f;
+                if (st) tr = (float)tp_rdc(1, p) / 32768.0f;
             }
             else {
                 // off-speed: 4-point Hermite across the loop seam (neighbours wrap
@@ -958,17 +978,20 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                 float c1 = 0.5f * (y2 - y0);
                 float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
                 float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
-                src = (((c3 * fr + c2) * fr + c1) * fr + y1) / 32768.0f;
+                tl = (((c3 * fr + c2) * fr + c1) * fr + y1) / 32768.0f;
                 if (st) {
                     y0 = (float)tp_rdc(1, i0); y1 = (float)tp_rdc(1, p); y2 = (float)tp_rdc(1, i2); y3 = (float)tp_rdc(1, i3);
                     c1 = 0.5f * (y2 - y0);
                     c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
                     c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
-                    srcr = (((c3 * fr + c2) * fr + c1) * fr + y1) / 32768.0f;
+                    tr = (((c3 * fr + c2) * fr + c1) * fr + y1) / 32768.0f;
                 }
             }
         }
+        if (rec_in)                                       { src = in_l; srcr = in_r; }
+        else if (on_tape)                                 { src = tl; srcr = tr; }
         else if (!tp.playing && tp.monitor)               { src = in_l; srcr = in_r; }
+        mixm[f] = mixod; tmon[f] = tl * 32767.0f; tmonr[f] = tr * 32767.0f;
         if (s_xf_n) {
             if (on_tape && !(tp.recording && tp.rec_src == TPS_INPUT) && s_xf_pos >= 0.0 && s_xf_pos < (double)tp.len) {
                 float x = (float)s_xf_n * (1.0f / TP_XF_N);
@@ -1004,6 +1027,13 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                     : (!tp.playing && tp.monitor) ? 1 : 0;
         bool cut = sid != s_dk_id || (sid == 2 && (p < s_dk_lastp || p > s_dk_lastp + 5));
         s_dk_id = sid; s_dk_lastp = p;
+        // a MIX punch-in adds to the tape: the new part comes up from nothing
+        // rather than from where the tape was
+        if (cut && mixod) { s_dk_src.prev = 0.0f; s_dk_src_r.prev = 0.0f; }
+        // and at its punch-out what was heard was input PLUS tape: carry on from that
+        { static bool was; static float wl, wr;
+          if (cut && was && sid == 2) { s_dk_src.prev += wl; s_dk_src_r.prev += wr; }
+          was = mixod; wl = tmon[f]; wr = tmonr[f]; }
         float u = tp_dk(&s_dk_src, y * 32767.0f, cut);
         if (u > 32767.0f) u = 32767.0f; else if (u < -32768.0f) u = -32768.0f;
         // what the POST route prints: post-tone, PRE-rack. "Dry" here means dry
@@ -1040,6 +1070,9 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                 }
             } else if (!empty_rec && w < tp.len) {
                 wpos[f] = w; wdo[f] = true;
+                // slower than straight the head sits on a frame twice: a MIX
+                // overdub must add to it once
+                if (mixod && w == tp.ovr_last) wdo[f] = false;
                 // faster than straight, the head steps over a frame now and then:
                 // write that one too or the old audio shows through as a tick
                 wfill[f] = (w == tp.ovr_last + 2);
@@ -1095,9 +1128,15 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             // the chain lives after the head and never lands on the tape
             if (!st) {
             int16_t nv = fx_post ? dryv[f] : (int16_t)v;
+            if (mixm[f]) {
+                float nw = (float)nv * wg[f];
+                if (wfill[f]) tp_wr(wpos[f] - 1, (int16_t)tp_clampf((float)tp_rd(wpos[f] - 1) + nw, -32768.0f, 32767.0f));
+                tp_wr(wpos[f], (int16_t)tp_clampf((float)tp_rd(wpos[f]) + nw, -32768.0f, 32767.0f));
+            } else {
             if (wg[f] < 1.0f) nv = (int16_t)((float)tp_rd(wpos[f]) * (1.0f - wg[f]) + (float)nv * wg[f]);
             tp_wr(wpos[f], nv);
             if (wfill[f]) tp_wr(wpos[f] - 1, nv);
+            }
             }
             // recording over the region a drop/auto-save is emitting: the file
             // will hold a blend, so mark it instead of shipping a silent lie
@@ -1109,13 +1148,25 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             int32_t vl = out[f * 2] >> 16, vr = out[f * 2 + 1] >> 16;
             if (wdo[f]) {
                 int16_t nl = fx_post ? dryv[f] : (int16_t)vl, nr = fx_post ? dryr[f] : (int16_t)vr;
+                if (mixm[f]) {
+                    float a = (float)nl * wg[f], b = (float)nr * wg[f];
+                    if (wfill[f]) {
+                        tp_wr(wpos[f] - 1, (int16_t)tp_clampf((float)tp_rd(wpos[f] - 1) + a, -32768.0f, 32767.0f));
+                        tp_wrc(1, wpos[f] - 1, (int16_t)tp_clampf((float)tp_rdc(1, wpos[f] - 1) + b, -32768.0f, 32767.0f));
+                    }
+                    nl = (int16_t)tp_clampf((float)tp_rd(wpos[f]) + a, -32768.0f, 32767.0f);
+                    nr = (int16_t)tp_clampf((float)tp_rdc(1, wpos[f]) + b, -32768.0f, 32767.0f);
+                    tp_wr(wpos[f], nl); tp_wrc(1, wpos[f], nr);
+                } else {
                 if (wg[f] < 1.0f) {
                     nl = (int16_t)((float)tp_rd(wpos[f]) * (1.0f - wg[f]) + (float)nl * wg[f]);
                     nr = (int16_t)((float)tp_rdc(1, wpos[f]) * (1.0f - wg[f]) + (float)nr * wg[f]);
                 }
                 tp_wr(wpos[f], nl); tp_wrc(1, wpos[f], nr);
                 if (wfill[f]) { tp_wr(wpos[f] - 1, nl); tp_wrc(1, wpos[f] - 1, nr); }
+                }
             }
+            if (mixm[f]) { vl += (int32_t)tmon[f]; vr += (int32_t)tmonr[f]; }   // hear the loop under the overdub
             float g = lvl * tp_mute_step() * (28000.0f / 32767.0f);
             float ol = tp_dk(&s_dk_out, (float)vl, f == 0 && rack_cut) * g;
             float orr = tp_dk(&s_dk_out_r, (float)vr, f == 0 && rack_cut) * g;
@@ -1125,6 +1176,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             out[f * 2 + 1] = ((int32_t)(int16_t)orr) << 16;
             continue;
         }
+        if (mixm[f]) v += (int32_t)tmon[f];      // hear the loop under the overdub
         // the rack switching in or out (PRE: on for input, off for playback)
         // is a cut of its own, after the chain
         float vo = tp_dk(&s_dk_out, (float)v, f == 0 && rack_cut);
@@ -1949,6 +2001,7 @@ static cJSON *tape_preset_save(void)
     cJSON *o = cJSON_CreateObject();
     cJSON_AddNumberToObject(o, "lsel", tp.len_sel);
     cJSON_AddBoolToObject(o, "st", tp.stereo);
+    cJSON_AddBoolToObject(o, "ovm", tp.ovr_mix);
     cJSON_AddNumberToObject(o, "ptr", tp.tr_play);
     cJSON_AddNumberToObject(o, "rtr", tp.tr_rec);
     cJSON_AddNumberToObject(o, "flt", tp.flt_mode);
@@ -1980,6 +2033,7 @@ static void tape_preset_load(const cJSON *node)
 {
     if (!node) return;
     cJSON *j;
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "ovm")) && cJSON_IsBool(j)) tp.ovr_mix = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "st")) && cJSON_IsBool(j)) tape_set_stereo(cJSON_IsTrue(j));
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "lsel")) && cJSON_IsNumber(j)) {
         int s = tp_clampi(j->valueint, 0, TP_LEN_OPTS - 1);
