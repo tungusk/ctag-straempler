@@ -597,6 +597,11 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             uint32_t unit = (uint32_t)lrintf(tp.tape_bf);
             uint32_t step = quant_grid_step(tp.len, unit, 64);
             float stepf = tp.tape_bf * (float)(step / (unit ? unit : 1));
+            // a SHORT clip would have only a handful of whole-beat places (4 on
+            // a 4-beat loop): split the beat, down to a sixteenth note, while
+            // the knob still has no more than 64
+            if (step <= unit)
+                for (int d = 0; d < 2 && (float)tp.len / (stepf * 0.5f) <= 64.0f; d++) stepf *= 0.5f;
             int nb = (int)((float)tp.len / stepf);
             if (nb < 1) nb = 1;
             long mov = 0;
@@ -672,8 +677,14 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         if (nl != plen) {
             if (plen == 0) shadow = tp.pos;
             bool back = grid && tp.playing && plen > 0 && (nl == 0 || nl > plen);
-            if (back) { s_xf_pos = tp.pos; s_xf_arm = true; tp.pos = shadow; tp.ovr_last = (uint32_t)tp.pos; }
-            if (nl == 0) tp.len_off = 0;
+            // ONCE THE SCRUB KNOB HAS BEEN MOVED IT OWNS THE START: Length then
+            // only changes the length, from where scrub put the loop (Arlo
+            // 12-16: with both on knobs, a start that followed the playhead
+            // read as Length moving the scrub point). Untouched, Length still
+            // grabs the slice the playhead is in.
+            bool own = grid && win_live;
+            if (back && !own) { s_xf_pos = tp.pos; s_xf_arm = true; tp.pos = shadow; tp.ovr_last = (uint32_t)tp.pos; }
+            if (nl == 0 || own) tp.len_off = 0;
             else {
                 long rel = tp.playing ? (long)tp.pos - bi : 0;
                 if (rel < 0 || rel >= bw) rel = 0;
@@ -681,8 +692,20 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                 tp.len_off = grid ? (rel / nl) * nl - s_base_over : (plen == 0 ? rel - s_base_over : tp.len_off);
             }
         }
+        bool grew = grid && win_live && tp.playing && plen > 0 && nl != plen && (nl == 0 || nl > plen);
         plen = nl;
         tp.len_fr = nl;
+        if (grew) {
+            // a longer loop from the same start: the head goes to where the
+            // timeline is within it, so the loop is back on its beat at once
+            uint32_t wi, wo; tape_eff_window(&wi, &wo);
+            double wl = (double)wo - (double)wi;
+            if (wl > 0.0) {
+                double r = fmod(shadow - (double)wi, wl);
+                s_xf_pos = tp.pos; s_xf_arm = true;
+                tp.pos = (double)wi + (r < 0.0 ? r + wl : r); tp.ovr_last = (uint32_t)tp.pos;
+            }
+        }
         // and the loop CARRIES THE PLAYHEAD: a head left outside the window
         // (the window slid or shrank away from it) comes in at the same place in
         // the loop, instead of playing on until it happens to arrive
