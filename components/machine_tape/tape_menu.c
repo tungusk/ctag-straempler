@@ -861,6 +861,7 @@ static const setup_item_t tape_setup_items[] = {
     {"TR1 Mode",   ST_TOGGLE},   // 32: toggle / retrig / gate
     {"Channels",   ST_TOGGLE},   // 33: mono / stereo (stereo halves the tape; changing it clears the tape)
     {"Overdub",    ST_TOGGLE},   // 34: replace (punch-in) / mix (adds to the tape)
+    {"Dub Keep",   ST_TOGGLE},   // 35: mix overdub only: how much of the old layer each pass leaves
 };
 
 // (FX rack slot editor state s_cur_slot / s_setup_return declared up top)
@@ -938,6 +939,7 @@ static void tape_val(int i, char *v, size_t n)
             break;
         case 33: snprintf(v, n, "%s", tp.stereo ? "stereo" : "mono"); break;
         case 34: snprintf(v, n, "%s", tp.ovr_mix ? "mix" : "replace"); break;
+        case 35: if (tp.ovr_mix) snprintf(v, n, "%d%%", (int)(tp.ovr_keep * 100.0f + 0.5f)); else snprintf(v, n, "- (mix only)"); break;
         case 32: snprintf(v, n, "%s", tp.play_trig == TPT_RETRIG ? "retrig" : tp.play_trig == TPT_GATE ? "gate" : "toggle"); break;
         case 27: {
             int on = 0;
@@ -979,6 +981,12 @@ static void tape_adj(int i, int dir)
         case 30: { int b = tape_loop_beats(); if (b || tp.len) tape_set_loop_beats((b ? b : 4) + dir); break; }
         case 33: tape_set_stereo(!tp.stereo); break;   // refuses while the tape rolls
         case 34: tp.ovr_mix = !tp.ovr_mix; break;
+        case 35: {   // 100 -> 90 -> 80 -> 70 -> 50 %
+            static const float K[] = { 1.0f, 0.9f, 0.8f, 0.7f, 0.5f };
+            int i = 0; while (i < 4 && tp.ovr_keep < K[i] - 0.01f) i++;
+            tp.ovr_keep = K[(i + (dir > 0 ? 1 : 4)) % 5];
+            break;
+        }
         case 32: tp.play_trig = (int8_t)((tp.play_trig + (dir > 0 ? 1 : TPT_N - 1)) % TPT_N); break;
     }
 }

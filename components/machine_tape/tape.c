@@ -1203,8 +1203,9 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             int16_t nv = fx_post ? dryv[f] : (int16_t)v;
             if (mixm[f]) {
                 float nw = (float)nv * wg[f];
-                if (wfill[f]) tp_wr(wpos[f] - 1, (int16_t)tp_clampf((float)tp_rd(wpos[f] - 1) + nw, -32768.0f, 32767.0f));
-                tp_wr(wpos[f], (int16_t)tp_clampf((float)tp_rd(wpos[f]) + nw, -32768.0f, 32767.0f));
+                const float kp = 1.0f - wg[f] * (1.0f - tp.ovr_keep);   // Setup Dub Keep: what stays of the old layer
+                if (wfill[f]) tp_wr(wpos[f] - 1, (int16_t)tp_clampf((float)tp_rd(wpos[f] - 1) * kp + nw, -32768.0f, 32767.0f));
+                tp_wr(wpos[f], (int16_t)tp_clampf((float)tp_rd(wpos[f]) * kp + nw, -32768.0f, 32767.0f));
             } else {
             if (wg[f] < 1.0f) nv = (int16_t)((float)tp_rd(wpos[f]) * (1.0f - wg[f]) + (float)nv * wg[f]);
             tp_wr(wpos[f], nv);
@@ -1223,12 +1224,13 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                 int16_t nl = fx_post ? dryv[f] : (int16_t)vl, nr = fx_post ? dryr[f] : (int16_t)vr;
                 if (mixm[f]) {
                     float a = (float)nl * wg[f], b = (float)nr * wg[f];
+                    const float kp = 1.0f - wg[f] * (1.0f - tp.ovr_keep);
                     if (wfill[f]) {
-                        tp_wr(wpos[f] - 1, (int16_t)tp_clampf((float)tp_rd(wpos[f] - 1) + a, -32768.0f, 32767.0f));
-                        tp_wrc(1, wpos[f] - 1, (int16_t)tp_clampf((float)tp_rdc(1, wpos[f] - 1) + b, -32768.0f, 32767.0f));
+                        tp_wr(wpos[f] - 1, (int16_t)tp_clampf((float)tp_rd(wpos[f] - 1) * kp + a, -32768.0f, 32767.0f));
+                        tp_wrc(1, wpos[f] - 1, (int16_t)tp_clampf((float)tp_rdc(1, wpos[f] - 1) * kp + b, -32768.0f, 32767.0f));
                     }
-                    nl = (int16_t)tp_clampf((float)tp_rd(wpos[f]) + a, -32768.0f, 32767.0f);
-                    nr = (int16_t)tp_clampf((float)tp_rdc(1, wpos[f]) + b, -32768.0f, 32767.0f);
+                    nl = (int16_t)tp_clampf((float)tp_rd(wpos[f]) * kp + a, -32768.0f, 32767.0f);
+                    nr = (int16_t)tp_clampf((float)tp_rdc(1, wpos[f]) * kp + b, -32768.0f, 32767.0f);
                     tp_wr(wpos[f], nl); tp_wrc(1, wpos[f], nr);
                 } else {
                 if (wg[f] < 1.0f) {
@@ -2039,7 +2041,7 @@ static esp_err_t tape_start(void)
     tp.cutoff = 16000.0f;
     tp.res01 = 0.1f;
     tp.flt_mode = TPF_DJ;                      // on the output, K8 around noon: low-pass left, high-pass right
-    tp.dj_k = 0.5f;
+    tp.dj_k = 0.5f; tp.ovr_keep = 1.0f;
     tp.monitor = true;
     tp.sync = true; tp.tape_bf = 0.0f; tp.speed = 1.0f; tp.play_cue = false; tp.rec_target_b = 0.0f;
     tp.mute_g = 1.0f;                          // monitor open (tp_mute_step ducks it during loads)
@@ -2096,6 +2098,7 @@ static cJSON *tape_preset_save(void)
     cJSON_AddNumberToObject(o, "lsel", tp.len_sel);
     cJSON_AddBoolToObject(o, "st", tp.stereo);
     cJSON_AddBoolToObject(o, "ovm", tp.ovr_mix);
+    cJSON_AddNumberToObject(o, "ovk", tp.ovr_keep);
     cJSON_AddNumberToObject(o, "ptr", tp.tr_play);
     cJSON_AddNumberToObject(o, "rtr", tp.tr_rec);
     cJSON_AddNumberToObject(o, "flt", tp.flt_mode);
@@ -2128,6 +2131,7 @@ static void tape_preset_load(const cJSON *node)
     if (!node) return;
     cJSON *j;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "ovm")) && cJSON_IsBool(j)) tp.ovr_mix = cJSON_IsTrue(j);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "ovk")) && cJSON_IsNumber(j)) tp.ovr_keep = tp_clampf((float)j->valuedouble, 0.5f, 1.0f);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "st")) && cJSON_IsBool(j)) tape_set_stereo(cJSON_IsTrue(j));
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "lsel")) && cJSON_IsNumber(j)) {
         int s = tp_clampi(j->valueint, 0, TP_LEN_OPTS - 1);
