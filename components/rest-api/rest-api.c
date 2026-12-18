@@ -819,6 +819,48 @@ static esp_err_t screenshot_get_handler(httpd_req_t *req)
     httpd_resp_set_hdr(req, "Content-Length", len_str);
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
 
+    // ONE MOMENT OF THE SCREEN (2026-12-17). Read chunk by chunk, with the bus
+    // handed back to the UI in between, the picture was stitched from several
+    // frames once pages began to animate 25 times a second: a playhead in two
+    // places, a header from one state over a body from the next. So the whole
+    // panel is read under ONE hold of the display lock into a PSRAM buffer
+    // (about 0.2 s at the read clock; the UI waits, audio does not), and sent
+    // after the lock is released. If PSRAM cannot spare the 154 KB the old
+    // chunked path below still answers.
+    uint8_t *snap = s_gram_rd ? heap_caps_malloc(img, MALLOC_CAP_SPIRAM) : NULL;
+    if (snap) {
+        bool ok = true;
+        disp_lock_take();
+        uint32_t clk0 = spi_lobo_get_speed(disp_spi);
+        if (max_rdclock < clk0) spi_lobo_set_speed(disp_spi, max_rdclock);
+        for (int yy = h - 1; yy >= 0 && ok; yy--) {          // bottom-up, as the file wants it
+            if (read_data(0, yy, w - 1, yy, w, rd, 0) != ESP_OK) { s_gram_rd = 0; ok = false; break; }
+            const color_t *row = (const color_t *)(rd + 1);  // byte 0 is the dummy read
+            uint8_t *o = snap + (size_t)(h - 1 - yy) * stride;
+            for (int x = 0; x < w; x++) {
+                uint16_t px = (uint16_t)(((row[x].r & 0xF8) << 8) | ((row[x].g & 0xFC) << 3) | (row[x].b >> 3));
+                o[x * 2]     = (uint8_t)(px & 0xFF);
+                o[x * 2 + 1] = (uint8_t)(px >> 8);
+            }
+            if (pad) memset(o + row_bytes, 0, pad);
+            if ((yy & 15) == 0) vTaskDelay(1);               // other tasks run; the UI stays out until the give
+        }
+        spi_lobo_set_speed(disp_spi, clk0);
+        disp_lock_give();
+        if (ok) {
+            esp_err_t r2 = httpd_resp_send_chunk(req, (const char *)hdr, hdr_len);
+            for (uint32_t off = 0; off < img && r2 == ESP_OK; off += stride * SS_ROWS_PER_CHUNK) {
+                uint32_t n = img - off < stride * SS_ROWS_PER_CHUNK ? img - off : stride * SS_ROWS_PER_CHUNK;
+                memcpy(out, snap + off, n);                  // send from internal RAM, not straight out of PSRAM
+                r2 = httpd_resp_send_chunk(req, (const char *)out, n);
+            }
+            httpd_resp_send_chunk(req, NULL, 0);
+            free(snap); free(out); free(rd);
+            return ESP_OK;
+        }
+        free(snap);                                          // bus fault: the chunked path reports it
+    }
+
     esp_err_t rc = httpd_resp_send_chunk(req, (const char *)hdr, hdr_len);
     int y = h - 1;                                   // bottom-up
     while (y >= 0 && rc == ESP_OK) {
