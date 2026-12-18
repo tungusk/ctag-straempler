@@ -753,6 +753,23 @@ static int gram_readback_probe(void)
 // visible is lost; 153 KB), the row buffer in internal RAM (no PSRAM writes),
 // eight rows per chunk (30 sends), same sparse yields.
 #define SS_ROWS_PER_CHUNK 8
+// GET /undlog (?arm=1 to arm): the audio passes around an underrun, one per line:
+// interval, then the four segments (CV+trig, input read to end of the machine, to the output write, the write), in us
+static esp_err_t undlog_get_handler(httpd_req_t *req)
+{
+    extern uint16_t und_log[128][5]; extern volatile int und_log_i, und_log_left;
+    char q[8];
+    if (get_query_param(req, "arm", q, sizeof(q))) { und_log_left = 1000; httpd_resp_sendstr(req, "armed\n"); return ESP_OK; }
+    httpd_resp_set_type(req, "text/plain");
+    char ln[64]; snprintf(ln, sizeof(ln), "left %d\n", und_log_left); httpd_resp_sendstr_chunk(req, ln);
+    for (int k = 0; k < 128; k++) {
+        uint16_t *e = und_log[(und_log_i + k) % 128];
+        snprintf(ln, sizeof(ln), "%u %u %u %u %u\n", e[0], e[1], e[2], e[3], e[4]); httpd_resp_sendstr_chunk(req, ln);
+    }
+    httpd_resp_sendstr_chunk(req, NULL);
+    return ESP_OK;
+}
+
 static esp_err_t screenshot_get_handler(httpd_req_t *req)
 {
     int w = _width, h = _height;
@@ -3007,6 +3024,7 @@ static httpd_uri_t uris[] = {
     { .uri = "/peaks",      .method = HTTP_GET,    .handler = peaks_handler },
     { .uri = "/screenshot", .method = HTTP_GET,    .handler = screenshot_get_handler },
     { .uri = "/tftread",    .method = HTTP_GET,    .handler = tftread_get_handler },
+    { .uri = "/undlog",     .method = HTTP_GET,    .handler = undlog_get_handler },
     { .uri = "/import",     .method = HTTP_POST,   .handler = import_post_handler },
     { .uri = "/import",     .method = HTTP_GET,    .handler = import_get_handler },
     { .uri = "/settings",   .method = HTTP_GET,    .handler = settings_get_handler },

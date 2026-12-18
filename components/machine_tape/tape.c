@@ -630,6 +630,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                          const int32_t in[MACHINE_BLOCK],
                          const machine_io_t *io)
 {
+
     static cvmed_t med[8];
     int cvm[8];
     for (int k = 0; k < 8; k++) cvm[k] = cvmed_step(&med[k], io->cv[k]);
@@ -2160,6 +2161,12 @@ static void tp_peak_cols(int c0, int c1, uint32_t span, uint32_t upto)
         }
         pk >>= 7;
         tp.peaks[c] = (uint8_t)(pk > 255 ? 255 : pk);
+        // A whole strip is ~38,000 scattered PSRAM reads. Done in one go (about
+        // 45 ms for a stereo take) it held the memory bus and the audio task ran
+        // three times slower for that long: 30 ms of output lost, the click at
+        // the end of every fresh take (measured 2026-12-17). In short bursts
+        // with a rest between, the output buffer covers it.
+        if (c1 - c0 > 24 && ((c - c0) & 7) == 7) vTaskDelay(1);
     }
 }
 

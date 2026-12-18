@@ -42,6 +42,10 @@ void audio_get_cv(uint16_t out[8]) {
     portEXIT_CRITICAL(&_status_mux);
 }
 
+// The passes around an underrun (2026-12-17): per-pass interval + the four segments, frozen 80 passes after the
+// first underrun since arming. GET /undlog?arm=1 arms, GET /undlog reads. It found the Tape waveform scan that
+// slowed every block threefold for 45 ms; the und counters alone only said that time had been lost.
+uint16_t und_log[128][5]; volatile int und_log_i, und_log_left;   // left: 0 frozen, 1000 armed
 void audio_status_set_voices(const char *v0, const char *v1) {
     portENTER_CRITICAL(&_status_mux);
     strncpy(_audio_status.v0, v0 ? v0 : "", 31); _audio_status.v0[31] = 0;
@@ -828,11 +832,18 @@ static void audio_task(void *pvParams)
             static int32_t s_room = AUDIO_PREFILL * 5805, s_slack = AUDIO_PREFILL * 5805; static int64_t s_pass0; static uint32_t s_mx[4];
             const uint32_t sg[4] = { (uint32_t)(ov1 - ov0), (uint32_t)(ov2 - ov1), (uint32_t)(ov3 - ov2), (uint32_t)(ov4 - ov3) };
             for (int i = 0; i < 4; i++) if (sg[i] > s_mx[i]) s_mx[i] = sg[i];
+            if (s_pass0 && und_log_left) {   // see und_log
+                uint16_t *e = und_log[und_log_i]; und_log_i = (und_log_i + 1) % 128;
+                uint32_t iv = (uint32_t)(ov0 - s_pass0);
+                e[0] = iv > 65535 ? 65535 : iv; for (int i = 0; i < 4; i++) e[1 + i] = sg[i] > 65535 ? 65535 : sg[i];
+                if (und_log_left < 1000) und_log_left--;
+            }
             if (s_pass0) {
                 s_slack += 5812 - 8 * (int32_t)(ov0 - s_pass0);
                 if (s_slack >= s_room) { s_slack = s_room; for (int i = 0; i < 4; i++) s_mx[i] = sg[i]; }
                 else if (s_slack < 0) {
                     s_und.n++; s_und.us += (uint32_t)(-s_slack / 8); s_und.at_ms = (uint32_t)(ov0 / 1000);
+                    if (und_log_left == 1000) und_log_left = 80;
                     for (int i = 0; i < 4; i++) { s_und.seg[i] = s_mx[i]; s_mx[i] = 0; }
                     s_room -= s_slack; if (s_room > SLK_MAX) s_room = SLK_MAX;
                     s_slack = 0;
