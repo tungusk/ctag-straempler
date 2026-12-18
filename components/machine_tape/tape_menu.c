@@ -7,6 +7,7 @@
 #include <esp_http_server.h>
 #include <stdio.h>
 #include <math.h>
+#include <ctype.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "menusys.h"
@@ -609,10 +610,131 @@ static void draw_buttons(void)
     }
 }
 
+// ---- STATUS PANEL (Arlo 12-17) ---------------------------------------------------
+// The bottom of the page while the encoder is on the name or the loop points:
+// what the two triggers will do, in big letters, and what each of the four
+// knobs is set to. Scrolling on to the edit / FX buttons brings those back in
+// its place. Every cell is cached and repainted only when its text changes, so
+// a turning knob repaints one value, about six times a second.
+#define SP_Y   174                      // top of the bottom area (below the crop readout)
+#define SP_H   (240 - SP_Y)
+#define SP_TRY 175                      // trigger row (big font)
+#define SP_TRH 27
+#define SP_KLY 203                      // knob labels (small font)
+#define SP_KVY 213                      // knob values
+#define SP_HY  229                      // hint line while the panel is up
+static bool strip_idle(void) { return tp.rec_dest == TPD_TAPE && s_btn < TB_REV; }
+static char s_sp_txt[10][14];           // 0-1 trigger verbs, 2-5 knob labels, 6-9 knob values
+static uint8_t s_sp_col[2];
+
+static void sp_hz(char *b, size_t n, const char *pre, float hz)
+{
+    if (hz >= 1000.0f) snprintf(b, n, "%s %.1fk", pre, (double)(hz / 1000.0f));
+    else               snprintf(b, n, "%s %d", pre, (int)(hz + 0.5f));
+}
+// a length in beats as a musician reads it: 2, 1/4, 3/16
+static void sp_beats(char *b, size_t n, float r)
+{
+    if (r >= 0.99f) { snprintf(b, n, fabsf(r - roundf(r)) < 0.02f ? "%.0f b" : "%.2f b", (double)r); return; }
+    float d = 1.0f / r, d3 = 3.0f / r;
+    if (fabsf(d - roundf(d)) < 0.03f * d)        snprintf(b, n, "1/%d b", (int)roundf(d));
+    else if (fabsf(d3 - roundf(d3)) < 0.03f * d3) snprintf(b, n, "3/%d b", (int)roundf(d3));
+    else                                          snprintf(b, n, "%.3f b", (double)r);
+}
+static void sp_knob(int src, char *lab, char *val, size_t n)
+{
+    int d = -1;
+    for (int k = 0; k < TPM_N && d < 0; k++)
+        if (cvmtx_src(&tp.mtx, k) == src && tp.mtx.mode[k] == CVM_ABS) d = k;
+    const bool beat = tp.sync && tp.tape_bf > 0.0f;
+    snprintf(lab, n, "K%d", src + 1); snprintf(val, n, "-");
+    switch (d) {
+        case -1: break;
+        case TPM_SPD: snprintf(lab, n, "SPEED"); snprintf(val, n, "x%.2f", (double)tp.spd_user); break;
+        case TPM_WIN: {
+            snprintf(lab, n, "SCRUB");
+            uint32_t ein, eout; tape_eff_window(&ein, &eout);
+            if (!tp.len) break;
+            if (tp.mov_fr == 0 && ein == tp.in_pt) snprintf(val, n, "home");
+            else if (beat) snprintf(val, n, "%.2f b", (double)((float)ein / tp.tape_bf));
+            else           snprintf(val, n, "%.2fs", (double)((float)ein / TP_RATE));
+            break;
+        }
+        case TPM_LEN:
+            snprintf(lab, n, "LENGTH");
+            if (!tp.len) break;
+            if (tp.len_fr <= 0) snprintf(val, n, "full");
+            else if (beat) sp_beats(val, n, (float)tp.len_fr / tp.tape_bf);
+            else           snprintf(val, n, "%.2fs", (double)((float)tp.len_fr / TP_RATE));
+            break;
+        case TPM_CUT:
+            snprintf(lab, n, "FILTER");
+            if (tp.flt_mode == TPF_OFF) snprintf(val, n, "off");
+            else if (tp.flt_mode == TPF_DJ) {
+                const float dz = 0.08f;
+                float k = (tp.dj_k - 0.5f) * 2.0f;
+                if (k > dz)       sp_hz(val, n, "HP", 20.0f * powf(400.0f, (k - dz) / (1.0f - dz)));
+                else if (k < -dz) sp_hz(val, n, "LP", 16000.0f * powf(30.0f / 16000.0f, (-k - dz) / (1.0f - dz)));
+                else              snprintf(val, n, "open");
+            } else sp_hz(val, n, tp.flt_mode == TPF_LP ? "LP" : tp.flt_mode == TPF_HP ? "HP" : "BP", tp.cutoff);
+            break;
+        default: {
+            const char *l = tape_mtx_labels[d];
+            int i = 0;
+            for (; l[i] && l[i] != ' ' && i < 7; i++) lab[i] = (char)toupper((unsigned char)l[i]);
+            lab[i] = 0;
+            if (tp.mtx.live[d]) snprintf(val, n, "%d%%", (int)(tp.mtx.pos01[d] * 100.0f + 0.5f));
+            break;
+        }
+    }
+}
+static void draw_panel(bool force)
+{
+    static const color_t COL[] = { {150, 155, 172}, {40, 210, 95}, {240, 70, 55}, {235, 180, 50} };   // plain, play, record, waiting
+    char t[10][14]; uint8_t col[2] = { 0, 0 };
+    // what a press of each trigger does NOW
+    const char *a, *b;
+    if (tp.recording)      { a = "STOP"; b = tp.rec_extend ? "LOOP" : "DONE"; col[1] = 2; }
+    else if (tp.play_cue)  { a = "WAIT"; b = "DUB"; col[0] = 3; }
+    else if (tp.playing)   { a = "STOP"; b = tp.ovr_mix ? "DUB +" : "DUB"; col[1] = 2; }
+    else                   { a = tp.len ? "PLAY" : "-"; b = tp.len ? "NEW" : "REC"; col[0] = tp.len ? 1 : 0; col[1] = 2; }
+    if (!tp.recording && tp.len && tp.play_trig == TPT_RETRIG) a = "RETRIG";
+    if (!tp.recording && tp.len && tp.play_trig == TPT_GATE)   a = "GATE";
+    snprintf(t[0], 14, "%s", a); snprintf(t[1], 14, "%s", b);
+    for (int k = 0; k < 4; k++) sp_knob(4 + k, t[2 + k], t[6 + k], 14);
+
+    _bg = TFT_BLACK;
+    for (int c = 0; c < 2; c++) {
+        if (!force && !strcmp(t[c], s_sp_txt[c]) && col[c] == s_sp_col[c]) continue;
+        int x = 6 + c * 156;
+        CLEAR_RECT(x, SP_TRY, 154, SP_TRH);
+        TFT_setFont(DEF_SMALL_FONT, NULL);
+        _fg = (color_t){110, 114, 130}; TFT_print(c ? "TR2" : "TR1", x, SP_TRY + 10);
+        TFT_setFont(DEJAVU24_FONT, NULL);
+        _fg = COL[col[c]]; TFT_print(t[c], x + 30, SP_TRY + 1);
+        s_sp_col[c] = col[c];
+    }
+    const int cw = (_width - 12) / 4;
+    TFT_setFont(DEF_SMALL_FONT, NULL);
+    for (int k = 0; k < 4; k++) {
+        if (!force && !strcmp(t[2 + k], s_sp_txt[2 + k])) continue;
+        CLEAR_RECT(6 + k * cw, SP_KLY, cw, SP_KVY - SP_KLY);
+        _fg = (color_t){110, 114, 130}; TFT_print(t[2 + k], 6 + k * cw, SP_KLY);
+    }
+    TFT_setFont(DEFAULT_FONT, NULL);
+    for (int k = 0; k < 4; k++) {
+        if (!force && !strcmp(t[6 + k], s_sp_txt[6 + k])) continue;
+        CLEAR_RECT(6 + k * cw, SP_KVY, cw, SP_HY - SP_KVY);
+        _fg = (color_t){225, 228, 236}; TFT_print(t[6 + k], 6 + k * cw, SP_KVY);
+    }
+    memcpy(s_sp_txt, t, sizeof(t));
+}
+
 // one-line hint for the selected element
 static void draw_hint(void)
 {
-    int y = strip_y() + (TFT_getfontheight() * 2 + 6);
+    const bool idle = strip_idle();
+    int y = idle ? SP_HY : strip_y() + (TFT_getfontheight() * 2 + 6);
     TFT_setFont(DEF_SMALL_FONT, NULL);
     _bg = TFT_BLACK; CLEAR_RECT(0, y, _width, TFT_getfontheight() + 2);
     bool stopped = tp_ui_stopped();
@@ -645,7 +767,7 @@ static void draw_hint(void)
                    : tp.len       ? "TR1:play TR2:new"
                                   : "TR1:play TR2:rec";
     _fg = (color_t){90, 95, 110};
-    TFT_print((char *)tr, _width - 6 - TFT_getStringWidth((char *)tr), y);
+    if (!idle) TFT_print((char *)tr, _width - 6 - TFT_getStringWidth((char *)tr), y);   // (the panel says it in big letters)
     TFT_setFont(DEFAULT_FONT, NULL);
 }
 
@@ -665,7 +787,16 @@ static unsigned crop_sig(void)
     return ein * 2654435761u ^ eout * 40503u ^ ((unsigned)s_btn << 3) ^ (s_grab ? 1u : 0u);
 }
 
-static void redraw_strip(void) { draw_crop_readout(); draw_buttons(); draw_hint(); }
+static int s_strip_mode = -1;         // 1 = the status panel is up, 0 = the buttons, -1 = repaint everything
+static void redraw_strip(void)
+{
+    draw_crop_readout();
+    int mode = strip_idle() ? 1 : 0;
+    bool swap = mode != s_strip_mode;
+    if (swap) { _bg = TFT_BLACK; CLEAR_RECT(0, SP_Y, _width, SP_H); s_strip_mode = mode; }
+    if (mode) draw_panel(swap); else draw_buttons();
+    draw_hint();
+}
 
 // Crop button: save the audible loop as a take, then crop the tape to it. The
 // note names the file that was written and lives ~6 SLOW ticks (~6 s); the crop
@@ -693,6 +824,7 @@ static void main_full_redraw(void)
     draw_wave();                         // includes the crop highlight
     draw_playhead();
     draw_meter(true);
+    s_strip_mode = -1;
     redraw_strip(); s_sig_crop = crop_sig();
     s_skip_clear = false;
 }
@@ -857,6 +989,7 @@ static int tape_main_handler(int it_id, int event, void *ev_data)
                 s_cdiv = 0;
                 unsigned cs = crop_sig();
                 if (cs != s_sig_crop) { draw_wave(); redraw_strip(); s_sig_crop = cs; }
+                else if (s_strip_mode == 1) draw_panel(false);   // knob values and trigger hints follow along
             }
             draw_playhead();
             draw_meter(false);
