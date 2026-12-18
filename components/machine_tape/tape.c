@@ -643,6 +643,18 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     // rules, quant.h): an index held with hysteresis, adopted once it has
     // stood for a few blocks so an ADC spike cannot move the loop.
     bool grid = tp.sync && tp.tape_bf > 0.0f && tp.len;
+    static float s_tl;                 // the timeline head, as of the last block (the loop's own beat)
+    static long  s_tlq = -1;
+    static long  s_lbias;              // Length Left "before": the short loop sits this far from its point (<= 0)
+    static bool  s_wjump;              // the scrub point moved in this block
+    // LOOP CHANGE (Setup): a new scrub place or Length rung can wait for the
+    // loop's next sixteenth or beat, so a knob or an LFO moves it in time
+    bool qgate = true;
+    if (grid && tp.loop_q != TLQ_NOW && tp.playing) {
+        float q = tp.loop_q == TLQ_BEAT ? tp.tape_bf : tp.tape_bf * 0.25f;
+        long c = (long)floorf((s_tl - (float)tp.in_pt) / q);
+        qgate = c != s_tlq; s_tlq = c;
+    } else s_tlq = -1;
     {   // WINDOW. A free tape: K5 slides the window either way from home, any
         // amount. On the grid K5 is ABSOLUTE across the tape once it has moved
         // (the Deck's rule): full left = the start of the tape, full right = the
@@ -652,6 +664,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         static int widx = -1, wcand = 9999, wcnt = 0, ocell = -1;   // widx is SIGNED now: steps from home
         static bool s_wlive = false;
         static float ksm = 0.5f;
+        static long anchor = 0;                         // Scrub Step "loop": where the steps have walked to
         if (grid) {
             uint32_t unit = (uint32_t)lrintf(tp.tape_bf);
             uint32_t step = quant_grid_step(tp.len, unit, 64);
@@ -661,32 +674,55 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             // the knob still has no more than 64
             if (step <= unit)
                 for (int d = 0; d < 2 && (float)tp.len / (stepf * 0.5f) <= 64.0f; d++) stepf *= 0.5f;
+            // SCRUB STEP "loop" (Setup): a step is one length of the loop as it
+            // plays (the short loop, else the crop), doubled until the knob has
+            // no more than 64. The steps are WALKED from where the loop is, so a
+            // change of Length does not move it.
+            bool walk = false;
+            if (tp.scrub_step == TSS_LOOP) {
+                long lw = tp.len_fr > 0 ? tp.len_fr : (tp.out_pt > tp.in_pt && tp.out_pt - tp.in_pt < tp.len ? (long)(tp.out_pt - tp.in_pt) : 0);
+                if (lw >= 64) { stepf = (float)lw; while ((float)tp.len / stepf > 64.0f) stepf *= 2.0f; walk = true; }
+            }
             int nb = (int)((float)tp.len / stepf);
             if (nb < 1) nb = 1;
             long mov = 0;
-            if (win_live) {
+            if (win_live && (s_wlive || qgate)) {                // (the first move waits for Loop Change too)
                 ksm += (win_k - ksm) * 0.25f;                    // a few blocks of smoothing ahead of the bins
                 // NOON IS HOME (the knob convention, 12-16): the place under the
                 // centre of the knob is the start of the tape, right of it moves
                 // later, left of it wraps round from the END (the last step, then
                 // back through the tail). The two ends of the knob meet in the
                 // middle of the tape, so every place is still there.
-                int ni = quant_cell((ksm - 0.5f) * (float)nb + 4096.5f, s_wlive ? widx + 4096 : -1, quant_hyst12(nb, 10, 40)) - 4096;
+                // (walking: a new step size re-deals the knob's places WITHOUT moving the loop)
+                static float pstep = 0.0f;
+                const bool redeal = s_wlive && walk && stepf != pstep;
+                pstep = stepf;
+                int ni = quant_cell((ksm - 0.5f) * (float)nb + 4096.5f, (s_wlive && !redeal) ? widx + 4096 : -1, quant_hyst12(nb, 10, 40)) - 4096;
+                if (redeal) { widx = ni; wcand = 9999; wcnt = 0; }
                 // a K5 move places a SHORT loop itself: the slice drops to the
                 // start of the step K5 points at (it used to keep the offset it
                 // was grabbed at, so full left was not the start of the tape and
                 // the right of the travel did nothing)
-                if (!s_wlive) { s_wlive = true; widx = ni; tp.len_off = 0; }
+                int was = widx;
+                if (!s_wlive) { s_wlive = true; widx = ni; tp.len_off = s_lbias; anchor = lrintf((float)(((ni % nb) + nb) % nb) * stepf); was = ni; s_wjump = true; }
                 else if (ni == widx) { wcand = 9999; wcnt = 0; }
                 else if (ni != wcand) { wcand = ni; wcnt = 1; }
-                else if (++wcnt >= 3) { widx = ni; wcand = 9999; wcnt = 0; tp.len_off = 0; }
+                else if (++wcnt >= 3 && qgate) { widx = ni; wcand = 9999; wcnt = 0; tp.len_off = s_lbias; s_wjump = true; }
                 int wstep = ((widx % nb) + nb) % nb;
                 long origin = (long)fmodf((float)tp.in_pt, stepf);
-                mov = origin + lrintf((float)wstep * stepf) - (long)tp.in_pt;
+                if (walk) {
+                    anchor += lrintf((float)(widx - was) * stepf);
+                    anchor %= (long)tp.len; if (anchor < 0) anchor += (long)tp.len;
+                    mov = origin + anchor - (long)tp.in_pt;
+                } else {
+                    anchor = lrintf((float)wstep * stepf);
+                    mov = origin + anchor - (long)tp.in_pt;
+                }
             } else { widx = -1; s_wlive = false; ksm = win_k; }
             if (tp.mx_win != 0.0f) {
-                ocell = quant_cell(tp.mx_win * (float)tp.len / stepf + 4096.5f, ocell, 0.3f);
-                mov += lrintf((float)(ocell - 4096) * stepf);
+                int oc = quant_cell(tp.mx_win * (float)tp.len / stepf + 4096.5f, ocell, 0.3f);
+                if (oc != ocell && qgate) { ocell = oc; s_wjump = true; }
+                if (ocell >= 0) mov += lrintf((float)(ocell - 4096) * stepf);
             } else ocell = -1;
             tp.mov_fr = mov;
         } else { widx = -1; s_wlive = false; ocell = -1; ksm = win_k; tp.mov_fr = (long)((tp.win_move + tp.mx_win) * (float)tp.len); }
@@ -722,6 +758,8 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             while (n < 16 && u * (float)(1 << n) < (float)w0 - 32.0f) n++;
             int no = 0;                                  // odd rungs: 3 * 2^m sixty-fourths of a beat
             while (no < 16 && u * 3.0f * (float)(1 << no) < (float)w0 - 32.0f) no++;
+            const bool odd = tp.len_left == TLL_ODD;     // Setup Length Left: else the left side has the even rungs too
+            if (!odd) no = n;
             // one signed cell: 0 = full, +1 the longest even rung ... +n the
             // shortest; -1 the longest odd rung ... -no the shortest
             int side = kb >= 0.0f ? n : no;
@@ -729,10 +767,10 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             if (!s_lset) { s_lset = true; lcell = ni; }
             else if (ni == lcell) { lcand = 9999; lcnt = 0; }
             else if (ni != lcand) { lcand = ni; lcnt = 1; }
-            else if (++lcnt >= 3) { lcell = ni; lcand = 9999; lcnt = 0; }
+            else if (++lcnt >= 3 && qgate) { lcell = ni; lcand = 9999; lcnt = 0; }
             if (lcell > n) lcell = n; else if (lcell < -no) lcell = -no;
             if (lcell > 0)      nl = lrintf(u * (float)(1 << (n - lcell)));
-            else if (lcell < 0) nl = lrintf(u * 3.0f * (float)(1 << (no + lcell)));
+            else if (lcell < 0) nl = odd ? lrintf(u * 3.0f * (float)(1 << (no + lcell))) : lrintf(u * (float)(1 << (n + lcell)));
             else                nl = 0;
         } else if (tp.len) {
             s_lset = false;
@@ -754,6 +792,13 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             double r = fmod(shadow - (double)bi, (double)bw);
             shadow = (double)bi + (r < 0.0 ? r + (double)bw : r);
         }
+        // LENGTH LEFT "before" (Setup): left of noon the short loop ENDS at its
+        // point instead of starting there
+        long bias = (grid && nl > 0 && lcell < 0 && tp.len_left == TLL_BEFORE) ? -nl : 0;
+        // LENGTH FROM (Setup): who places the short loop
+        const bool own = grid && (tp.len_from == TLF_AUTO ? win_live : tp.len_from == TLF_START);
+        if (nl == plen && bias != s_lbias) tp.len_off += bias - s_lbias;
+        s_lbias = bias;
         if (nl != plen) {
             if (plen == 0) shadow = tp.pos;
             bool back = grid && tp.playing && plen > 0 && (nl == 0 || nl > plen);
@@ -762,19 +807,19 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             // 12-16: with both on knobs, a start that followed the playhead
             // read as Length moving the scrub point). Untouched, Length still
             // grabs the slice the playhead is in.
-            bool own = grid && win_live;
             if (back && !own) { s_xf_pos = tp.pos; s_xf_arm = true; tp.pos = shadow; tp.ovr_last = (uint32_t)tp.pos; }
-            if (nl == 0 || own) tp.len_off = 0;
+            if (nl == 0 || own) tp.len_off = bias;
             else {
                 long rel = tp.playing ? (long)tp.pos - bi : 0;
                 if (rel < 0 || rel >= bw) rel = 0;
                 // (less what the window move adds on its own: see tape_eff_window)
-                tp.len_off = grid ? (rel / nl) * nl - s_base_over : (plen == 0 ? rel - s_base_over : tp.len_off);
+                tp.len_off = grid ? (rel / nl) * nl - s_base_over + bias : (plen == 0 ? rel - s_base_over : tp.len_off);
             }
         }
-        bool grew = grid && win_live && tp.playing && plen > 0 && nl != plen && (nl == 0 || nl > plen);
+        bool grew = own && tp.playing && plen > 0 && nl != plen && (nl == 0 || nl > plen);
         plen = nl;
         tp.len_fr = nl;
+        s_tl = (float)(nl > 0 ? shadow : tp.pos);
         if (grew) {
             // a longer loop from the same start: the head goes to where the
             // timeline is within it, so the loop is back on its beat at once
@@ -784,6 +829,15 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                 double r = fmod(shadow - (double)wi, wl);
                 s_xf_pos = tp.pos; s_xf_arm = true;
                 tp.pos = (double)wi + (r < 0.0 ? r + wl : r); tp.ovr_last = (uint32_t)tp.pos;
+            }
+        }
+        // SCRUB HEAD "restart" (Setup): a new scrub place starts the loop again
+        if (s_wjump) {
+            s_wjump = false;
+            if (grid && tp.scrub_head == TSH_RESTART && tp.playing && !tp.recording) {
+                uint32_t wi, wo; tape_eff_window(&wi, &wo);
+                if (!s_xf_arm) { s_xf_pos = tp.pos; s_xf_arm = true; }
+                tp.pos = (double)wi; tp.ovr_last = wi;
             }
         }
         // and the loop CARRIES THE PLAYHEAD: a head left outside the window
@@ -2121,6 +2175,11 @@ static cJSON *tape_preset_save(void)
     cJSON_AddBoolToObject(o, "st", tp.stereo);
     cJSON_AddBoolToObject(o, "ovm", tp.ovr_mix);
     cJSON_AddNumberToObject(o, "ovk", tp.ovr_keep);
+    cJSON_AddNumberToObject(o, "sst", tp.scrub_step);
+    cJSON_AddNumberToObject(o, "shd", tp.scrub_head);
+    cJSON_AddNumberToObject(o, "lfr", tp.len_from);
+    cJSON_AddNumberToObject(o, "llf", tp.len_left);
+    cJSON_AddNumberToObject(o, "lcq", tp.loop_q);
     cJSON_AddNumberToObject(o, "ptr", tp.tr_play);
     cJSON_AddNumberToObject(o, "rtr", tp.tr_rec);
     cJSON_AddNumberToObject(o, "flt", tp.flt_mode);
@@ -2153,6 +2212,11 @@ static void tape_preset_load(const cJSON *node)
     if (!node) return;
     cJSON *j;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "ovm")) && cJSON_IsBool(j)) tp.ovr_mix = cJSON_IsTrue(j);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "sst")) && cJSON_IsNumber(j)) tp.scrub_step = (int8_t)tp_clampi(j->valueint, 0, TSS_N - 1);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "shd")) && cJSON_IsNumber(j)) tp.scrub_head = (int8_t)tp_clampi(j->valueint, 0, TSH_N - 1);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "lfr")) && cJSON_IsNumber(j)) tp.len_from = (int8_t)tp_clampi(j->valueint, 0, TLF_N - 1);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "llf")) && cJSON_IsNumber(j)) tp.len_left = (int8_t)tp_clampi(j->valueint, 0, TLL_N - 1);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "lcq")) && cJSON_IsNumber(j)) tp.loop_q = (int8_t)tp_clampi(j->valueint, 0, TLQ_N - 1);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "ovk")) && cJSON_IsNumber(j)) tp.ovr_keep = tp_clampf((float)j->valuedouble, 0.5f, 1.0f);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "st")) && cJSON_IsBool(j)) tape_set_stereo(cJSON_IsTrue(j));
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "lsel")) && cJSON_IsNumber(j)) {

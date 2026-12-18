@@ -908,6 +908,12 @@ static const setup_item_t tape_setup_items[] = {
     {"Channels",   ST_TOGGLE},   // 33: mono / stereo (stereo halves the tape; changing it clears the tape)
     {"Overdub",    ST_TOGGLE},   // 34: replace (punch-in) / mix (adds to the tape)
     {"Dub Keep",   ST_TOGGLE},   // 35: mix overdub only: how much of the old layer each pass leaves
+    // the rules of scrub and Length on a clock-stamped take; the first value of each is how it always was
+    {"Scrub Step",  ST_TOGGLE},  // 36: beats / loop (one loop length a step)
+    {"Scrub Head",  ST_TOGGLE},  // 37: keep place / restart
+    {"Length From", ST_TOGGLE},  // 38: auto (scrub point once scrub has moved) / playhead / loop start
+    {"Length Left", ST_TOGGLE},  // 39: odd lengths / same as right / same, before the point
+    {"Loop Change", ST_TOGGLE},  // 40: now / on the 16th / on the beat
 };
 
 // (FX rack slot editor state s_cur_slot / s_setup_return declared up top)
@@ -985,6 +991,11 @@ static void tape_val(int i, char *v, size_t n)
             break;
         case 33: snprintf(v, n, "%s", tp.stereo ? "stereo" : "mono"); break;
         case 34: snprintf(v, n, "%s", tp.ovr_mix ? "mix" : "replace"); break;
+        case 36: snprintf(v, n, "%s", tp.scrub_step == TSS_LOOP ? "loop length" : "beats"); break;
+        case 37: snprintf(v, n, "%s", tp.scrub_head == TSH_RESTART ? "restart" : "keep place"); break;
+        case 38: snprintf(v, n, "%s", tp.len_from == TLF_HEAD ? "playhead" : tp.len_from == TLF_START ? "loop start" : "auto"); break;
+        case 39: snprintf(v, n, "%s", tp.len_left == TLL_EVEN ? "same as right" : tp.len_left == TLL_BEFORE ? "before point" : "odd lengths"); break;
+        case 40: snprintf(v, n, "%s", tp.loop_q == TLQ_16TH ? "on the 16th" : tp.loop_q == TLQ_BEAT ? "on the beat" : "now"); break;
         case 35: if (tp.ovr_mix) snprintf(v, n, "%d%%", (int)(tp.ovr_keep * 100.0f + 0.5f)); else snprintf(v, n, "- (mix only)"); break;
         case 32: snprintf(v, n, "%s", tp.play_trig == TPT_RETRIG ? "retrig" : tp.play_trig == TPT_GATE ? "gate" : "toggle"); break;
         case 27: {
@@ -1027,6 +1038,11 @@ static void tape_adj(int i, int dir)
         case 30: { int b = tape_loop_beats(); if (b || tp.len) tape_set_loop_beats((b ? b : 4) + dir); break; }
         case 33: tape_set_stereo(!tp.stereo); break;   // refuses while the tape rolls
         case 34: tp.ovr_mix = !tp.ovr_mix; break;
+        case 36: tp.scrub_step = (int8_t)((tp.scrub_step + (dir > 0 ? 1 : TSS_N - 1)) % TSS_N); break;
+        case 37: tp.scrub_head = (int8_t)((tp.scrub_head + (dir > 0 ? 1 : TSH_N - 1)) % TSH_N); break;
+        case 38: tp.len_from   = (int8_t)((tp.len_from   + (dir > 0 ? 1 : TLF_N - 1)) % TLF_N); break;
+        case 39: tp.len_left   = (int8_t)((tp.len_left   + (dir > 0 ? 1 : TLL_N - 1)) % TLL_N); break;
+        case 40: tp.loop_q     = (int8_t)((tp.loop_q     + (dir > 0 ? 1 : TLQ_N - 1)) % TLQ_N); break;
         case 35: {   // 100 -> 90 -> 80 -> 70 -> 50 %
             static const float K[] = { 1.0f, 0.9f, 0.8f, 0.7f, 0.5f };
             int i = 0; while (i < 4 && tp.ovr_keep < K[i] - 0.01f) i++;
