@@ -179,9 +179,13 @@ static void draw_header_status(void)
     _bg = TFT_BLACK; CLEAR_RECT(0, 0, _width, HDR_A_H);
     TFT_setFont(DEF_SMALL_FONT, NULL);
     _fg = (color_t){150, 155, 172}; TFT_print("Tape", 6, 2);
+    int hx = 6 + TFT_getStringWidth("Tape") + 8;
+    const char *chn = tp.stereo ? "stereo" : "mono";  // Setup Channels, always in view
+    _fg = tp.stereo ? (color_t){110, 190, 215} : (color_t){110, 114, 130}; TFT_print((char *)chn, hx, 2);
+    hx += TFT_getStringWidth((char *)chn) + 8;
     if (fabsf(tp.spd_user - 1.0f) > 0.004f) {        // K8 off noon: say how fast the tape runs
         char sp[12]; snprintf(sp, sizeof(sp), "x%.2f", tp.spd_user);
-        _fg = (color_t){235, 190, 60}; TFT_print(sp, 6 + TFT_getStringWidth("Tape") + 10, 2);
+        _fg = (color_t){235, 190, 60}; TFT_print(sp, hx, 2);
     }
     draw_status_fields(true, true);
 }
@@ -792,7 +796,7 @@ static void draw_hint(void)
 static unsigned head_sig(void)          // state word + bpm/clock fields (colour too)
 {
     return (tp.playing ? 1u : 0u) + (tp.recording ? 2u : 0u)
-         + (tp.play_cue ? 1u << 20 : 0u) + (tp.locked_now ? 1u << 21 : 0u)
+         + (tp.play_cue ? 1u << 20 : 0u) + (tp.locked_now ? 1u << 21 : 0u) + (tp.stereo ? 1u << 23 : 0u)
          + (unsigned)tp.disp_bpm * 8u + (tp.disp_clk ? 4u : 0u) + (tp.follow_now ? 1u << 22 : 0u) + ((unsigned)tp.rec_dest << 16)
          + ((unsigned)(tp.spd_user * 25.0f + 0.5f) << 24);      // the speed readout, in steps of 0.04
 }
