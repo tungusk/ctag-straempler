@@ -319,6 +319,15 @@ static void tape_rec_start(void)
 // keep PLAYING so you immediately hear it back; an overdub just disarms record.
 // A finalized take is stable (playing, not being overwritten), so auto-save it
 // now — no race, and re-recording/erasing later needs no save-before-overwrite.
+// A fresh take has ended: ask the UI task to choose its loop window. The beat
+// is the take's own stamp when the clock cut it, else the clock as it is now.
+static void tp_fit_request(void)
+{
+    double b; float bf = 0.0f;
+    tp.fit_bf = tp.tape_bf > 0.0f ? tp.tape_bf : (tp_clock_beats(&b, &bf) ? bf : 0.0f);
+    tp.fit_req = true;
+}
+
 static void tape_rec_stop(void)
 {
     tp.recording = false;
@@ -329,6 +338,7 @@ static void tape_rec_stop(void)
         tp.out_pt = tp.len;
         tp.pos = 0.0;
         tp.rec_extend = false;
+        tp_fit_request();
         tape_stash_and_save();           // persist the finished take (async, stable buffer)
         return;
     }
@@ -343,6 +353,7 @@ static void tape_rec_stop_at(uint32_t out_len)
     if (out_len < 1) out_len = 1;
     if (tp.len < out_len) tp.len = out_len;
     tp.in_pt = 0; tp.out_pt = out_len; tp.pos = 0.0;
+    tp_fit_request();
     tape_stash_and_save();
 }
 
@@ -389,6 +400,7 @@ static void tape_rec_stop_locked(float n, double e, float bf)
     tp.tape_g0 = (float)fmod(tp.rec_b0, 4.0);
     tp.pos = fmod(over, outlen);
     tp.speed = 1.0f; tp.lock_err = 0.0f;
+    tp_fit_request();
     tape_stash_and_save();
 }
 
@@ -914,6 +926,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         else if (tp.playing) {
             if (tp.recording && tp.rec_extend) {   // stopping a fresh take: finalize + save
                 tp.in_pt = 0; tp.out_pt = tp.len; tp.rec_extend = false;
+                tp_fit_request();
                 tape_stash_and_save();
             }
             tp.playing = false; tp.recording = false; tp.rec_stop_target = 0;   // cancel any pending beat-stop
@@ -1986,8 +1999,101 @@ void tape_edit_save_tick(void)
         ESP_LOGI(TAG, "edited take saved after a quiet pause%s", tp.cropped ? " (whole; crop kept)" : "");
 }
 
+// ---- the window of a fresh take (UI task) ---------------------------------------
+// FAVOUR 32 BEATS, FROM THE BEST FIRST BEAT (Arlo 12-17). A fresh take that ran
+// past 32 beats (a late punch-out, a tape that filled) keeps all of its audio,
+// but its loop window becomes 32 beats (64, 128 on a longer tape) starting on a
+// downbeat that is found in the audio:
+//   1. an onset strength per 256 frames, from the level of the take;
+//   2. the beat PHASE whose beats, over the whole take, land on the most onset;
+//   3. of the four bar positions, the one whose downbeats are strongest;
+//   4. the earliest such downbeat that leaves room for the window.
+// A take under 32 beats is left as it is. Runs once per take, before its
+// autosave is spawned, so the stamp it sets travels in the file's sidecar.
+#define TP_FIT_HOP 256
+void tape_fit_kick(void)
+{
+    if (!tp.fit_req) return;
+    if (tp.recording) return;                         // rolling again already: that take will ask for itself
+    tp.fit_req = false;
+    float bf = tp.fit_bf;
+    uint32_t len = tp.len;
+    if (bf < 2000.0f || len < 64 || tp.rec_dest != TPD_TAPE) return;
+    float beats = (float)len / bf;
+    if (beats < 31.95f) return;
+    int nb = 32;
+    uint32_t start = 0;
+    int nh = (int)(len / TP_FIT_HOP);
+    uint16_t *e = nh > 64 ? malloc((size_t)nh * sizeof(uint16_t)) : NULL;
+    if (e) {
+        const bool st = tp_st();
+        for (int h = 0; h < nh; h++) {                // the level, a sample in eight
+            int pk = 0;
+            for (uint32_t i = (uint32_t)h * TP_FIT_HOP, z = i + TP_FIT_HOP; i < z; i += 8) {
+                int v = tp_rd(i); if (v < 0) v = -v; if (v > pk) pk = v;
+                if (st) { v = tp_rdc(1, i); if (v < 0) v = -v; if (v > pk) pk = v; }
+            }
+            e[h] = (uint16_t)pk;
+            if ((h & 255) == 255) vTaskDelay(1);      // the audio task shares the PSRAM bus
+        }
+        // onset = the rise over the two hops before, kept in place (back to front)
+        for (int h = nh - 1; h >= 2; h--) { int d = (int)e[h] - ((int)e[h - 1] + (int)e[h - 2]) / 2; e[h] = (uint16_t)(d > 0 ? d : 0); }
+        e[0] = e[1] = 0;
+        #define ON(i) ((i) < 1 || (i) >= nh - 1 ? 0u : (uint32_t)(e[(i) - 1] > e[(i)] ? (e[(i) - 1] > e[(i) + 1] ? e[(i) - 1] : e[(i) + 1]) : (e[(i)] > e[(i) + 1] ? e[(i)] : e[(i) + 1])))
+        // 2. the beat: the clock's tempo is close, not exact (a listener's
+        // reading, a player a shade off it), and over 32 beats a tenth of a
+        // percent is an audible seam. Try the tempos within 2 % of the clock
+        // and keep the one whose beats collect the most onset, with its phase.
+        // The clock's own tempo wins unless another is clearly better.
+        float bf0 = bf, bestbf = bf; int bestp = 0; uint32_t bests = 0, s_clock = 0;
+        for (int t = 0; t <= 40; t++) {
+            float tb = bf0 * (1.0f + (float)(t == 0 ? 0 : (t + 1) / 2 * ((t & 1) ? 1 : -1)) * 0.001f);   // 0, +1, -1, +2, -2 ... tenths of a percent
+            float hpb = tb / (float)TP_FIT_HOP;
+            int np = (int)hpb, nbeat = (int)((float)len / tb);
+            uint32_t top = 0; int topp = 0;
+            for (int ph = 0; ph < np; ph++) {
+                uint32_t sum = 0;
+                for (int k = 0; k < nbeat; k++) sum += ON((int)((float)ph + (float)k * hpb + 0.5f));
+                if (sum > top) { top = sum; topp = ph; }
+            }
+            if (t == 0) s_clock = top;
+            if (top > bests && (t == 0 || top > s_clock + s_clock / 16)) { bests = top; bestp = topp; bestbf = tb; }
+            if ((t & 3) == 3) vTaskDelay(1);
+        }
+        if ((float)len / bestbf >= 31.95f) bf = bestbf; else bestp = bestp % (int)(bf / (float)TP_FIT_HOP);   // (a slower beat that no longer fits 32: keep the clock's)
+        beats = (float)len / bf;
+        float hpb = bf / (float)TP_FIT_HOP;
+        int nbeat = (int)beats;
+        while ((float)(nb * 2) <= beats + 0.05f && nb < 256) nb *= 2;
+        float slack = (float)len - (float)nb * bf;
+        if (slack < 0.0f) slack = 0.0f;
+        uint32_t bar[4] = { 0, 0, 0, 0 };             // 3. the bar position
+        for (int k = 0; k < nbeat; k++) bar[k & 3] += ON((int)((float)bestp + (float)k * hpb + 0.5f));
+        int jmax = (int)((slack - (float)bestp * TP_FIT_HOP) / bf);   // 4. beats that leave room
+        if (jmax < 0) jmax = 0;
+        int bj = 0; uint32_t bv = 0;
+        for (int j = 0; j <= jmax; j++) if (bar[j & 3] > bv) { bv = bar[j & 3]; bj = j; }
+        #undef ON
+        float s0 = (float)bestp * TP_FIT_HOP + (float)bj * bf;
+        if (s0 > slack) s0 = slack;
+        if (s0 < 0.0f) s0 = 0.0f;
+        start = (uint32_t)(s0 + 0.5f);
+        free(e);
+        ESP_LOGI(TAG, "take fit: %.1f beats -> %d from %.2f s (beat %.1f frames, clock %.1f; bar pos %d)", (double)beats, nb, (double)(s0 / TP_RATE), (double)bf, (double)bf0, bj & 3);
+    } else while ((float)(nb * 2) <= beats + 0.05f && nb < 256) nb *= 2;
+    float win = (float)nb * bf;
+    if (tp.recording || tp.len != len) return;        // the tape moved on while this ran
+    uint32_t out = start + (uint32_t)(win + 0.5f);
+    if (out > len) out = len;
+    tp.tape_bf = bf;
+    tp.tape_g0 = (float)fmod(4.0 - fmod((double)start / (double)bf, 4.0), 4.0);   // a bar line at the window start
+    tp.stamp_src = TPS_TAKE;
+    tp.in_pt = start; tp.out_pt = out;
+}
+
 void tape_autosave_kick(void)
 {
+    tape_fit_kick();                 // the window (and the stamp) first: the save carries them
     if (!tp.autosave_req || tp.save_busy) return;
     tp.autosave_req = false;
     tape_spawn_save(tp.save_a, tp.save_b, tp.save_crop, true);

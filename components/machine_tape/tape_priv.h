@@ -105,6 +105,8 @@ typedef struct {
     uint32_t tr2_hold;                // frames TR2 gate held (punch: long-hold = erase, arm)
     bool     tr2_armed;               // long-hold erased the tape -> record starts on release
     bool     full_latch;              // momentary: tape filled while held -> wait for a release
+    volatile bool fit_req;            // a fresh take just ended: the UI task picks its loop window (tape_fit_kick)
+    float    fit_bf;                  // frames per beat for that (the take's stamp, else the clock at the stop; 0 = none)
     bool     tr2_recgest;             // this TR2 press STARTED a recording (overdub or fresh take)
                                       // -> holding it converts the take into an erase + re-arm.
                                       // Not set by a punch-OUT press, so holding after punching
@@ -358,6 +360,7 @@ uint32_t tape_snap(uint32_t frame);       // grid beat (bpm known) else zero-cro
 void tape_rebuild_peaks(bool full);       // UI task; incremental while recording
 void tape_peaks_refresh(uint32_t a, uint32_t b);   // UI task: redo the columns over frames [a, b) (overdub)
 uint32_t tape_view_span(void);            // frames the waveform strip shows
+void tape_fit_kick(void);             // UI task: a long fresh take gets a 32-beat window from its best first beat
 void tape_autosave_kick(void);            // UI task: spawn the deferred auto-save if requested
 void tape_restore_last(void);             // UI task: reload the persisted take (session continuity)
 void tape_card_service(void);             // UI task: re-arm the streaming recorder in card mode
