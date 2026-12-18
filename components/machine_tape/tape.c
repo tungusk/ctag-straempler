@@ -604,6 +604,16 @@ static void tape_card_process(int32_t out[MACHINE_BLOCK],
     }
 }
 
+// A knob that is neutral at noon needs a NOON IT CAN FIND: a flat stretch
+// either side of centre, the rest of the travel rescaled to the full range.
+// (x and dz in the same units, x within +-full.)
+static inline float tp_noon(float x, float dz, float full)
+{
+    if (x > dz)  return (x - dz) * full / (full - dz);
+    if (x < -dz) return (x + dz) * full / (full - dz);
+    return 0.0f;
+}
+
 static void tape_process(int32_t out[MACHINE_BLOCK],
                          const int32_t in[MACHINE_BLOCK],
                          const machine_io_t *io)
@@ -627,7 +637,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     float kk;   // ABSOLUTE entries: the source REPLACES the base once moved (old knob curves)
     bool win_live = cvmtx_abs(&tp.mtx, TPM_WIN, &kk);
     float win_k = kk;
-    if (win_live) tp.win_move = (kk - 0.5f) * 2.0f;                             // noon = home (free tapes)
+    if (win_live) tp.win_move = tp_noon((kk - 0.5f) * 2.0f, 0.08f, 1.0f);       // noon = home (free tapes)
     if (cvmtx_abs(&tp.mtx, TPM_CUT, &kk)) { tp.dj_k = kk; tp.cutoff = 30.0f * powf(533.0f, kk); }   // DJ: around noon; LP/BP/HP: 30 Hz .. 16 kHz
     if (cvmtx_abs(&tp.mtx, TPM_RES, &kk)) tp.res01    = kk;
     if (cvmtx_abs(&tp.mtx, TPM_SPD, &kk)) tp.spd_k    = kk;                       // noon = straight
@@ -697,7 +707,9 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                 static float pstep = 0.0f;
                 const bool redeal = s_wlive && walk && stepf != pstep;
                 pstep = stepf;
-                int ni = quant_cell((ksm - 0.5f) * (float)nb + 4096.5f, (s_wlive && !redeal) ? widx + 4096 : -1, quant_hyst12(nb, 10, 40)) - 4096;
+                // (with a flat stretch at noon: home was one step wide, a few
+                // degrees on a long take, and could not be parked on)
+                int ni = quant_cell(tp_noon(ksm - 0.5f, 0.04f, 0.5f) * (float)nb + 4096.5f, (s_wlive && !redeal) ? widx + 4096 : -1, quant_hyst12(nb, 10, 40)) - 4096;
                 if (redeal) { widx = ni; wcand = 9999; wcnt = 0; }
                 // a K5 move places a SHORT loop itself: the slice drops to the
                 // start of the step K5 points at (it used to keep the offset it
@@ -745,6 +757,9 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         // An offset entry does the same around zero: positive even, negative odd.
         float kb = cvmtx_abs(&tp.mtx, TPM_LEN, &kk) ? (kk - 0.5f) * 2.0f : cvmtx_val(&tp.mtx, cvm, TPM_LEN);
         if (kb < -1.0f) kb = -1.0f; else if (kb > 1.0f) kb = 1.0f;
+        // FULL has a flat stretch at noon (it was half a rung wide: on a long
+        // take, with a dozen rungs a side, about five degrees of the knob)
+        kb = tp_noon(kb, 0.12f, 1.0f);
         float k01 = 1.0f - fabsf(kb);                   // (free tapes: either side sweeps the same)
         long bi = 0, bw = 0, nl = 0;
         if (tp.len) tp_base_window(&bi, &bw);
