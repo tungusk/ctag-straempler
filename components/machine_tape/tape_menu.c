@@ -27,8 +27,8 @@
 
 static const color_t WF_DIM   = {70, 70, 80};     // outside the crop
 static const color_t CROP_COL = {70, 200, 235};   // crop edge ticks (cyan)
-static const color_t GRID_COL = {24, 30, 42};     // beat ticks (dim)
-static const color_t BAR_COL  = {36, 48, 66};     // every 4th beat
+static const color_t GRID_COL = {30, 38, 54};     // beat ticks (dim)
+static const color_t BAR_COL  = {58, 76, 104};    // bar lines
 static const color_t PH_COL   = {240, 240, 245};
 static const color_t REC_COL  = {230, 60, 50};
 
@@ -258,19 +258,24 @@ static bool wave_col_desc(int x, wcol_t *d)
     if (x < W_X || x >= W_X + W_W) return false;
     uint32_t ein, eout; tape_eff_window(&ein, &eout);
     int xi = frame_x(ein), xo = frame_x(eout);
-    // grid tick at this column?
+    // grid tick at this column? A clock-stamped take shows ITS OWN beats and bar
+    // lines (the places scrub and Length land on); an unstamped one shows the
+    // clock's beat counted from the loop start. Zoomed out, the beat ticks go
+    // first, then the bar lines, so the strip never fills with lines.
     if (tp.len) {
-        uint32_t b = tape_beat_frames();
-        if (b > 4410 / 2) {                     // draw grid only when ticks >= ~4px apart
-            long fr = (long)((uint64_t)(x - W_X) * tape_view_span() / W_W);
-            long rel = fr - (long)tp.in_pt;
-            long bi = rel >= 0 ? rel / (long)b : (rel - (long)b + 1) / (long)b;
-            long tick = (long)tp.in_pt + bi * (long)b;
-            int tx = frame_x((uint32_t)(tick < 0 ? 0 : tick));
-            int tx2 = frame_x((uint32_t)(tick + (long)b));
-            if (x == tx || x == tx2) {
-                long bidx = (x == tx) ? bi : bi + 1;
-                d->grid = (bidx % 4 == 0) ? 2 : 1;
+        bool stamped = tp.tape_bf > 0.0f;
+        float bf = stamped ? tp.tape_bf : (float)tape_beat_frames();
+        uint32_t span = tape_view_span();
+        float pxb = span ? bf * (float)W_W / (float)span : 0.0f;
+        if (bf > 2205.0f && pxb * 4.0f >= 5.0f) {
+            long fr = (long)((uint64_t)(x - W_X) * span / W_W);
+            long bi = (long)floorf((float)(fr - (long)tp.in_pt) / bf);
+            long boff = stamped ? lroundf((float)tp.in_pt / bf + tp.tape_g0) : 0;   // beats into the bar at the loop start
+            for (int k = 0; k < 2 && !d->grid; k++) {
+                float tick = (float)tp.in_pt + (float)(bi + k) * bf;
+                if (tick < 0.0f || x != frame_x((uint32_t)(tick + 0.5f))) continue;
+                bool bar = (((bi + k + boff) % 4) + 4) % 4 == 0;
+                if (bar) d->grid = 2; else if (pxb >= 5.0f) d->grid = 1;
             }
         }
     }
@@ -441,6 +446,45 @@ static void draw_wave(void)
     draw_crop_sel();
     s_last_ph = -1;
     s_wave_len = tp.len;
+}
+
+// INPUT METER: two thin bars right of the waveform, left and right input
+// (both the same on a mono tape). 48 dB over the height of the strip, green to
+// -12 dB, amber to -3, red above; the cap of a bar stays red for a moment after
+// the input reached full scale. Falls about the height of the strip a second.
+#define MT_X  311
+#define MT_BW 3
+static int16_t s_mt_h[2] = { -1, -1 }, s_mt_fall[2];
+static uint8_t s_mt_clip[2], s_mt_clipdrawn[2];
+static int meter_px(int pk, int h)
+{
+    if (pk < 130) return 0;                                   // under -48 dB
+    float db = 20.0f * log10f((float)pk / 32767.0f);
+    int px = (int)((db + 48.0f) * (float)h / 48.0f + 0.5f);
+    return px < 0 ? 0 : px > h ? h : px;
+}
+static void draw_meter(bool full)
+{
+    int y0 = w_y(), h = w_h();
+    int g_top = h * 36 / 48, a_top = h * 45 / 48;             // -12 dB and -3 dB
+    for (int c = 0; c < 2; c++) {
+        int pk = tp.in_pk[c]; tp.in_pk[c] = 0;
+        if (pk >= 32700) s_mt_clip[c] = 30;                   // ~1.2 s at 25 frames a second
+        else if (s_mt_clip[c]) s_mt_clip[c]--;
+        int px = meter_px(pk, h);
+        if (px < s_mt_fall[c] - 4) px = s_mt_fall[c] - 4;
+        s_mt_fall[c] = (int16_t)px;
+        bool clip = s_mt_clip[c] != 0;
+        if (!full && px == s_mt_h[c] && clip == (s_mt_clipdrawn[c] != 0)) continue;
+        int x = MT_X + c * (MT_BW + 1), yb = y0 + h;          // yb = one past the bottom row
+        TFT_fillRect(x, y0, MT_BW, h - px, (color_t){14, 16, 22});
+        int g = px < g_top ? px : g_top, a = px < a_top ? px : a_top;
+        if (g > 0)      TFT_fillRect(x, yb - g, MT_BW, g, (color_t){40, 200, 90});
+        if (a > g_top)  TFT_fillRect(x, yb - a, MT_BW, a - g_top, (color_t){235, 180, 50});
+        if (px > a_top) TFT_fillRect(x, yb - px, MT_BW, px - a_top, (color_t){240, 60, 50});
+        if (clip)       TFT_fillRect(x, y0, MT_BW, 4, (color_t){255, 40, 40});
+        s_mt_h[c] = (int16_t)px; s_mt_clipdrawn[c] = clip;
+    }
 }
 
 static void draw_playhead(void)
@@ -643,6 +687,7 @@ static void main_full_redraw(void)
     draw_header();  s_sig_head = head_sig(); s_sig_name = name_sig();
     draw_wave();                         // includes the crop highlight
     draw_playhead();
+    draw_meter(true);
     redraw_strip(); s_sig_crop = crop_sig();
     s_skip_clear = false;
 }
@@ -809,6 +854,7 @@ static int tape_main_handler(int it_id, int event, void *ev_data)
                 if (cs != s_sig_crop) { draw_wave(); redraw_strip(); s_sig_crop = cs; }
             }
             draw_playhead();
+            draw_meter(false);
             break;
         }
         case EV_TIMER_REPEATING_SLOW: {

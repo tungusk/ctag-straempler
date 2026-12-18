@@ -516,6 +516,27 @@ static void tp_flt_plan(float *coef, float *q)
     if (!(fabsf(tp.flt.lp) < 1e9f) || !(fabsf(tp.flt.bp) < 1e9f)) svf_reset(&tp.flt);
     if (!(fabsf(tp.flt_r.lp) < 1e9f) || !(fabsf(tp.flt_r.bp) < 1e9f)) svf_reset(&tp.flt_r);
 }
+// INPUT METER: the peak of what arrives on each side, held until the screen
+// reads it. A mono tape records the mean of the two inputs, so that is what both
+// bars show.
+static void tp_meter(const int32_t *in, int frames)
+{
+    int32_t pl = 0, pr = 0;
+    const bool st = tp_st();
+    for (int f = 0; f < frames; f++) {
+        int32_t l = (int16_t)(in[f * 2] >> 16), r = (int16_t)(in[f * 2 + 1] >> 16);
+        if (!st) l = r = (l + r) >> 1;
+        if (l < 0) l = -l;
+        if (r < 0) r = -r;
+        if (l > pl) pl = l;
+        if (r > pr) pr = r;
+    }
+    if (pl > 32767) pl = 32767;
+    if (pr > 32767) pr = 32767;
+    if (pl > tp.in_pk[0]) tp.in_pk[0] = (uint16_t)pl;
+    if (pr > tp.in_pk[1]) tp.in_pk[1] = (uint16_t)pr;
+}
+
 static void tape_card_process(int32_t out[MACHINE_BLOCK],
                               const int32_t in[MACHINE_BLOCK],
                               const machine_io_t *io)
@@ -789,6 +810,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     tp_rk.cv_rv  = TP_MX(TPM_RVMX);
     #undef TP_MX
 
+    tp_meter(in, MACHINE_BLOCK / 2);
     if (tp.rec_dest == TPD_CARD) { tape_card_process(out, in, io); return; }
 
     // A load streams into the SAME bank for seconds and only checked "stopped"

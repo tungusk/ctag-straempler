@@ -247,6 +247,7 @@ typedef struct {
     volatile bool locked_now;         // the loop is being held on the clock this block (header "LOCK")
     float    save_bf, save_g0;        // the stamp of the range a save is writing (sidecar)
     uint32_t ovr_last;                // overdub at speed > 1: the last frame written (gap fill)
+    volatile uint16_t in_pk[2];       // input meter: peak per side since the screen last read it (0..32767)
     // ui hints
     float    disp_bpm;                // effective grid bpm for the header
     bool     disp_clk;                // true = grid comes from the clock
