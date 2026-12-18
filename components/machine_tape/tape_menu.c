@@ -549,10 +549,28 @@ static void draw_crop_readout(void)
     }
 }
 
+// The bottom area holds EITHER the status panel or the buttons. Every painter
+// of that area goes through strip_swap() first, so whichever one runs after
+// the selection moved clears the other's pixels (the encoder handler paints
+// the buttons and the hint directly, not through redraw_strip).
+static int s_strip_mode = -1;         // 1 = the status panel is up, 0 = the buttons, -1 = repaint everything
+static bool strip_idle(void) { return tp.rec_dest == TPD_TAPE && s_btn < TB_REV; }
+static void draw_panel(bool force);
+static bool strip_swap(void)
+{
+    int mode = strip_idle() ? 1 : 0;
+    if (mode == s_strip_mode) return false;
+    _bg = TFT_BLACK; CLEAR_RECT(0, 174, _width, 240 - 174);
+    s_strip_mode = mode;
+    return true;
+}
+
 // the button row: edit actions + FX slots. Static (no scroll), selected gets a
 // filled highlight (no outline). Crop points are NOT here (selected in place).
 static void draw_buttons(void)
 {
+    bool swapped = strip_swap();
+    if (s_strip_mode == 1) { draw_panel(swapped); return; }   // the status panel has the area
     int fh = TFT_getfontheight();
     int y = strip_y();
     _bg = TFT_BLACK; CLEAR_RECT(0, y - 2, _width, fh * 2 + 8);
@@ -623,7 +641,6 @@ static void draw_buttons(void)
 #define SP_KLY 203                      // knob labels (small font)
 #define SP_KVY 213                      // knob values
 #define SP_HY  229                      // hint line while the panel is up
-static bool strip_idle(void) { return tp.rec_dest == TPD_TAPE && s_btn < TB_REV; }
 static char s_sp_txt[10][14];           // 0-1 trigger verbs, 2-5 knob labels, 6-9 knob values
 static uint8_t s_sp_col[2];
 
@@ -733,7 +750,8 @@ static void draw_panel(bool force)
 // one-line hint for the selected element
 static void draw_hint(void)
 {
-    const bool idle = strip_idle();
+    if (strip_swap()) draw_buttons();   // (paints the panel instead when that is what is up)
+    const bool idle = s_strip_mode == 1;
     int y = idle ? SP_HY : strip_y() + (TFT_getfontheight() * 2 + 6);
     TFT_setFont(DEF_SMALL_FONT, NULL);
     _bg = TFT_BLACK; CLEAR_RECT(0, y, _width, TFT_getfontheight() + 2);
@@ -787,16 +805,7 @@ static unsigned crop_sig(void)
     return ein * 2654435761u ^ eout * 40503u ^ ((unsigned)s_btn << 3) ^ (s_grab ? 1u : 0u);
 }
 
-static int s_strip_mode = -1;         // 1 = the status panel is up, 0 = the buttons, -1 = repaint everything
-static void redraw_strip(void)
-{
-    draw_crop_readout();
-    int mode = strip_idle() ? 1 : 0;
-    bool swap = mode != s_strip_mode;
-    if (swap) { _bg = TFT_BLACK; CLEAR_RECT(0, SP_Y, _width, SP_H); s_strip_mode = mode; }
-    if (mode) draw_panel(swap); else draw_buttons();
-    draw_hint();
-}
+static void redraw_strip(void) { draw_crop_readout(); draw_buttons(); draw_hint(); }
 
 // Crop button: save the audible loop as a take, then crop the tape to it. The
 // note names the file that was written and lives ~6 SLOW ticks (~6 s); the crop
@@ -989,6 +998,7 @@ static int tape_main_handler(int it_id, int event, void *ev_data)
                 s_cdiv = 0;
                 unsigned cs = crop_sig();
                 if (cs != s_sig_crop) { draw_wave(); redraw_strip(); s_sig_crop = cs; }
+                else if (strip_idle() != (s_strip_mode == 1)) { draw_buttons(); draw_hint(); }
                 else if (s_strip_mode == 1) draw_panel(false);   // knob values and trigger hints follow along
             }
             draw_playhead();
