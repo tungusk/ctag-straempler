@@ -185,6 +185,12 @@ static void draw_header_status(void)
     draw_status_fields(true, true);
 }
 
+// the input meter shares row B (drawn by draw_meter, further down)
+#define MT_W  96
+#define MT_X  (W_X + W_W - MT_W)
+#define MT_Y  25
+#define MT_BH 4
+static int16_t s_mt_h[2] = { -1, -1 };
 // row B: the big filename + saved check + selection box. Repainted only when its
 // CONTENT changes (see name_sig), never on the playhead tick.
 static void draw_header_name(void)
@@ -193,6 +199,7 @@ static void draw_header_name(void)
     // rows, and anything drawn below the cleared band becomes a STALE line that
     // nothing erases — which is exactly how the thick box left an "underline"
     _bg = TFT_BLACK; CLEAR_RECT(0, HDR_A_H, _width, w_y() - HDR_A_H);
+    s_mt_h[0] = s_mt_h[1] = -1;                    // the band was cleared: the meter repaints on its next tick
     char nb[SAMPLE_ID_LEN + 8];
     const char *nm = header_name(nb, sizeof(nb));
     if (nm != nb) strlcpy(nb, nm, sizeof(nb));     // header_name may return a literal
@@ -201,7 +208,7 @@ static void draw_header_name(void)
     TFT_setFont(DEJAVU24_FONT, NULL);
     // pool ids run to SAMPLE_ID_LEN now: drop a size before trimming, and leave
     // room for the saved-check and the selection outline the width feeds
-    int avail = _width - 16 - (saved ? 26 : 12);
+    int avail = _width - 16 - (saved ? 26 : 12) - (MT_W + 8);   // the input meter sits right of the name
     if (TFT_getStringWidth(nb) > avail) TFT_setFont(DEFAULT_FONT, NULL);
     menuTFTEllipsize(nb, avail);
     nm = nb;
@@ -448,13 +455,11 @@ static void draw_wave(void)
     s_wave_len = tp.len;
 }
 
-// INPUT METER: two thin bars right of the waveform, left and right input
-// (both the same on a mono tape). 48 dB over the height of the strip, green to
-// -12 dB, amber to -3, red above; the cap of a bar stays red for a moment after
-// the input reached full scale. Falls about the height of the strip a second.
-#define MT_X  311
-#define MT_BW 3
-static int16_t s_mt_h[2] = { -1, -1 }, s_mt_fall[2];
+// INPUT METER: two thin horizontal bars above the waveform, right of the title,
+// left input over right (both the same on a mono tape). 48 dB across the bar,
+// green to -12 dB, amber to -3, red above; the end of a bar stays red for a
+// moment after the input reached full scale. Falls about its length a second.
+static int16_t s_mt_fall[2];
 static uint8_t s_mt_clip[2], s_mt_clipdrawn[2];
 static int meter_px(int pk, int h)
 {
@@ -465,7 +470,7 @@ static int meter_px(int pk, int h)
 }
 static void draw_meter(bool full)
 {
-    int y0 = w_y(), h = w_h();
+    const int h = MT_W;
     int g_top = h * 36 / 48, a_top = h * 45 / 48;             // -12 dB and -3 dB
     for (int c = 0; c < 2; c++) {
         int pk = tp.in_pk[c]; tp.in_pk[c] = 0;
@@ -475,14 +480,14 @@ static void draw_meter(bool full)
         if (px < s_mt_fall[c] - 4) px = s_mt_fall[c] - 4;
         s_mt_fall[c] = (int16_t)px;
         bool clip = s_mt_clip[c] != 0;
-        if (!full && px == s_mt_h[c] && clip == (s_mt_clipdrawn[c] != 0)) continue;
-        int x = MT_X + c * (MT_BW + 1), yb = y0 + h;          // yb = one past the bottom row
-        TFT_fillRect(x, y0, MT_BW, h - px, (color_t){14, 16, 22});
+        if (!full && s_mt_h[c] >= 0 && px == s_mt_h[c] && clip == (s_mt_clipdrawn[c] != 0)) continue;
+        int y = MT_Y + c * (MT_BH + 2);
+        TFT_fillRect(MT_X + px, y, h - px, MT_BH, (color_t){22, 25, 34});
         int g = px < g_top ? px : g_top, a = px < a_top ? px : a_top;
-        if (g > 0)      TFT_fillRect(x, yb - g, MT_BW, g, (color_t){40, 200, 90});
-        if (a > g_top)  TFT_fillRect(x, yb - a, MT_BW, a - g_top, (color_t){235, 180, 50});
-        if (px > a_top) TFT_fillRect(x, yb - px, MT_BW, px - a_top, (color_t){240, 60, 50});
-        if (clip)       TFT_fillRect(x, y0, MT_BW, 4, (color_t){255, 40, 40});
+        if (g > 0)      TFT_fillRect(MT_X, y, g, MT_BH, (color_t){40, 200, 90});
+        if (a > g_top)  TFT_fillRect(MT_X + g_top, y, a - g_top, MT_BH, (color_t){235, 180, 50});
+        if (px > a_top) TFT_fillRect(MT_X + a_top, y, px - a_top, MT_BH, (color_t){240, 60, 50});
+        if (clip)       TFT_fillRect(MT_X + h - 4, y, 4, MT_BH, (color_t){255, 40, 40});
         s_mt_h[c] = (int16_t)px; s_mt_clipdrawn[c] = clip;
     }
 }
