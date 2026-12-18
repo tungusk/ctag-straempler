@@ -103,7 +103,19 @@ typedef struct {
                                  // that is Deck's re-arm-on-loop-disengage and
                                  // DoubleDecker's dd_addressed(), for free.
     int    floor12[2];           // tracked ch1/2 idle floor (audio task)
+    // FITTED RANGE per CV channel (2026-12-17): what the control patched there
+    // actually sweeps, learned by moving it. A reading is scaled from lo..hi to
+    // the full 0..1, so a controller that only covers part of the input still
+    // reaches both ends of its destination and its middle is the middle.
+    uint16_t lo12[8], hi12[8];   // 0 / 4095 = not fitted
+    volatile bool learn;         // collecting: track() follows each channel's min and max
+    uint16_t lmin[8], lmax[8];
 } cvmtx_t;
+
+void cvmtx_learn_begin(cvmtx_t *m);          // start watching every channel
+int  cvmtx_learn_end(cvmtx_t *m);            // fit the channels that moved; returns a bit per channel fitted
+void cvmtx_range_reset(cvmtx_t *m);          // every channel back to the full input
+int  cvmtx_range_mask(const cvmtx_t *m);     // bit per channel with a fitted range
 
 // def_src: n entries, -1 = no default; applied at init (cvmtx_reset_defaults)
 void cvmtx_init(cvmtx_t *m, const char *const *labels, int n, const int8_t *def_src);

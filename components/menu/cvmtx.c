@@ -42,7 +42,44 @@ void cvmtx_init(cvmtx_t *m, const char *const *labels, int n, const int8_t *def_
     m->def_src = def_src;
     m->skip_src = -1;
     m->floor12[0] = m->floor12[1] = 4095;   // trackers converge down on first reads
+    cvmtx_range_reset(m);
     cvmtx_reset_defaults(m);
+}
+
+// ---- fitted ranges ---------------------------------------------------------------
+void cvmtx_range_reset(cvmtx_t *m)
+{
+    for (int c = 0; c < 8; c++) { m->lo12[c] = 0; m->hi12[c] = 4095; }
+    m->rearm = 0xFFFFu;
+}
+int cvmtx_range_mask(const cvmtx_t *m)
+{
+    int k = 0;
+    for (int c = 0; c < 8; c++) if (m->lo12[c] > 0 || m->hi12[c] < 4095) k |= 1 << c;
+    return k;
+}
+void cvmtx_learn_begin(cvmtx_t *m)
+{
+    m->learn = false;
+    for (int c = 0; c < 8; c++) { m->lmin[c] = 4095; m->lmax[c] = 0; }
+    m->learn = true;
+}
+// A channel counts as moved when it swept at least a tenth of the input. Its
+// ends are set a little inside what was seen, so both ends are sure to be reached.
+int cvmtx_learn_end(cvmtx_t *m)
+{
+    m->learn = false;
+    int k = 0;
+    for (int c = 0; c < 8; c++) {
+        int span = (int)m->lmax[c] - (int)m->lmin[c];
+        if (span < 400) continue;
+        int in = span / 50;
+        m->lo12[c] = (uint16_t)(m->lmin[c] + in);
+        m->hi12[c] = (uint16_t)(m->lmax[c] - in);
+        k |= 1 << c;
+    }
+    if (k) m->rearm = 0xFFFFu;      // positions just changed under every knob: recapture
+    return k;
 }
 
 void cvmtx_rearm(cvmtx_t *m) { m->rearm = 0xFFFFu; }
@@ -97,6 +134,11 @@ void cvmtx_track(cvmtx_t *m, const int cvm[8])
         if (cvm[c] < m->floor12[c]) m->floor12[c] = cvm[c];
         else if (m->floor12[c] < 4095) m->floor12[c]++;   // slow drift back up
     }
+    if (m->learn) for (int c = 0; c < 8; c++) {
+        int v = cvm[c] < 0 ? 0 : cvm[c] > 4095 ? 4095 : cvm[c];
+        if (v < m->lmin[c]) m->lmin[c] = (uint16_t)v;
+        if (v > m->lmax[c]) m->lmax[c] = (uint16_t)v;
+    }
     // ABS takeover: capture on (re)arm, go live past the threshold, hold on
     // the clock channel, flag committed moves for the autosave (hysteresis —
     // a live knob tracks every block)
@@ -147,6 +189,12 @@ float cvmtx_cv01(const cvmtx_t *m, const int cvm[8], int src)
         int fl = m->floor12[src & 7];
         if (fl > 3800) return 0.0f;                     // not converged / dead jack
         c = (int)((int32_t)(c - fl) * 4095 / (4095 - fl));
+        if (c < 0) c = 0;
+        if (c > 4095) c = 4095;
+    }
+    int lo = m->lo12[src & 7], hi = m->hi12[src & 7];
+    if (hi > lo + 100 && (lo > 0 || hi < 4095)) {       // a fitted range: lo..hi is the whole travel
+        c = (int)((int32_t)(c - lo) * 4095 / (hi - lo));
         if (c < 0) c = 0;
         if (c > 4095) c = 4095;
     }
@@ -271,6 +319,13 @@ void cvmtx_save(const cvmtx_t *m, cJSON *o)
             (int)(m->amt[d] * 100.0f + (m->amt[d] < 0 ? -0.5f : 0.5f))));
         cJSON_AddItemToArray(ml, cJSON_CreateString(m->labels && m->labels[d] ? m->labels[d] : ""));
     }
+    if (cvmtx_range_mask(m)) {                      // fitted ranges, only when there are any
+        cJSON *lo = cJSON_AddArrayToObject(o, "mxlo"), *hi = cJSON_AddArrayToObject(o, "mxhi");
+        for (int c = 0; c < 8; c++) {
+            cJSON_AddItemToArray(lo, cJSON_CreateNumber(m->lo12[c]));
+            cJSON_AddItemToArray(hi, cJSON_CreateNumber(m->hi12[c]));
+        }
+    }
 }
 
 void cvmtx_load(cvmtx_t *m, const cJSON *node)
@@ -288,6 +343,15 @@ void cvmtx_load(cvmtx_t *m, const cJSON *node)
     }
     cJSON *mm = cJSON_GetObjectItemCaseSensitive(node, "mxm");
     bool have_modes = cJSON_IsArray(mm);
+    {   // fitted ranges travel with the matrix; a matrix without them means the full input
+        cJSON *lo = cJSON_GetObjectItemCaseSensitive(node, "mxlo"), *hi = cJSON_GetObjectItemCaseSensitive(node, "mxhi");
+        for (int c = 0; c < 8; c++) {
+            cJSON *l = cJSON_IsArray(lo) ? cJSON_GetArrayItem(lo, c) : NULL, *h = cJSON_IsArray(hi) ? cJSON_GetArrayItem(hi, c) : NULL;
+            int a = cJSON_IsNumber(l) ? l->valueint : 0, b = cJSON_IsNumber(h) ? h->valueint : 4095;
+            if (a < 0 || b > 4095 || b < a + 100) { a = 0; b = 4095; }
+            m->lo12[c] = (uint16_t)a; m->hi12[c] = (uint16_t)b;
+        }
+    }
     // A stored matrix REPLACES the routing: start every destination from its
     // default, or one past the end of a shorter stored array (a destination
     // added since) kept the PREVIOUS preset's routing, and autosave then wrote

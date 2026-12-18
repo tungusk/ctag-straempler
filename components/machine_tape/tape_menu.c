@@ -1066,6 +1066,7 @@ static const setup_item_t tape_setup_items[] = {
     {"Length From", ST_TOGGLE},  // 38: auto (scrub point once scrub has moved) / playhead / loop start
     {"Length Left", ST_TOGGLE},  // 39: odd lengths / same as right / same, before the point
     {"Loop Change", ST_TOGGLE},  // 40: now / on the 16th / on the beat
+    {"Fit CV Range", ST_ACTION}, // 41: learn what each patched control sweeps, so it covers its whole destination
 };
 
 // (FX rack slot editor state s_cur_slot / s_setup_return declared up top)
@@ -1150,6 +1151,15 @@ static void tape_val(int i, char *v, size_t n)
         case 40: snprintf(v, n, "%s", tp.loop_q == TLQ_16TH ? "on the 16th" : tp.loop_q == TLQ_BEAT ? "on the beat" : "now"); break;
         case 35: if (tp.ovr_mix) snprintf(v, n, "%d%%", (int)(tp.ovr_keep * 100.0f + 0.5f)); else snprintf(v, n, "- (mix only)"); break;
         case 32: snprintf(v, n, "%s", tp.play_trig == TPT_RETRIG ? "retrig" : tp.play_trig == TPT_GATE ? "gate" : "toggle"); break;
+        case 41: {
+            if (tp.mtx.learn) { snprintf(v, n, "move them, press"); break; }
+            int k = cvmtx_range_mask(&tp.mtx), o = 0;
+            if (!k) { snprintf(v, n, "learn >"); break; }
+            o = snprintf(v, n, "CV");
+            for (int c = 0; c < 8 && o < (int)n - 2; c++) if (k & (1 << c)) o += snprintf(v + o, n - o, "%d", c + 1);
+            snprintf(v + o, n - o, " fitted >");
+            break;
+        }
         case 27: {
             int on = 0;
             for (int d = 0; d < tp.mtx.n; d++) if (tp.mtx.src[d] >= 0) on++;
@@ -1222,6 +1232,10 @@ static int tape_action(int i)
         case 20: if (tp_ui_stopped()) return M_TAPE_LOAD; break;   // Setup: same stop-first guard
         case 21: tape_clear(); break;
         case 31: tape_tempo_start(); break;
+        case 41:   // first press: start watching. Second press: fit what moved; nothing moved = back to the full input
+            if (!tp.mtx.learn) cvmtx_learn_begin(&tp.mtx);
+            else { if (!cvmtx_learn_end(&tp.mtx)) cvmtx_range_reset(&tp.mtx); machine_state_dirty(); }
+            break;
         case 27: s_setup_return = 27; return M_TAPE_CV;   // CV matrix page
     }
     return 0;
