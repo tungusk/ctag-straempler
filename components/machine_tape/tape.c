@@ -514,6 +514,10 @@ static bool s_card_take = false;
 // and the tape records unfiltered. Drive stays on the input.
 static bool s_fhp;                    // this block: high-pass (right of noon) or low-pass
 static bool s_fdry;                   // DJ centre: the filter runs but the output is the dry signal
+// the coefficient RAMPS across the block to this block's value (stepped once a
+// block, a fast sweep with resonance up put a 1378 Hz staircase on the output)
+static float s_fc, s_fc_d;
+static inline float tp_flt_coef(void) { s_fc += s_fc_d; return s_fc; }   // once per frame, before tp_flt_out
 static inline float tp_flt_out(svf_t *sv, float x, float coef, float q)
 {
     float lp, bp, hp;
@@ -545,6 +549,10 @@ static void tp_flt_plan(float *coef, float *q)
         else { fc = 16000.0f; s_fdry = true; }   // kept running, so the low-pass is ready when the knob leaves the centre
     }
     *coef = svf_coef(fc, TP_RATE, 1.0f);
+    { static float to = -1.0f; static bool hp_was;
+      s_fc = (to < 0.0f || hp_was != s_fhp) ? *coef : to;      // (a change of side starts from rest: no ramp across it)
+      s_fc_d = (*coef - s_fc) * (1.0f / (float)(MACHINE_BLOCK / 2));
+      to = *coef; hp_was = s_fhp; }
     *q = svf_damp(tp.res01, 0.6f, 2.0f);
     if (!(fabsf(tp.flt.lp) < 1e9f) || !(fabsf(tp.flt.bp) < 1e9f)) svf_reset(&tp.flt);
     if (!(fabsf(tp.flt_r.lp) < 1e9f) || !(fabsf(tp.flt_r.bp) < 1e9f)) svf_reset(&tp.flt_r);
@@ -624,8 +632,9 @@ static void tape_card_process(int32_t out[MACHINE_BLOCK],
         float g = lvl * tp_mute_step() * (28000.0f / 32767.0f);   // as tape mode: the two used to differ in level
         float fv = (float)v, fvr = (float)vr;
         {                                         // the OUTPUT filter: heard, not recorded
-            fv = tp_flt_out(&tp.flt, fv, coef, q);
-            if (tp.stereo) fvr = tp_flt_out(&tp.flt_r, fvr, coef, q);
+            const float fc = tp_flt_coef();
+            fv = tp_flt_out(&tp.flt, fv, fc, q);
+            if (tp.stereo) fvr = tp_flt_out(&tp.flt_r, fvr, fc, q);
         }
         float o = fv * g;
         if (o > 32000.0f) o = 32000.0f; else if (o < -32000.0f) o = -32000.0f;
@@ -1399,7 +1408,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             float g = s_lvl * tp_mute_step() * (28000.0f / 32767.0f);
             float ol = tp_dk(&s_dk_out, (float)vl, f == 0 && rack_cut);
             float orr = tp_dk(&s_dk_out_r, (float)vr, f == 0 && rack_cut);
-            ol = tp_flt_out(&tp.flt, ol, coef, q); orr = tp_flt_out(&tp.flt_r, orr, coef, q);
+            { const float fc = tp_flt_coef(); ol = tp_flt_out(&tp.flt, ol, fc, q); orr = tp_flt_out(&tp.flt_r, orr, fc, q); }
             ol *= g; orr *= g;
             if (ol > 32000.0f) ol = 32000.0f; else if (ol < -32000.0f) ol = -32000.0f;
             if (orr > 32000.0f) orr = 32000.0f; else if (orr < -32000.0f) orr = -32000.0f;
@@ -1411,7 +1420,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         // the rack switching in or out (PRE: on for input, off for playback)
         // is a cut of its own, after the chain
         float vo = tp_dk(&s_dk_out, (float)v, f == 0 && rack_cut);
-        vo = tp_flt_out(&tp.flt, vo, coef, q);
+        vo = tp_flt_out(&tp.flt, vo, tp_flt_coef(), q);
         s_lvl += lvl_d;
         float o = vo * s_lvl * tp_mute_step() * (28000.0f / 32767.0f);
         if (o > 32000.0f) o = 32000.0f; else if (o < -32000.0f) o = -32000.0f;
