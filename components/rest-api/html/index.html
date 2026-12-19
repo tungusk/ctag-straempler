@@ -2628,7 +2628,7 @@ function globCard(){return foldCard('glob','GLOBAL','<div class="tftw" id="gscrw
 // poll pause is off — a resources card that keeps talking while Arlo is
 // judging audio would be measuring its own interference.
 var SYS=null, SYSA=null, sysT=null;
-var AU_BUDGET=1450;   // us per audio block = 100% (see the FX pack notes)
+var AU_BUDGET=726;    // us per audio block = 100%: 32 frames at 44.1 kHz (it said 1450 until 12-18, so load read half)
 
 function sysBar(pct){
   pct = pct<0?0:pct>100?100:pct;

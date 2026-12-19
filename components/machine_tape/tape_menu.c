@@ -186,7 +186,9 @@ static void draw_header_status(void)
     if (fabsf(tp.spd_user - 1.0f) > 0.004f) {        // K8 off noon: say how fast the tape runs
         char sp[12]; snprintf(sp, sizeof(sp), "x%.2f", tp.spd_user);
         _fg = (color_t){235, 190, 60}; TFT_print(sp, hx, 2);
+        hx += TFT_getStringWidth(sp) + 8;
     }
+    if (tp.rec_clip) { _fg = (color_t){255, 70, 60}; TFT_print("CLIP", hx, 2); }   // this take hit the input's ceiling
     draw_status_fields(true, true);
 }
 
@@ -796,7 +798,7 @@ static void draw_hint(void)
 static unsigned head_sig(void)          // state word + bpm/clock fields (colour too)
 {
     return (tp.playing ? 1u : 0u) + (tp.recording ? 2u : 0u)
-         + (tp.play_cue ? 1u << 20 : 0u) + (tp.locked_now ? 1u << 21 : 0u) + (tp.stereo ? 1u << 23 : 0u)
+         + (tp.play_cue ? 1u << 20 : 0u) + (tp.locked_now ? 1u << 21 : 0u) + (tp.stereo ? 1u << 23 : 0u) + (tp.rec_clip ? 1u << 19 : 0u)
          + (unsigned)tp.disp_bpm * 8u + (tp.disp_clk ? 4u : 0u) + (tp.follow_now ? 1u << 22 : 0u) + ((unsigned)tp.rec_dest << 16)
          + ((unsigned)(tp.spd_user * 25.0f + 0.5f) << 24);      // the speed readout, in steps of 0.04
 }
@@ -1067,7 +1069,25 @@ static const setup_item_t tape_setup_items[] = {
     {"Length Left", ST_TOGGLE},  // 39: odd lengths / same as right / same, before the point
     {"Loop Change", ST_TOGGLE},  // 40: now / on the 16th / on the beat
     {"Fit CV Range", ST_ACTION}, // 41: learn what each patched control sweeps, so it covers its whole destination
+    {"Loop Feel",   ST_TOGGLE},  // 42: rows 36-40 set together: classic / beat repeat / DJ loops / chop (custom = none of them)
 };
+
+// Loop Feel: named settings of the five scrub/Length rules (step, head, from, left, change)
+#define TP_FEEL_N 4
+static const char *const tp_feel_name[TP_FEEL_N] = { "classic", "beat repeat", "DJ loops", "chop" };
+static const int8_t tp_feel[TP_FEEL_N][5] = {
+    { TSS_BEATS, TSH_KEEP,    TLF_AUTO,  TLL_ODD,    TLQ_NOW  },   // how it always was
+    { TSS_BEATS, TSH_RESTART, TLF_HEAD,  TLL_EVEN,   TLQ_16TH },   // Length grabs where the head is and restarts there, on the 16th
+    { TSS_LOOP,  TSH_KEEP,    TLF_START, TLL_EVEN,   TLQ_BEAT },   // scrub hops a loop at a time, changes land on the beat
+    { TSS_BEATS, TSH_RESTART, TLF_AUTO,  TLL_BEFORE, TLQ_NOW  },   // every move restarts at once; left of noon plays up to the point
+};
+static int tp_feel_now(void)
+{
+    for (int i = 0; i < TP_FEEL_N; i++)
+        if (tp.scrub_step == tp_feel[i][0] && tp.scrub_head == tp_feel[i][1] && tp.len_from == tp_feel[i][2]
+            && tp.len_left == tp_feel[i][3] && tp.loop_q == tp_feel[i][4]) return i;
+    return -1;
+}
 
 // (FX rack slot editor state s_cur_slot / s_setup_return declared up top)
 
@@ -1151,6 +1171,7 @@ static void tape_val(int i, char *v, size_t n)
         case 40: snprintf(v, n, "%s", tp.loop_q == TLQ_16TH ? "on the 16th" : tp.loop_q == TLQ_BEAT ? "on the beat" : "now"); break;
         case 35: if (tp.ovr_mix) snprintf(v, n, "%d%%", (int)(tp.ovr_keep * 100.0f + 0.5f)); else snprintf(v, n, "- (mix only)"); break;
         case 32: snprintf(v, n, "%s", tp.play_trig == TPT_RETRIG ? "retrig" : tp.play_trig == TPT_GATE ? "gate" : "toggle"); break;
+        case 42: { int i = tp_feel_now(); snprintf(v, n, "%s", i < 0 ? "custom" : tp_feel_name[i]); break; }
         case 41: {
             if (tp.mtx.learn) { snprintf(v, n, "move them, press"); break; }
             int k = cvmtx_range_mask(&tp.mtx), o = 0;
@@ -1200,6 +1221,13 @@ static void tape_adj(int i, int dir)
         case 30: { int b = tape_loop_beats(); if (b || tp.len) tape_set_loop_beats((b ? b : 4) + dir); break; }
         case 33: tape_set_stereo(!tp.stereo); break;   // refuses while the tape rolls
         case 34: tp.ovr_mix = !tp.ovr_mix; break;
+        case 42: {
+            int i = tp_feel_now();
+            i = i < 0 ? (dir > 0 ? 0 : TP_FEEL_N - 1) : (i + (dir > 0 ? 1 : TP_FEEL_N - 1)) % TP_FEEL_N;
+            tp.scrub_step = tp_feel[i][0]; tp.scrub_head = tp_feel[i][1]; tp.len_from = tp_feel[i][2];
+            tp.len_left = tp_feel[i][3]; tp.loop_q = tp_feel[i][4];
+            break;
+        }
         case 36: tp.scrub_step = (int8_t)((tp.scrub_step + (dir > 0 ? 1 : TSS_N - 1)) % TSS_N); break;
         case 37: tp.scrub_head = (int8_t)((tp.scrub_head + (dir > 0 ? 1 : TSH_N - 1)) % TSH_N); break;
         case 38: tp.len_from   = (int8_t)((tp.len_from   + (dir > 0 ? 1 : TLF_N - 1)) % TLF_N); break;

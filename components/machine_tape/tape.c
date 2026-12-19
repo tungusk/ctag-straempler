@@ -297,6 +297,7 @@ static void tape_rec_start(void)
         tp.cropped = false;              // fresh take: not yet cropped
         tp.restore_id[0] = 0;            // new take is unsaved until it's persisted
         tp.take_num++;                   // -> "REC-###" title
+        tp.rec_clip = 0;
         tp.rec_stop_target = 0;          // a stale beat-stop must not end this take (#95)
         tp.rec_target_b = 0.0f;
         tp.tape_bf = 0.0f; tp.play_cue = false; tp.speed = 1.0f;   // the old take's stamp is gone
@@ -463,7 +464,7 @@ static void tape_erase(void)
     tp.rec_target_b = 0.0f; tp.play_cue = false; tp.tape_bf = 0.0f; tp.speed = 1.0f;
     tp.len = 0; tp.in_pt = tp.out_pt = 0; tp.pos = 0.0;
     tp.peaks_done = 0; tp.peak_span = 0;
-    tp.take_dirty = false; tp.cropped = false; tp.restore_id[0] = 0;
+    tp.take_dirty = false; tp.cropped = false; tp.restore_id[0] = 0; tp.rec_clip = 0;
 }
 
 // begin a fresh take from a STOPPED tape. Records immediately (reliable) — the
@@ -545,6 +546,8 @@ static void tp_meter(const int32_t *in, int frames)
     }
     if (pl > 32767) pl = 32767;
     if (pr > 32767) pr = 32767;
+    // the input stage ran out of range while it was going to tape: the take has flat tops
+    if ((pl >= 32700 || pr >= 32700) && tp.recording && tp.rec_src == TPS_INPUT) tp.rec_clip++;
     if (pl > tp.in_pk[0]) tp.in_pk[0] = (uint16_t)pl;
     if (pr > tp.in_pk[1]) tp.in_pk[1] = (uint16_t)pr;
 }
@@ -1450,6 +1453,7 @@ int tape_load(const char *name)
     tp.loading = true;
     int r = tape_load_inner(name);
     tp.loading = false;
+    if (r == 0) tp.rec_clip = 0;        // a loaded file carries no record of how it was recorded
     return r;
 }
 
@@ -2021,8 +2025,10 @@ void tape_fit_kick(void)
     uint32_t len = tp.len;
     if (bf < 2000.0f || len < 64 || tp.rec_dest != TPD_TAPE) return;
     float beats = (float)len / bf;
-    if (beats < 31.95f) return;
-    int nb = 32;
+    // 32 beats when the take holds them, 16 when it holds those (12-18); a shorter take stays whole
+    if (beats < 15.95f) return;
+    int nb = beats < 31.95f ? 16 : 32;
+    const float nbmin = (float)nb - 0.05f;
     uint32_t start = 0;
     int nh = (int)(len / TP_FIT_HOP);
     uint16_t *e = nh > 64 ? malloc((size_t)nh * sizeof(uint16_t)) : NULL;
@@ -2061,7 +2067,7 @@ void tape_fit_kick(void)
             if (top > bests && (t == 0 || top > s_clock + s_clock / 16)) { bests = top; bestp = topp; bestbf = tb; }
             if ((t & 3) == 3) vTaskDelay(1);
         }
-        if ((float)len / bestbf >= 31.95f) bf = bestbf; else bestp = bestp % (int)(bf / (float)TP_FIT_HOP);   // (a slower beat that no longer fits 32: keep the clock's)
+        if ((float)len / bestbf >= nbmin) bf = bestbf; else bestp = bestp % (int)(bf / (float)TP_FIT_HOP);   // (a slower beat that no longer fits the window: keep the clock's)
         beats = (float)len / bf;
         float hpb = bf / (float)TP_FIT_HOP;
         int nbeat = (int)beats;
@@ -2214,7 +2220,7 @@ fxrack_t tp_rk;                                // pointer-view over tp's FX inst
 // CV matrix destinations (order = the TPM_* enum in tape_priv.h). The FX row
 // labels are LIVE — refreshed from the rack whenever the CV page opens, so
 // "FX1 A" reads as "Dly Mix" when a delay sits in FX1.
-const char *tape_mtx_labels[TPM_N] = { "Crop In", "Crop Out", "Window",
+const char *tape_mtx_labels[TPM_N] = { "Crop In", "Crop Out", "Scrub",
                                        "Level", "Cutoff",
                                        "FX1 (off)", "FX1 (off)",
                                        "FX2 (off)", "FX2 (off)", "Rev Mix",
