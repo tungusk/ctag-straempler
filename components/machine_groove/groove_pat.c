@@ -1,8 +1,9 @@
 // Groove's patterns: eight slots of notes (the drum grid of both kits and the two
 // 303 lines' steps). The sounds — every pot — are shared by all of them. The
 // pattern playing lives in the engines (bt.on/acc, ac.line[].step), so the pages
-// edit it in place; a slot is only a parking place. A change is made at the bar
-// line, and a slot never used yet starts as a copy of what was playing.
+// edit it in place; a slot is only a parking place. A change of pattern is made
+// at the bar line. Outside the arranger a slot never used yet takes a beat from
+// the bank and keeps the lines; under the arranger it carries on with both.
 #include <string.h>
 #include <stdio.h>
 #include "machine.h"
@@ -12,6 +13,8 @@
 #include "acid_priv.h"
 #include "groove_priv.h"
 
+static gv_pat_t s_clip;                         // copy / paste
+static int8_t s_clip_from = -1;
 static uint8_t s_dual_was[2];                  // the pad voice each line had before a peak borrowed it (0 = not borrowed)
 static void park(gv_pat_t *p)                  // the playing pattern -> a slot
 {
@@ -97,6 +100,24 @@ static void arr_voices(int pat)
 // arranger running, where it has got to is saved when something else is (an edit, a machine switch, a restart).
 void gv_pat_block(void)
 {
+    // what the UI task asked for (hub rows, the beat tag, the web card): done here, between two blocks
+    if (gv.bank_ask >= 0) {
+        const int i = gv.bank_ask; gv.bank_ask = -1;
+        if (i >= gv_bank_n()) gv_new_beat(); else gv_bank_load(i);
+    }
+    if (gv.op) {
+        const uint8_t op = gv.op; gv.op = 0;
+        if (op & GV_OP_CLEAR) {
+            memset(bt.on, 0, sizeof(bt.on)); memset(bt.acc, 0, sizeof(bt.acc));
+            for (int v = 0; v < 2; v++) for (int s = 0; s < 16; s++) ac.line[v].step[s].flags = G_REST;
+        }
+        if ((op & GV_OP_PASTE) && s_clip_from >= 0) {
+            unpark(&s_clip);
+            s_dual_was[0] = s_dual_was[1] = 0;   // the pasted voices are the lines' voices now (a peak used to put the old pad back over them)
+        }
+        gv.bank_cur = -1; gv_bank_tag();         // the grid is no longer the beat the header names
+        bt.redraw_seq++; machine_state_dirty();
+    }
     const int step = bt.step;
     const bool bar_end = step == BT_STEPS - 1 && gv.prev_step != BT_STEPS - 1;
     gv.prev_step = (int8_t)step;
@@ -242,7 +263,7 @@ void gv_pat_block(void)
             if (!(sc & D)) skip |= (uint16_t)(all & ~(hats | 1u));
             bt.host_skip = skip;
             ac.host_mute = (uint8_t)((sc & A ? 0 : 1) | (sc & B ? 0 : 2));
-        }
+        } else if (next >= 0) gv.arr_count = 0;      // picked by hand while stopped: the section starts again too
     } else {
         gv.dfx_move = GV_DFX_NONE;
         bt.host_skip = 0; bt.host_fill = 0; bt.host_build = 0; bt.host_cut_from = 0; gv.arr_hp0 = gv.arr_hp1 = 0.0f; gv.arr_hit = 0; ac.host_mute = 0; ac.host_fill = 0; gv.arr_count = 0; gv.arr_total = 0;
@@ -302,18 +323,11 @@ void gv_pat_adj(int dir)
     gv_pat_tag();
 }
 
-// copy / paste / clear act on the pattern PLAYING (UI task; whole rows and bytes,
-// as the page editors write them)
-static gv_pat_t s_clip;
-static int8_t s_clip_from = -1;
+// copy / paste / clear act on the pattern PLAYING. UI task: paste and clear are asked for here and done by the
+// audio task (gv_pat_block); copy only reads
 int  gv_pat_clip(void) { return s_clip_from; }
 void gv_pat_copy(void) { park(&s_clip); s_clip_from = gv.pat_cur; }
-void gv_pat_paste(void)
-{
-    if (s_clip_from < 0) return;
-    unpark(&s_clip);
-    bt.redraw_seq++; machine_state_dirty();
-}
+void gv_pat_paste(void) { if (s_clip_from >= 0) gv.op |= GV_OP_PASTE; }
 // THE NEXT TRACK (Arlo 12-10: "eventually it needs to hit another mode, like a
 // second track's worth of energy shift. swing, harder beats, funkier acid").
 // Each time the arranger comes round to the intro again it is a new track with a
@@ -321,21 +335,20 @@ void gv_pat_paste(void)
 // the 303 lines are written all change together; then the arc plays again.
 // Round 0 is the record as written (HOME); it comes back every fourth round.
 // The seven other slots are emptied so the new beat carries through the arc.
-typedef struct { const char *name; uint8_t swing; const char *beat[3]; uint8_t dens, acc, sld, oct, scale; int8_t root; uint8_t mod303, glass; } gv_feel_t;
+typedef struct { const char *name; uint8_t swing; const char *beat[3]; uint8_t dens, acc, sld, oct, scale; int8_t root; uint8_t glass; } gv_feel_t;
 static const gv_feel_t k_feel[3] = {
     //          swing (48 = 62%)                                   density accents slides octaves scale      root
     // (12-11, Arlo: "too funky ... stay on the house beats more": House took the place of
     //  Funk { 48, Garage / Electro / UK Funky, 70 45 55 2 DOR, the modded 303 }, and Hard comes last)
-    { "House", 24, { "Disco", "Tech Hs", "Italo" },                    55,    35,    30,    1,     0 /*MIN*/,  0, 0, 0 },
-    { "Deep", 24, { "Dub Tek", "Deep", "Minimal" },                    40,    25,    45,    2,     8 /*R57*/,  5, 0, 1 },   // the pad turns to glass; a sparse line (12-12)
-    { "Hard",  0, { "Techno", "Industr", "Stomp" },                    90,    65,    15,    2,     9 /*DARK*/, 0, 0, 0 },   // (12-12: the sparse phrygian set over two octaves; was PHRY over one)
+    { "House", 24, { "Disco", "Tech Hs", "Italo" },                    55,    35,    30,    1,     0 /*MIN*/,  0, 0 },
+    { "Deep", 24, { "Dub Tek", "Deep", "Minimal" },                    40,    25,    45,    2,     8 /*R57*/,  5, 1 },   // the pad turns to glass; a sparse line (12-12)
+    { "Hard",  0, { "Techno", "Industr", "Stomp" },                    90,    65,    15,    2,     9 /*DARK*/, 0, 0 },   // (12-12: the sparse phrygian set over two octaves; was PHRY over one)
 };
 
 static void arr_next_track(void)
 {
     if (!s_home.have) {                          // going round for the first time: remember the record as written
-        s_home.pat = gv.pat[0].used ? gv.pat[0] : (gv_pat_t){0};
-        if (!gv.pat[0].used) park(&s_home.pat);
+        if (gv.pat[0].used) s_home.pat = gv.pat[0]; else park(&s_home.pat);
         s_home.swing = bt.swing;
         for (int v = 0; v < 2; v++) s_home.gen[v] = ac.line[v].gen;
         s_home.have = true;
@@ -360,7 +373,7 @@ static void arr_next_track(void)
             static const uint8_t k_shift[8] = { 0, 5, 2, 7, 0, 10, 3, 8 };
             g->root = (uint8_t)((s_home.gen[v].root + f->root + k_shift[gv.arr_track & 7]) % 12);
             if (AC_IS_PAD(ac.eng[v])) ac.eng[v] = f->glass ? AC_ENG_GLASS : AC_ENG_PAD;
-            else { ac.eng[v] = (f->mod303 && v == 0) ? AC_ENG_MOD : AC_ENG_303; ac_new_line(v); }
+            else { ac.eng[v] = AC_ENG_303; ac_new_line(v); }
         }
     }
     for (int i = 0; i < GV_PATS; i++) gv.pat[i].used = false;
@@ -372,7 +385,7 @@ static void arr_next_track(void)
 // Switches the arranger on (32 bars) if it was off.
 // machine start: nothing is borrowed and no record is remembered (review 12-12: both lived in statics and
 // outlasted a machine switch: a line came back as a pad it no longer was, 'home' restored an old record)
-void gv_pat_start(void) { s_dual_was[0] = s_dual_was[1] = 0; s_home.have = false; }
+void gv_pat_start(void) { s_dual_was[0] = s_dual_was[1] = 0; s_home.have = false; s_clip_from = -1; gv.bank_ask = -1; }
 
 void gv_arr_song(void)
 {
@@ -384,13 +397,7 @@ void gv_arr_song(void)
     bt.redraw_seq++; machine_state_dirty();
 }
 
-void gv_pat_clear(void)
-{
-    memset(bt.on, 0, sizeof(bt.on)); memset(bt.acc, 0, sizeof(bt.acc));
-    for (int v = 0; v < 2; v++)
-        for (int s = 0; s < 16; s++) ac.line[v].step[s].flags = G_REST;
-    bt.redraw_seq++; machine_state_dirty();
-}
+void gv_pat_clear(void) { gv.op |= GV_OP_CLEAR; }
 
 // ---- preset: one hex string a slot (a cJSON number array of ~300 values a slot
 // would take tens of KB of internal heap at every autosave) -------------------
@@ -417,7 +424,7 @@ static bool pat_dec(const char *s, gv_pat_t *out)
 {
     gv_pat_t p; memset(&p, 0, sizeof(p));
     const size_t sl = s ? strlen(s) : 0;
-    bool ok = s && (sl == PAT_HEX || sl == PAT_HEX - 2 || sl == PAT_HEX - 6);       // (- 4: before the lines had voices; both 303)
+    bool ok = s && (sl == PAT_HEX || sl == PAT_HEX - 2 || sl == PAT_HEX - 6);       // (- 2: before a pattern had a drum source; - 6: before the lines had voices, both 303)
     unsigned a = 0, b = 0;
     for (int k = 0; ok && k < BT_KITS; k++) for (int t = 0; ok && t < BT_TRACKS; t++) {
         ok = get(&s, 4, &a) && get(&s, 4, &b); p.on[k][t] = (uint16_t)a; p.acc[k][t] = (uint16_t)b; }
@@ -524,9 +531,12 @@ void gv_pat_load(const cJSON *node)
             if (!ok) break;
             g[v] = ac.line[v].gen;
             double t[8];
-            for (int k = 0; k < 8; k++) t[k] = cJSON_GetArrayItem(e, k)->valuedouble;
-            g[v].seed = (uint32_t)t[0]; g[v].density = (uint8_t)t[1]; g[v].accent = (uint8_t)t[2]; g[v].slide = (uint8_t)t[3];
-            g[v].oct_range = (uint8_t)t[4]; g[v].root = (uint8_t)t[5]; g[v].scale = (uint8_t)t[6]; g[v].base_oct = (uint8_t)t[7];
+            for (int k = 0; k < 8; k++) { const cJSON *n = cJSON_GetArrayItem(e, k); t[k] = cJSON_IsNumber(n) ? n->valuedouble : 0.0; }
+            #define CL(x, lo, hi) ((uint8_t)((x) >= (double)(lo) ? ((x) <= (double)(hi) ? (x) : (double)(hi)) : (double)(lo)))   /* (the same limits as the lines' own preset: root and scale index tables) */
+            g[v].seed = (t[0] >= 0.0 && t[0] < 4294967296.0) ? (uint32_t)t[0] : g[v].seed;
+            g[v].density = CL(t[1], 0, 100); g[v].accent = CL(t[2], 0, 100); g[v].slide = CL(t[3], 0, 100);
+            g[v].oct_range = CL(t[4], 1, 3); g[v].root = CL(t[5], 0, 11); g[v].scale = CL(t[6], 0, TB3PO_NSCALES - 1); g[v].base_oct = CL(t[7], 0, 4);
+            #undef CL
         }
         if (ok) {
             s_home.have = false;                 // (the audio task reads it only at a bar line, and only when have)
@@ -537,5 +547,7 @@ void gv_pat_load(const cJSON *node)
             s_home.have = true;
         }
     }
+    else if (cJSON_IsNumber(tk) && !(tk->valueint & 3) && tk->valueint >= 0 && tk->valueint < 256 && gv.blocks < 1400)
+        gv.arr_track = (uint8_t)tk->valueint;     // a home track later in the round (4, 8): no record to carry, but the count is kept
     gv_pat_tag();
 }

@@ -281,11 +281,13 @@ MACHINE_HOT void bt_engine_block(float *l, float *r, const machine_io_t *io, boo
     }
 
     // the four knobs on the cursor track's first four pots
+    // (the knob readings are conditioned on every control tick, page up or not: stepped only while the drums
+    //  had the knobs, they climbed from stale values on arriving here and CATCH could take that for a pick-up)
+    static cvmed_t s_med[8];
+    int cvm[8] = { 0 };
+    if (ctl) for (int k = 0; k < 8; k++) cvm[k] = cvmed_step(&s_med[k], io->cv[k]);
     if (!knobs) bt.knob_key = -2;                 // away: pick up afresh on return
     else if (ctl) {
-        static cvmed_t s_med[8];
-        int cvm[8];
-        for (int k = 0; k < 8; k++) cvm[k] = cvmed_step(&s_med[k], io->cv[k]);
         int trk = bt.cur_track < 0 ? 0 : bt.cur_track >= BT_TRACKS ? BT_TRACKS - 1 : bt.cur_track;
         int key = kit * 16 + trk;
         // a new target: pick up afresh. And not at once — at start the conditioned
@@ -315,6 +317,15 @@ MACHINE_HOT void bt_engine_block(float *l, float *r, const machine_io_t *io, boo
     if (ctl)
         for (int m = 0; m < BT_MODS; m++) {
             int t = bt.mod[m].trk, i = bt.mod[m].pot;
+            // a slot that has let go of a pot (another destination, the other kit): that pot goes back to
+            // where it is set. It used to keep the last offset until the pot was next edited.
+            static int16_t s_at[BT_MODS];                             // kit, track, pot + 1; 0 = none
+            const int16_t at = (int16_t)(t >= 0 ? ((kit << 10) | (t << 5) | i) + 1 : 0);
+            if (at != s_at[m]) {
+                if (s_at[m]) { const int k0 = (s_at[m] - 1) >> 10, t0 = ((s_at[m] - 1) >> 5) & 31, i0 = (s_at[m] - 1) & 31;
+                               if (bt_param(k0, t0, i0) && s_eng[k0][t0][i0] != s_pots[k0][t0][i0]) bt_eng_set(k0, t0, i0, s_pots[k0][t0][i0]); }
+                s_at[m] = at;
+            }
             const x0x_param_t *p = t >= 0 ? bt_param(kit, t, i) : NULL;
             if (!p || p->max != 127) continue;
             int v = (int)s_pots[kit][t][i] + (int)(bt.mod[m].off * 127.0f);

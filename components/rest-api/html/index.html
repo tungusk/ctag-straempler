@@ -3496,9 +3496,10 @@ var MACHCARD=[['fscard','Freesound'],['rdcard','Radio'],['edcard','Editor'],['gv
 // ---- GROOVE card ---------------------------------------------------------------
 // The machine's own card (2026-12-13). It keeps NO state of its own: every control
 // posts the one key it changed to /remote/params and the card is redrawn from what
-// the unit reports back (a 2 s poll while the card is open, held off for 1.5 s
-// after a touch so a redraw never lands under a finger).
-var gvTimer=null,gvD=null,gvHold=0;
+// the unit reports back (read when shown, 0.8 s after an edit, and on the refresh
+// link; see NO TIMER below). gvD is what the unit last reported, for drawing only:
+// nothing is posted from it.
+var gvD=null,gvHold=0;
 var GV_ROWS={'808':['BD','SD','LT','MT','HT','RS','CP','CB','CY','OH','CH'],'909':['BD','SD','LT','MT','HT','RS','CP','CH','OH','CR','RD']};
 var GV_ENG=['303','String','303 Mod','Glass'],GV_LVL=['Off','Low','Mid','High'],GV_NOTE=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
 var GV_SCALE=['MIN','PHRY','HARM','MPEN','DOR','MAJ','ROOT','R+3','R57','DARK','R235'];
@@ -3513,7 +3514,7 @@ function gvSoon(){clearTimeout(gvAfter);gvAfter=setTimeout(function(){gvHold=0;g
 function gvPoll(){
   if(document.hidden||curMach!=='Groove'||!gvOpen()||Date.now()-gvHold<700)return;
   fetch('/remote/params').then(function(r){return r.json();}).then(function(d){
-    if(!d||!d.drums||!d.acid||Date.now()-gvHold<700)return;
+    if(!d||!d.drums||!d.drums.kits||!d.acid||!d.acid.lines||Date.now()-gvHold<700)return;
     gvD=d;gvDraw();
   }).catch(function(){});
 }
@@ -3532,20 +3533,20 @@ function gvSl(l,k,v,lo,hi,fn){   // a labelled slider; fn(value) posts
 function gvSel(opts,v,fn){
   return '<select onchange="'+fn+'">'+opts.map(function(o,i){var val=Array.isArray(o)?o[0]:i,t=Array.isArray(o)?o[1]:o;return '<option value="'+val+'"'+(val===v?' selected':'')+'>'+t+'</option>';}).join('')+'</select>';
 }
-function gvKey(k,v){var b={};b[k]=v;gvPost(b);if(gvD)gvD[k]=v;}
-function gvMix(k,v){   // the faders go together: a body with alvl and no blvl is read as an old preset
-  if(!gvD)return;gvD[k]=v;
-  gvPost({dlvl:gvD.dlvl,alvl:gvD.alvl,blvl:gvD.blvl,ilvl:gvD.ilvl,mlvl:gvD.mlvl});
-}
+function gvKey(k,v){var b={};b[k]=v;gvPost(b);if(gvD&&k!=='pat')gvD[k]=v;if(k==='pat')setTimeout(function(){gvHold=0;gvPoll();},2600);}   // (a section lands at the bar line: look again once it has)
+function gvMix(k,v){gvKey(k,v);}   // the one fader moved (it used to send all five from the card's copy, undoing the panel's knobs)
 function gvTune(k,v){var t={};t[k]=v;gvPost({tune:t});if(gvD&&gvD.tune)gvD.tune[k]=v;}
 function gvSwing(k,v){gvPost({drums:{swing:v}});if(gvD)gvD.drums.swing=v;}
 function gvKit(){return gvD.drums.kit==='909'?1:0;}
 function gvCell(e,row,step){
   if(!gvD)return;
   var k=gvKit(),kits=gvD.drums.kits,on=kits[k].on,acc=kits[k].acc,bit=1<<step;
-  if(e.shiftKey||e.altKey){if(on[row]&bit)acc[row]^=bit;else{on[row]|=bit;acc[row]|=bit;}}
+  var ac=(e.shiftKey||e.altKey)?1:0;
+  if(ac){if(on[row]&bit)acc[row]^=bit;else{on[row]|=bit;acc[row]|=bit;}}
   else{on[row]^=bit;if(!(on[row]&bit))acc[row]&=~bit;}
-  gvPost({drums:{kits:kits.map(function(x){return {on:x.on,acc:x.acc};})}});
+  // the one cell, done on the unit to the pattern PLAYING (it used to send both kits' whole grids from the
+  // card's copy: with the arranger on, that wrote an old section's beat over the one playing)
+  gvPost({cell:[row,step,ac]});
   gvDraw();
 }
 function gvLine(i,k,v){   // one generator setting of one line; the other line's entry stays empty (untouched)
@@ -3572,7 +3573,8 @@ function gvDraw(){
     +'<label><input type="checkbox"'+(d.sfx?' checked':'')+' onchange="gvKey(\'sfx\',this.checked)">SFX</label></div>';
   h+='<div class="gvrow"><span class="l">Knob wander</span>'+gvSel(GV_LVL,d.wander|0,'gvKey(\'wander\',+this.value)')
     +'<span class="l" style="flex:0 0 auto;margin-left:8px">Drum FX</span>'+gvSel(GV_LVL,d.dfx|0,'gvKey(\'dfx\',+this.value)')+'</div>';
-  h+=gvSl('Swing','swing',d.drums.swing|0,0,100,'gvSwing');
+  // (as the panel shows it: 50 % straight .. 75 %)
+  h+='<div class="gvrow"><span class="l">Swing</span><input type="range" min="0" max="100" step="4" value="'+(d.drums.swing|0)+'" oninput="gvHold=Date.now();this.nextSibling.textContent=(50+(this.value>>2))+\'%\'" onchange="gvSwing(\'swing\',+this.value)"><span class="v">'+(50+((d.drums.swing|0)>>2))+'%</span></div>';
   // mixer
   var mx='<div class="gvrow"><span class="l">Parts</span><label><input type="checkbox"'+(d.don?' checked':'')+' onchange="gvKey(\'don\',this.checked)">drums</label>'
         +'<label><input type="checkbox"'+(d.aon?' checked':'')+' onchange="gvKey(\'aon\',this.checked)">lines</label></div>';
@@ -3581,7 +3583,7 @@ function gvDraw(){
   // the drum grid of the playing kit
   var k=gvKit(),kit=d.drums.kits[k],names=GV_ROWS[d.drums.kit]||GV_ROWS['808'];
   var g='<div class="gvrow"><span class="l">Kit</span>'+gvSel([['808','808'],['909','909']],d.drums.kit,'gvPost({drums:{kit:this.value}});gvD.drums.kit=this.value;gvDraw()')
-       +'<button class="btn" style="flex:0 0 auto;margin-left:auto" onclick="gvPost({newbeat:true},\'new beat\');gvHold=0;setTimeout(gvPoll,500)">New beat</button></div><div class="gvgrid">';
+       +'<button class="btn" style="flex:0 0 auto;margin-left:auto" onclick="gvPost({newbeat:true},\'new beat\')">New beat</button></div><div class="gvgrid">';
   for(var r=0;r<names.length;r++){
     g+='<div class="gr"><span>'+names[r]+'</span>';
     for(var st=0;st<16;st++){
@@ -3630,7 +3632,6 @@ function machCardPoll(name,on){
     else if(edTimer){clearInterval(edTimer);edTimer=null;}
   }else if(name==='Groove'){
     if(on){gvHold=0;gvPoll();}
-    else if(gvTimer){clearInterval(gvTimer);gvTimer=null;}
   }
 }
 // ---- even the two columns' bottom edges -------------------------------------

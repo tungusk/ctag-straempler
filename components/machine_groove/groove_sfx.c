@@ -163,7 +163,10 @@ bool gv_sfx_render(float *out, int n)
     }
     const int ext_n = dx.ext_n; dx.ext_n = 0;
     const bool live = sx.n_left > 0 || sx.b_env > 1e-4f || sx.p_env > 1e-4f || ext_n > 0;
-    if (live) sx.tail = sx.d_len * 24;
+    // the tail still worth rendering, in frames: echoes enough to fall under -40 dB at this feedback (d_len is in
+    // quarter-rate frames, so 24 x d_len is six echoes: right at the default 32 %, but at 80 % it cut the echo
+    // off at -12 dB and the rest came back with the next sound)
+    if (live) { const float fb = GT(GT_SFX_ECHO); sx.tail = sx.d_len * (fb <= 40.0f ? 24 : fb <= 60.0f ? 40 : 88); }
     else { if (sx.tail <= 0 || !sx.dl) return false; sx.tail -= n; }
 
     float lp = sx.lp, bp = sx.bp;

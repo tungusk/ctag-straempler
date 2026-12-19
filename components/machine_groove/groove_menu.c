@@ -28,7 +28,7 @@
 enum { H_DRUMS = 0, H_LINE, H_MIX, H_PAT, H_ARR, H_EVO, H_ALOOP, H_SFX, H_WANDER, H_DFX, H_REC, H_SONG, H_CHAIN, H_COPY, H_PASTE, H_CLEAR, H_NEWBEAT, H_DENS, H_DSRC, H_LOOP1, H_LOOP2, H_LOOP3, H_LOOP4, H_LPLAY, H_INGATE, H_MASTER, H_MATRIX, H_DSETUP, H_ASETUP, H_DON, H_AON, H_KIT, H_SWING, H_RUN, H_CLK, H_N };
 static const setup_item_t gv_items[H_N] = {
     {"Drum Grid", ST_ACTION}, {"Acid Line", ST_ACTION}, {"Mixer", ST_ACTION},
-    {"Pattern", ST_RANGE}, {"Arrange", ST_TOGGLE}, {"Next Tracks", ST_TOGGLE}, {"Arrange Loops", ST_TOGGLE}, {"Arrange SFX", ST_TOGGLE}, {"Knob Wander", ST_TOGGLE}, {"Drum FX", ST_TOGGLE}, {"Record", ST_ACTION}, {"Song From This", ST_ACTION}, {"Chain", ST_RANGE}, {"Copy Pattern", ST_ACTION}, {"Paste Pattern", ST_ACTION}, {"Clear Pattern", ST_ACTION},
+    {"Pattern", ST_RANGE}, {"Arrange", ST_RANGE}, {"Next Tracks", ST_TOGGLE}, {"Arrange Loops", ST_TOGGLE}, {"Arrange SFX", ST_TOGGLE}, {"Knob Wander", ST_TOGGLE}, {"Drum FX", ST_TOGGLE}, {"Record", ST_ACTION}, {"Song From This", ST_ACTION}, {"Chain", ST_RANGE}, {"Copy Pattern", ST_ACTION}, {"Paste Pattern", ST_ACTION}, {"Clear Pattern", ST_ACTION},
     {"New Beat", ST_ACTION}, {"Beat Density", ST_RANGE},
     {"Drums From", ST_TOGGLE}, {"Loop 1", ST_ACTION}, {"Loop 2", ST_ACTION}, {"Loop 3", ST_ACTION}, {"Loop 4", ST_ACTION}, {"Loop Play", ST_TOGGLE}, {"Input Gate", ST_TOGGLE}, {"Master", ST_ACTION},
     {"CV Matrix", ST_ACTION}, {"Drum Setup", ST_ACTION}, {"Acid Setup", ST_ACTION},
@@ -82,7 +82,7 @@ static void gv_adj(int i, int dir)
         case H_ARR: {                                   // OFF, 8, 16, 32, 64 bars a pattern
             static const uint8_t k[5] = { 0, 8, 16, 32, 64 };
             int c = 0; for (int q = 0; q < 5; q++) if (k[q] == gv.arr_bars) c = q;
-            c = (c + dir + 5) % 5;
+            c += dir; c = c < 0 ? 0 : c > 4 ? 4 : c;      // (a turn, both ways: as a press-to-step row 8 and 16 could not be reached)
             if (!gv.arr_bars && c) c = 3;               // switching on starts at 32
             gv.arr_bars = k[c]; gv.arr_count = 0; gv_pat_tag(); machine_state_dirty(); break; }
         case H_WANDER: gv.wander = (uint8_t)((gv.wander + dir + 4) & 3); machine_state_dirty(); break;
@@ -112,7 +112,7 @@ static int gv_action(int i)
         case H_MIX:    return M_GROOVE_MIX;
         case H_MATRIX: return M_GROOVE_MATRIX;
         case H_MASTER: return M_GROOVE_MASTER;
-        case H_NEWBEAT: gv_new_beat(); return 0;
+        case H_NEWBEAT: gv_bank_ask(gv_bank_n()); return 0;
         case H_REC:   gv_rec_toggle(); return 0;
         case H_COPY:  gv_pat_copy(); return 0;
         case H_PASTE: gv_pat_paste(); return 0;
@@ -236,7 +236,9 @@ static void mix_meter(bool force)
     float p = gv.peak; gv.peak = 0.0f;
     int w = (int)(p * (float)MT_FS);                   // full scale at 80 % of the height
     if (w > MX_H) w = MX_H;
-    if (w >= s_meter_hold) { s_meter_hold = w; s_hold_n = 6; } else if (s_hold_n > 0 && --s_hold_n == 0) s_meter_hold = w;
+    // the hold tick: up at once, held six ticks, then it falls to the level and the count starts again (it used
+    // to fall once and then sit at that height for good)
+    if (w >= s_meter_hold) { s_meter_hold = w; s_hold_n = 6; } else if (--s_hold_n <= 0) { s_meter_hold = w; s_hold_n = 6; }
     const int yb = MX_TOP + MX_H;
     if (force) { s_meter_w = 0; s_hold_drawn = -1; meter_rows(0, MX_H, 0); TFT_fillRect(MT_X - 4, yb - MT_FS, MT_W + 8, 1, (color_t){200, 200, 205}); }
     if (w != s_meter_w) {
@@ -336,8 +338,10 @@ static void mst_adj(int i, int dir)
     int p = k_mst_row[i];
     const x0x_param_t *pp = master_param(p);
     if (!pp) return;
-    int v = mst_cur(p) + dir * (pp->max == 127 ? 3 : 1);
+    const int c = mst_cur(p);
+    int v = c + dir * (pp->max == 127 ? 3 : 1);
     v = v < 0 ? 0 : v > pp->max ? pp->max : v;
+    if (p == MST_DJF && c != 64 && (c < 64) != (v < 64)) v = 64;     // the DJ filter always stops at its centre (= off) on the way across
     if (p == MST_PUMP) gv.level[GVM_PUMP] = (uint8_t)v;         // the fader is the pot
     else gv.mst_want[p] = (int16_t)v;
 }
@@ -377,13 +381,18 @@ static void groove_register_pages(void *menusys)
 static int groove_main_event(int event, void *ev_data)
 {
     (void)ev_data;
-    if (event == EV_ENTERED_MENU || event == EV_TIMER_REPEATING_SLOW) {
+    static int s_sig = -1;
+    const int sig = (bt.run ? 2 : 0) | (bt.kit ? 1 : 0);
+    if (event == EV_ENTERED_MENU || (event == EV_TIMER_REPEATING_SLOW && sig != s_sig)) {   // (only when it changed: it repainted every tick)
+        s_sig = sig;
+        const color_t fg0 = _fg, bg0 = _bg;
         int fh = TFT_getfontheight();
         _bg = TFT_BLACK; TFT_fillRect(0, fh + 12, _width, 24, _bg);
         _fg = bt.run ? (color_t){0, 255, 0} : (color_t){140, 145, 160};
         char s[40];
         snprintf(s, sizeof(s), "Groove %s: %s", bt_kit_name(bt.kit), bt.run ? "running" : "stopped");
         TFT_print(s, 6, fh + 16);
+        _fg = fg0; _bg = bg0;
     }
     return 0;
 }

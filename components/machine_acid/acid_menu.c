@@ -337,6 +337,7 @@ static int acid_live_handler(int it_id, int event, void *ev_data)
         case EV_ENTERED_MENU:
             ac.focus_seq++;
             if (s_stop == 0 && !ac.host_pat_adj) s_stop = 1;
+            while (s_stop >= 1 && stop_row() != ROW_NAME && pad_view(stop_line())) { s_stop--; s_step = -1; }   // (its step rows are not shown)
             if (s_stop >= 1) ac.sel = stop_line();
             s_nedit = s_pedit = false;
             live_full_redraw(); break;
@@ -351,8 +352,13 @@ static int acid_live_handler(int it_id, int event, void *ev_data)
                 break;
             }
             int lo = ac.host_pat_adj ? 0 : 1, n = 1 + AC_VOICES * ROWS;
-            s_stop += dir;
-            if (s_stop < lo) s_stop = n - 1; else if (s_stop >= n) s_stop = lo;
+            // (a lane showing its pad has no step rows on screen: the cursor goes by them. It used to stop three
+            //  times on nothing, and a press there edited the hidden step line)
+            for (int g = 0; g < n; g++) {
+                s_stop += dir;
+                if (s_stop < lo) s_stop = n - 1; else if (s_stop >= n) s_stop = lo;
+                if (s_stop == 0 || stop_row() == ROW_NAME || !pad_view(stop_line())) break;
+            }
             s_pedit = false;
             if (s_stop >= 1) ac.sel = stop_line();
             draw_lane(0); draw_lane(1); draw_header(true); draw_strip();
@@ -487,7 +493,10 @@ static setup_menu_t ac_setup = {
 static int acid_setup_handler(int it_id, int event, void *ev_data)
 {
     (void)it_id; (void)ev_data;
-    if (event == EV_ENTERED_MENU) ac.focus_seq++;
+    if (event == EV_ENTERED_MENU) {
+        ac.focus_seq++;
+        if (ac.host_pat_adj) { ac_setup.aff_label = "Groove"; ac_setup.aff_target = M_GROOVE_HUB; }   // hosted: back to the hub that opened it
+    }
     return setup_menu_event(&ac_setup, event);
 }
 static int acid_matrix_handler(int it_id, int event, void *ev_data)

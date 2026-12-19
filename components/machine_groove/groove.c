@@ -1,9 +1,10 @@
-// "Groove" — a drum kit and a 303 line together: the Beats and Acid engines run
-// side by side on the core clock, into Beats' FX rack. It owns no DSP and no
-// pages of its own beyond a hub: the drum grid IS Beats' Live page and the line
-// IS Acid's, working on the same state. A long press walks
-//   drum grid > acid line > hub > drum grid
-// and the four knobs belong to whichever of the two you were last looking at.
+// "Groove" — a drum kit and two 303 lines together: the Beats and Acid engines run
+// side by side on the core clock, into Beats' FX rack. The drum grid IS Beats'
+// Live page and the line page IS Acid's, working on the same state; Groove adds
+// the mixer, the hub, the patterns and arranger (groove_pat.c), the master bus,
+// the line input, the knob wander and the load guards. A long press walks
+//   acid line > mixer > hub > drum grid > acid line
+// and the four knobs belong to whichever of grid / line / mixer was entered last.
 #include <string.h>
 #include <stdio.h>
 #ifdef ESP_PLATFORM
@@ -61,9 +62,27 @@ static void gv_drum_step(int step, long idx)             // audio task, from the
     gv_loop_step(d - 1, (uint32_t)(idx >> 4), step, bpm);
 }
 
+// groove_process's own state between blocks. One struct, zeroed with the machine: as function statics these
+// outlived a machine switch (a phantom restart on the first block, a held TR2 remembered, the load guard's
+// hold and the knob medians carried over).
+static struct {
+    int8_t rstep, ls; uint8_t ctl, wt, prev, acc_n; uint16_t hold; int32_t owed;
+    uint32_t wr, lr, rt, acc[4];
+    cvmed_t med[8];
+    float cyc, tr[2], tg[2]; int key;
+} gst;
+static void gs_reset(void)
+{
+    memset(&gst, 0, sizeof(gst));
+    gst.rstep = -1; gst.ls = -1; gst.prev = 0x03; gst.wr = 0x2545F491u; gst.lr = 0x9E3779B9u;
+    gst.cyc = 120.0f / (60.0f * 344.53f);
+    gst.tr[0] = gst.tr[1] = gst.tg[0] = gst.tg[1] = 1.0f; gst.key = -1;
+}
+
 static esp_err_t groove_start(void)
 {
     memset(&gv, 0, sizeof(gv));
+    gs_reset();
     gv.dfx = 2;                                  // Drum FX: Mid
     for (int i = 0; i < GT_N; i++) gv.tn[i] = gv_tune[i].def;
     gv_pat_start();
@@ -96,8 +115,8 @@ static esp_err_t groove_start(void)
     master_set(&gv.mst, MST_PUMPSRC, PUMP_BOTH);
     for (int i = 0; i < MST_NPARAMS; i++) gv.mst_want[i] = -1;
     bt.host_pat_adj = ac.host_pat_adj = gv_pat_adj;
-    bt.host_beat_adj = gv_bank_adj; gv.bank_cur = -1; gv_bank_tag();   // the beat tag beside it on the drum page      // the P tag on the drum and 303 pages
-    gv_pat_tag();
+    bt.host_beat_adj = gv_bank_adj; gv.bank_cur = -1; gv_bank_tag();   // the beat tag on the drum page
+    gv_pat_tag();                                                       // the P tag on the drum and 303 pages
     gv.up = true;
     {   // where the engines' state landed: I = internal RAM, P = PSRAM (slow for per-sample DSP)
         static char w[24];
@@ -112,6 +131,8 @@ static esp_err_t groove_start(void)
 static void groove_stop(void)
 {
     gv.up = false;
+    if (gv.rec) { audio_bounce_stop(); gv.rec = GV_REC_OFF; }     // a take must not outlive the machine that ends it
+    gv_sfx_stop();
     bt.host_step = NULL; bt.host_noseq = 0; bt.host_retrig = 0;
     machine_acid.stop();
     machine_beats.stop();
@@ -143,19 +164,16 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     int64_t t0 = GV_T();
     gv.blocks++;
     if (gv.rec) {                                        // the bar line: the block in which step 0 comes up
-        static int8_t s_rstep = -1;
-        const bool one = (bt.step == 0 && s_rstep != 0) || !bt.run;
-        s_rstep = (int8_t)bt.step;
+        const bool one = (bt.step == 0 && gst.rstep != 0) || !bt.run;
+        gst.rstep = (int8_t)bt.step;
         if (!audio_bounce_active()) gv.rec = GV_REC_OFF;                     // it ended by itself (card full, write error)
         else if (gv.rec == GV_REC_ARMED) { if (one && recording_is_prepared()) { audio_bounce_go(); gv.rec = GV_REC_ON; } }
         else if (one) { if (gv.rec == GV_REC_ENDING) { audio_bounce_end(); gv.rec = GV_REC_OFF; } else if (bt.run) gv.rec_bars++; }
     }
     // the Mix page's faders on K5..K7 (CATCH: a knob picks a fader up when it crosses it)
-    static uint8_t s_ctl;
-    if ((s_ctl++ & 3) == 0) {                            // control rate, as the engines
-        static cvmed_t s_med[8];
+    if ((gst.ctl++ & 3) == 0) {                           // control rate, as the engines
         int cvm[8];
-        for (int k = 0; k < 8; k++) cvm[k] = cvmed_step(&s_med[k], io->cv[k]);
+        for (int k = 0; k < 8; k++) cvm[k] = cvmed_step(&gst.med[k], io->cv[k]);
         { int cs = clock_core_src(); gv.mtx.skip_src = (cs >= 0 && cs <= 7) ? (int8_t)cs : -1; }
         if (gv.settle > 0) { gv.settle--; cvmtx_rearm(&gv.mtx); }
         for (int d = 0; d < GVM_N; d++) {
@@ -203,9 +221,9 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         // KNOB WANDER: a 100 ms tick. Each pot's drift is a random walk on its speed (damped), turned back
         // near the ends of its span and near the ends of the pot. A pot that was just moved (knob, encoder,
         // preset) drops its drift at once, holds still 10 s and eases back in over the next 10.
-        { static uint8_t s_wt; static uint32_t s_wr = 0x2545F491u;
-          if (++s_wt >= 34) {
-            s_wt = 0;
+        {
+          if (++gst.wt >= 34) {
+            gst.wt = 0;
             static const float k_span[4] = { 0.0f, 8.0f, 16.0f, 28.0f };
             static const float k_part[4] = { 1.0f, 0.7f, 0.8f, 0.7f };          // Cutoff moves the most
             for (int v = 0; v < 2; v++) for (int d = 0; d < 4; d++) {
@@ -217,7 +235,7 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
                 if (span <= 0.0f || AC_IS_PAD(ac.eng[v])) { *o *= 0.9f; *u = 0.0f; continue; }   // off, or a pad line: back to the pot
                 if (gv.w_touch[v][d] >= 100) continue;
                 const float sc = span * (1.0f / 110.0f);
-                #define GV_WR() (s_wr ^= s_wr << 13, s_wr ^= s_wr >> 17, s_wr ^= s_wr << 5, (float)(s_wr >> 8) * (1.0f / 16777216.0f))
+                #define GV_WR() (gst.wr ^= gst.wr << 13, gst.wr ^= gst.wr >> 17, gst.wr ^= gst.wr << 5, (float)(gst.wr >> 8) * (1.0f / 16777216.0f))
                 *u = *u * (gv.w_touch[v][d] ? 0.8f : 0.98f) + (GV_WR() - 0.5f) * sc;
                 *o += *u;
                 const float at = (float)pot + *o;
@@ -232,24 +250,24 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         // bar line a 303 line that is playing may put its cutoff on a tempo LFO for four or eight bars: a cycle
         // of one, two, four or eight beats, about twice as far as the drift goes, faded in and out over a second.
         // How often follows Knob Wander (off = never) and the "lfo" tuning.
-        { static int8_t s_ls = -1; static uint32_t s_lr = 0x9E3779B9u;
-          const bool newbar = bt.step == 0 && s_ls != 0;
-          s_ls = (int8_t)bt.step;
-          static float s_cyc = 120.0f / (60.0f * 344.53f);            // LFO cycles a control tick at one beat a cycle (read once a bar: the tempo call is not cheap)
-          if (newbar) { float bpm = clock_core_beat_bpm(); if (bpm < 30.0f || bpm > 300.0f) bpm = 120.0f; s_cyc = bpm * (1.0f / (60.0f * 344.53f)); }
+        {
+          const bool newbar = bt.step == 0 && gst.ls != 0;
+          gst.ls = (int8_t)bt.step;
+          // gst.cyc: LFO cycles a control tick at one beat a cycle (read once a bar: the tempo call is not cheap)
+          if (newbar) { float bpm = clock_core_beat_bpm(); if (bpm < 30.0f || bpm > 300.0f) bpm = 120.0f; gst.cyc = bpm * (1.0f / (60.0f * 344.53f)); }
           for (int v = 0; v < 2; v++) {
               const bool can = gv.wander && bt.run && gv.part_on[1] && !ac.mute[v] && !AC_IS_PAD(ac.eng[v]) && gv.w_touch[v][0] < 100;
               if (!can) gv.lfo[v].bars = 0;
               else if (newbar) {
                   if (gv.lfo[v].bars) gv.lfo[v].bars--;
                   else if (gv.lfo[v].amt <= 0.0f) {
-                      s_lr ^= s_lr << 13; s_lr ^= s_lr >> 17; s_lr ^= s_lr << 5;
+                      gst.lr ^= gst.lr << 13; gst.lr ^= gst.lr >> 17; gst.lr ^= gst.lr << 5;
                       static const uint16_t k_ch[4] = { 0, 30, 50, 80 };                // in 1000 a bar: about once in 33 / 20 / 12 bars a line
-                      if ((s_lr >> 8) % 1000u < (uint32_t)k_ch[gv.wander & 3] * (uint32_t)GT(GT_LFO) / 100u) {
+                      if ((gst.lr >> 8) % 1000u < (uint32_t)k_ch[gv.wander & 3] * (uint32_t)GT(GT_LFO) / 100u) {
                           static const float k_beats[4] = { 4.0f, 2.0f, 8.0f, 1.0f };
                           static const float k_dep[4] = { 0.0f, 18.0f, 30.0f, 44.0f };
-                          gv.lfo[v].beats = k_beats[(s_lr >> 20) & 3];
-                          gv.lfo[v].bars = (s_lr >> 24) & 1 ? 8 : 4;
+                          gv.lfo[v].beats = k_beats[(gst.lr >> 20) & 3];
+                          gv.lfo[v].bars = (gst.lr >> 24) & 1 ? 8 : 4;
                           gv.lfo[v].depth = k_dep[gv.wander & 3];
                           gv.lfo[v].ph = 0.0f;
                           if (gv.lfo_n < 65000) gv.lfo_n++;
@@ -259,7 +277,7 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
               float *const a = &gv.lfo[v].amt;
               if (gv.lfo[v].bars) { *a += 1.0f / 344.0f; if (*a > 1.0f) *a = 1.0f; }
               else if (*a > 0.0f) { *a -= 1.0f / 344.0f; if (*a < 0.0f) *a = 0.0f; }
-              if (*a > 0.0f) { gv.lfo[v].ph += s_cyc / gv.lfo[v].beats; if (gv.lfo[v].ph >= 1.0f) gv.lfo[v].ph -= 1.0f; }
+              if (*a > 0.0f) { gv.lfo[v].ph += gst.cyc / gv.lfo[v].beats; if (gv.lfo[v].ph >= 1.0f) gv.lfo[v].ph -= 1.0f; }
           }
         }
         // ...and the arranger's hand on the same four pots (see w_i0): not on a pad line, and not on a pot just moved
@@ -332,19 +350,25 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     { static int n; if (++n >= 64) { n = 0; gv.stack_free = (int)uxTaskGetStackHighWaterMark(NULL); } }
 #endif
     // TR2 belongs to the page: a new beat on the drum grid, a new line on the 303's
-    {   static uint8_t prev = 0x03;
-        uint8_t pressed = prev & (~io->trig_level) & 0x03;
-        prev = io->trig_level;
+    {
+        uint8_t pressed = gst.prev & (~io->trig_level) & 0x03;
+        gst.prev = io->trig_level;
         ac.host_tr2_off = gv.focus != GV_F_ACID;
-        if ((pressed & 2) && gv.focus == GV_F_DRUMS) { gv_new_beat(); gv.bank_cur = (int8_t)gv_bank_n(); gv_bank_tag(); }
+        if ((pressed & 2) && gv.focus == GV_F_DRUMS) gv_new_beat();
     }
     // AN EXTERNAL CLOCK IS THE TRANSPORT (Arlo 12-11): Groove starts when a patched
     // clock locks and stops when it goes quiet. Run / TR1 still work by hand in
     // between; the internal clock never starts or stops anything.
     {   const int cs = clock_core_src();
         const uint8_t now = (cs >= 0 && cs <= CLK_SRC_AUDIO) ? (clock_core()->clk.locked ? 2 : 1) : 0;
-        if (now && gv.clk_seen && now != gv.clk_seen) { bt.run = now == 2; machine_state_dirty(); }
-        gv.clk_seen = now;
+        // (the first second is left alone: the saved Run setting loads just after start. Then a clock that is
+        //  ALREADY locked counts as having just locked: selecting Groove beside a running clock used to wait
+        //  for the clock to stop and start again)
+        if (gv.blocks > 1400) {
+            if (now == 2 && !gv.clk_seen && !bt.run) { bt.run = true; machine_state_dirty(); }
+            else if (now && gv.clk_seen && now != gv.clk_seen) { bt.run = now == 2; machine_state_dirty(); }
+            gv.clk_seen = now;
+        }
     }
     bt.silent = !gv.part_on[0];
     ac.silent = !gv.part_on[1];
@@ -353,7 +377,7 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     { const int d = GV_DSRC(); bt.host_noseq = d && gv_loop_ok(d - 1); }
     bt.host_retrig = 1;
     bt_engine_block(l, r, io, true, gv.focus == GV_F_DRUMS);   // TR1 = start / restart on the one, hold = stop: taken by the drums...
-    { static uint32_t s_rt; if (bt.retrig_seq != s_rt) { s_rt = bt.retrig_seq; ac.pulse0 = bt.pulse0; ac.have_idx = false; ac.rebar = 1; } }   // ...and the lines restart with them
+    { if (bt.retrig_seq != gst.rt) { gst.rt = bt.retrig_seq; ac.pulse0 = bt.pulse0; ac.have_idx = false; ac.rebar = 1; } }   // ...and the lines restart with them
     {   // a sampled loop in place of the kit (it goes through the arranger's highpass with the drums)
         if (!bt.host_noseq || !bt.run || bt.silent) gv_loop_cut();
         float lp[N];
@@ -380,11 +404,11 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     // turns the string line into a second 303 it came in low, so there the second one comes up ("dual", 6 dB) and
     // the first goes down a touch (a quarter of it); and a 303 beside a pad line sits a little higher ("solo", 1 dB).
     // The trims glide (about 40 ms): a step in gain at the section line would click.
-    { static float s_tr[2] = { 1.0f, 1.0f }, s_tg[2] = { 1.0f, 1.0f }; static int s_key = -1;
+    {
       const int key = (gv_arr_borrowed(0) ? 1 : 0) | (gv_arr_borrowed(1) ? 2 : 0) | (AC_IS_PAD(ac.eng[0]) ? 4 : 0) | (AC_IS_PAD(ac.eng[1]) ? 8 : 0)
                     | (gv.tn[GT_DUAL] << 4) | (gv.tn[GT_SOLO] << 12);
-      if (key != s_key) {
-          s_key = key;
+      if (key != gst.key) {
+          gst.key = key;
           for (int v = 0; v < 2; v++) {
               float db = 0.0f;
               if (!AC_IS_PAD(ac.eng[v])) {
@@ -392,12 +416,12 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
                   else if (gv_arr_borrowed(1 - v)) db = (float)gv.tn[GT_DUAL] * -0.025f;            // the first, beside it
                   else if (AC_IS_PAD(ac.eng[1 - v])) db = (float)gv.tn[GT_SOLO] * 0.1f;            // the one 303 beside a pad
               }
-              s_tg[v] = fm_exp2f(db * (1.0f / 6.0206f));
+              gst.tg[v] = fm_exp2f(db * (1.0f / 6.0206f));
           }
       }
-      for (int v = 0; v < 2; v++) s_tr[v] += (s_tg[v] - s_tr[v]) * 0.02f;
-      ac.host_gain[0] = (float)gv.level[GVM_ACID] * (float)gv.level[GVM_ACID] * (1.0f / 10000.0f) * s_tr[0];
-      ac.host_gain[1] = (float)gv.level[GVM_ACIDB] * (float)gv.level[GVM_ACIDB] * (1.0f / 10000.0f) * s_tr[1];
+      for (int v = 0; v < 2; v++) gst.tr[v] += (gst.tg[v] - gst.tr[v]) * 0.02f;
+      ac.host_gain[0] = (float)gv.level[GVM_ACID] * (float)gv.level[GVM_ACID] * (1.0f / 10000.0f) * gst.tr[0];
+      ac.host_gain[1] = (float)gv.level[GVM_ACIDB] * (float)gv.level[GVM_ACIDB] * (1.0f / 10000.0f) * gst.tr[1];
     }
     ac_engine_block(mix, io, false, gv.focus == GV_F_ACID);
     gv_pat_block();                                            // pattern changes land on the bar line
@@ -461,35 +485,34 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         {   // the costliest 16 blocks in a row (12 ms: what the output buffer cannot ride out), by stage, and
             // what the arranger was doing then (12-12: scratchy in a build). One block alone says little:
             // the engines do their control work every fourth block, so blocks are uneven by design.
-            static uint32_t s_acc[4]; static uint8_t s_n;
-            for (int i = 0; i < 4; i++) s_acc[i] += d[i];
-            if (++s_n >= 16) {
-                const uint32_t tot = (s_acc[0] + s_acc[1] + s_acc[2] + s_acc[3]) / 16u;
+            for (int i = 0; i < 4; i++) gst.acc[i] += d[i];
+            if (++gst.acc_n >= 16) {
+                const uint32_t tot = (gst.acc[0] + gst.acc[1] + gst.acc[2] + gst.acc[3]) / 16u;
                 if (tot > 640u && gv.t_over < 65000) gv.t_over++;
                 // THE FAST GUARD (12-13). The governor below works a beat at a time on a slow average, and the bar
                 // before a section change (drum fill + 303 fill + riser, 680 us measured) was over before it looked:
                 // Arlo heard "big scratchy sounds on some transitions". The output buffer forgives about 8 ms of
                 // lateness, so the lateness itself is counted here, and past 1.5 ms one more tier of drum rows
                 // (fill hits too) is left out at once. A tier comes back after two seconds with nothing owed.
-                { static int32_t s_owed; static uint16_t s_hold;
-                  s_owed += ((int32_t)tot - 630) * 16;
-                  if (s_owed < 0) s_owed = 0;
+                {
+                  gst.owed += ((int32_t)tot - 630) * 16;
+                  if (gst.owed < 0) gst.owed = 0;
                   // (same day: it gave the rows back after 2 s, the same bar came round and ran late again, and Arlo
                   //  heard "lots of scratchiness". Now 1 ms trips it and a tier stays out 16 s: about eight bars.)
-                  if (s_owed > 1000) {
+                  if (gst.owed > 1000) {
                       if (bt.host_shed < 3) { bt.host_shed++; if (gv.t_rush < 65000) gv.t_rush++; }
-                      s_owed = 0; s_hold = 1378;
+                      gst.owed = 0; gst.hold = 1378;
                   } else if (bt.host_shed) {
-                      if (s_owed > 0 && s_hold < 344) s_hold = 344;
-                      else if (s_hold && --s_hold == 0) { bt.host_shed--; s_hold = 1378; }
+                      if (gst.owed > 0 && gst.hold < 344) gst.hold = 344;
+                      else if (gst.hold && --gst.hold == 0) { bt.host_shed--; gst.hold = 1378; }
                   }
                 }
                 if (tot > (uint32_t)gv.t_wst[0] + gv.t_wst[1] + gv.t_wst[2] + gv.t_wst[3]) {
-                    for (int i = 0; i < 4; i++) gv.t_wst[i] = (uint16_t)(s_acc[i] / 16u);
+                    for (int i = 0; i < 4; i++) gv.t_wst[i] = (uint16_t)(gst.acc[i] / 16u);
                     gv.t_wst[4] = (uint16_t)gv.pat_cur; gv.t_wst[5] = (uint16_t)gv.arr_count; gv.t_wst[6] = gv.dfx_move;
                     gv.t_wst[7] = bt.host_build; gv.t_wst[8] = (uint16_t)(bt.host_fill * 10 + ac.host_fill);
                 }
-                s_acc[0] = s_acc[1] = s_acc[2] = s_acc[3] = 0; s_n = 0;
+                gst.acc[0] = gst.acc[1] = gst.acc[2] = gst.acc[3] = 0; gst.acc_n = 0;
             }
         }
         // THE DRUM LOAD GOVERNOR. A tom costs ~100 us of the 726 us block and an
@@ -574,7 +597,6 @@ static cJSON *groove_preset_save(void)
     { int t[4]; for (int i = 0; i < 4; i++) t[i] = (int)(gv.t_us[i] / 256u); cJSON_AddItemToObject(o, "tus", cJSON_CreateIntArray(t, 4)); }
     { int t[10]; for (int i = 0; i < 9; i++) { t[i] = gv.t_wst[i]; } t[9] = gv.t_over; cJSON_AddItemToObject(o, "wst", cJSON_CreateIntArray(t, 10)); cJSON_AddNumberToObject(o, "rush", gv.t_rush); }
     { int t[5] = { gv.lfo_n, gv.lfo[0].bars, (int)(gv.lfo[0].beats * gv.lfo[0].amt), gv.lfo[1].bars, (int)(gv.lfo[1].beats * gv.lfo[1].amt) }; cJSON_AddItemToObject(o, "wlfo", cJSON_CreateIntArray(t, 5)); }      // (cleared by posting "wst": the web card reads this state every 2 s)
-          // audio task stack never-used bytes (diagnostic)
     return o;
 }
 
@@ -587,7 +609,8 @@ static void groove_preset_load(const cJSON *node)
     static const char *const k[GVM_N] = { "dlvl", "alvl", "mlvl", "pmp", "blvl", "ilvl" };
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "igate")) && cJSON_IsNumber(j)) gv.in_gate = (uint8_t)(j->valueint < 0 ? 0 : j->valueint >= GV_IG_N ? GV_IG_N - 1 : j->valueint);
     // a preset from before the lines had a fader each: B takes A's level
-    if (!cJSON_GetObjectItemCaseSensitive(node, "blvl") && (j = cJSON_GetObjectItemCaseSensitive(node, "alvl")) && cJSON_IsNumber(j))
+    // (a whole preset only: a post of "alvl" alone is the A fader moving, and it used to take B with it)
+    if (!cJSON_GetObjectItemCaseSensitive(node, "blvl") && cJSON_GetObjectItemCaseSensitive(node, "drums") && (j = cJSON_GetObjectItemCaseSensitive(node, "alvl")) && cJSON_IsNumber(j))
         gv.level[GVM_ACIDB] = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 127 ? 127 : j->valueint);
     for (int d = 0; d < GVM_N; d++)
         if ((j = cJSON_GetObjectItemCaseSensitive(node, k[d])) && cJSON_IsNumber(j))
@@ -602,11 +625,11 @@ static void groove_preset_load(const cJSON *node)
         for (int i = 0; i < MST_NPARAMS; i++) {
             const cJSON *e = cJSON_GetArrayItem(j, i);
             // the macro pots last would overwrite the detail pots they stand for: skip them
-            if (cJSON_IsNumber(e) && i != MST_COMP1 && i != MST_DJF && i != MST_PUMP) gv.mst_want[i] = (int16_t)e->valueint;
+            if (cJSON_IsNumber(e) && i != MST_COMP1 && i != MST_DJF && i != MST_PUMP) gv.mst_want[i] = (int16_t)(e->valueint < 0 ? 0 : e->valueint > 127 ? 127 : e->valueint);
         }
     if (cJSON_GetObjectItemCaseSensitive(node, "wst")) { for (int i = 0; i < 9; i++) gv.t_wst[i] = 0; gv.t_over = 0; gv.t_rush = 0; }
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "newbeat")) && cJSON_IsTrue(j)) { gv_new_beat(); gv.bank_cur = (int8_t)gv_bank_n(); gv_bank_tag(); }
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "bank")) && cJSON_IsNumber(j)) gv_bank_load(j->valueint);        // remote: a bank beat by number
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "newbeat")) && cJSON_IsTrue(j)) gv_bank_ask(gv_bank_n());
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "bank")) && cJSON_IsNumber(j) && j->valueint >= 0 && j->valueint < gv_bank_n()) gv_bank_ask(j->valueint);        // remote: a bank beat by number
     // remote: the hub's pattern Copy / Paste / Clear (they act on the playing pattern)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "song")) && cJSON_IsTrue(j)) gv_arr_song();
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "rec")) && cJSON_IsBool(j) && (cJSON_IsTrue(j) != (gv.rec == GV_REC_ARMED || gv.rec == GV_REC_ON))) gv_rec_toggle();   // remote: as the hub row
@@ -615,6 +638,19 @@ static void groove_preset_load(const cJSON *node)
         else if (j->valueint == 2) { gv_sfx_boom(1); gv_sfx_fall(1, 88200); }
         else if (j->valueint == 3) gv_sfx_ping(1, 93, 0);
         else if (j->valueint == 4) gv_sfx_ping(1, 93, 1);
+    }
+    // remote: one drum cell of the pattern playing, [row, step, accent]: a click toggles the step, an accent click
+    // toggles its accent (on a rest: a step with an accent). One whole word a row, as the grid page writes it.
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "cell")) && cJSON_IsArray(j) && cJSON_GetArraySize(j) == 3) {
+        const cJSON *a = cJSON_GetArrayItem(j, 0), *b = cJSON_GetArrayItem(j, 1), *c = cJSON_GetArrayItem(j, 2);
+        if (cJSON_IsNumber(a) && cJSON_IsNumber(b) && cJSON_IsNumber(c) && a->valueint >= 0 && a->valueint < BT_TRACKS && b->valueint >= 0 && b->valueint < 16) {
+            const int kit = bt.kit == BT_909, t = a->valueint; const uint16_t m = (uint16_t)(1u << b->valueint);
+            uint16_t on = bt.on[kit][t], ac = bt.acc[kit][t];
+            if (c->valueint) { if (on & m) ac ^= m; else { on |= m; ac |= m; } }
+            else { on ^= m; if (!(on & m)) ac &= (uint16_t)~m; }
+            bt.acc[kit][t] = (uint16_t)(ac & on); bt.on[kit][t] = on;
+            bt.redraw_seq++;
+        }
     }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "patcopy")) && cJSON_IsTrue(j)) gv_pat_copy();
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "patpaste")) && cJSON_IsTrue(j)) gv_pat_paste();
@@ -636,8 +672,8 @@ extern const machine_ui_t groove_menu_ui;
 static int gv_inputs(machine_input_t *o, int max)
 {
     int n = 0;
-    MI_ADD(mi("run / stop", 8));
-    MI_ADD(mi("new line", 9));
+    MI_ADD(mi("start / restart, hold = stop", 8));
+    MI_ADD(mi("new beat / new line (by page)", 9));
     return n;
 }
 

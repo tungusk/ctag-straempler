@@ -9,11 +9,12 @@
 
 enum { GV_F_DRUMS = 0, GV_F_ACID, GV_F_MIX };
 enum { GVM_DRUMS = 0, GVM_ACID, GVM_MASTER, GVM_PUMP, GVM_ACIDB, GVM_IN, GVM_N };   // ACID = 303 A; 303 B is last so the knob map and old presets keep their places
-//   // the mixer's faders (Pump = the master's PUMP pot)
+// the mixer's faders (Pump = the master's PUMP pot)
 // THE LINE INPUT IN THE MIX (Arlo 12-11): fader GVM_IN (0 = out of circuit), summed
 // before the master, through a gate: open, ducked by the kick, or opened by the
 // steps of a hat row or a 303 line
 enum { GV_IG_OPEN = 0, GV_IG_PUMP, GV_IG_CH, GV_IG_OH, GV_IG_A, GV_IG_B, GV_IG_N };
+enum { GV_OP_PASTE = 1, GV_OP_CLEAR = 2 };
 enum { GV_REC_OFF = 0, GV_REC_ARMED, GV_REC_ON, GV_REC_ENDING };
 #define GV_PATS 8
 #define GV_LOOPS 4
@@ -75,7 +76,10 @@ typedef struct {
     uint8_t arr_noloop;             // the arranger leaves the loops alone
     uint8_t loop_tape;              // loops are read at the clock's tempo, as tape (pitch follows); 0 = sliced at their own pitch
     volatile uint8_t dsrc;          // the playing pattern's drum source (gv_pat_t.dsrc)
-    char loop_want[GV_LOOPS][32];   // the loops a preset names
+    // asked for by the UI task, done by the audio task at the top of a block (the grids and lines are being
+    // sequenced: written from the UI they were heard half old, half new)
+    volatile uint8_t op;            // GV_OP_* bits
+    volatile int8_t bank_ask;       // a bank beat to load: -1 none, gv_bank_n() = a new random one
     int8_t pat_cur, pat_next;       // playing / asked for at the next bar line (-1 = none)
     uint8_t arr_fixed;              // 1 = the arranger repeats one record; 0 = each time round is a new TRACK with a new feel
     uint8_t arr_track;              // times round the arc (0 = the record as written)
@@ -130,12 +134,12 @@ typedef struct {
 extern groove_state_t gv;
 #define GV_DSRC() (gv.arr_dsrc ? gv.arr_dsrc : gv.dsrc)     // what the drums are right now
 
-void gv_new_beat(void);
+void gv_new_beat(void);          // AUDIO TASK (the UI asks with gv_bank_ask(gv_bank_n()))
 void gv_rec_toggle(void);        // the hub's Record row (UI task)
 void gv_pat_block(void);
 void gv_pat_tag(void);
-// the arranger's punctuation (groove_sfx.c)
 void gv_pat_start(void);
+// the arranger's punctuation (groove_sfx.c)
 void gv_sfx_init(void);
 void gv_sfx_tempo(int step_frames);
 void gv_sfx_riser(int frames);                    // noise climbing for this long, then cut
@@ -166,7 +170,8 @@ void gv_pat_load(const cJSON *node);
 void gv_pat_adj(int dir);
 int  gv_bank_n(void);
 int  gv_bank_find(const char *name);              // beats in the bank
-void gv_bank_load(int i);          // a bank beat into the playing pattern's drums (both kits)
+void gv_bank_load(int i);          // a bank beat into the playing pattern's drums (both kits). AUDIO TASK
+void gv_bank_ask(int i);           // the same, asked for from the UI task; gv_bank_n() = a new random beat
 void gv_bank_adj(int dir);         // the drum page's beat tag: through the bank, then Random (each turn a new one)
 void gv_bank_tag(void);
 void gv_pat_copy(void);

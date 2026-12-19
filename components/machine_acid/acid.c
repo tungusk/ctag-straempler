@@ -32,6 +32,7 @@ static void ac_generate(int v, bool reseed)
     tb3po_generate(&ac.line[v]);
 }
 
+static void acid_stop(void);
 static esp_err_t acid_start(void)
 {
     memset(&ac, 0, sizeof(ac));
@@ -39,7 +40,7 @@ static esp_err_t acid_start(void)
         // 8BIT: a bare MALLOC_CAP_INTERNAL can hand back IRAM
         ac.v[v] = heap_caps_malloc(sizeof(bass303_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         if (!ac.v[v]) ac.v[v] = heap_caps_malloc(sizeof(bass303_t), MALLOC_CAP_SPIRAM);
-        if (!ac.v[v]) { ESP_LOGE(TAG, "no RAM for voice %d", v); return ESP_ERR_NO_MEM; }
+        if (!ac.v[v]) { ESP_LOGE(TAG, "no RAM for voice %d", v); acid_stop(); return ESP_ERR_NO_MEM; }   // (acid_stop: what was taken so far goes back)
         bass303_init(ac.v[v]);
         for (int i = 0; i < AC_POTS && i < bass303_nparams(); i++)
             ac.pot[v][i] = ac.applied[v][i] = (uint8_t)bass303_get(ac.v[v], i);
@@ -52,7 +53,7 @@ static esp_err_t acid_start(void)
     // the pads (pad.h): a line's other voice. Internal RAM for the delay lines if there is room.
     ac.pad = heap_caps_malloc(sizeof(pad_t) * AC_VOICES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!ac.pad) ac.pad = heap_caps_malloc(sizeof(pad_t) * AC_VOICES, MALLOC_CAP_SPIRAM);
-    if (!ac.pad) { ESP_LOGE(TAG, "no RAM for the pads"); return ESP_ERR_NO_MEM; }
+    if (!ac.pad) { ESP_LOGE(TAG, "no RAM for the pads"); acid_stop(); return ESP_ERR_NO_MEM; }
     for (int v = 0; v < AC_VOICES; v++) { pad_init(&ac.pad[v]); ac.pbars[v] = 4; ac.penv[v][0] = 70; ac.penv[v][1] = 90; }
     ac.mute[1] = true;                         // one line to start with; B is a Setup row away
     ac.run = true;

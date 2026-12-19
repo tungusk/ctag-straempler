@@ -4,6 +4,7 @@
 // kick, snare and hat levels per step, a density threshold turns levels into
 // hits, and the loudest become accents.
 #include <string.h>
+#include <stdio.h>
 #include "machine.h"
 #include "machine_beats.h"
 #include "beats_priv.h"
@@ -32,16 +33,15 @@ static int track_named(int kit, const char *name)
     return -1;
 }
 
-// audio task or UI task: writes whole uint16 rows, as the grid editor does
+// audio task. A new beat is the whole beat, as a bank beat is: every row, both kits (it wrote five rows of the
+// playing kit, so the last beat's toms and percussion played on under it and the other kit kept the old beat)
 void gv_new_beat(void)
 {
     s_rng ^= gv.blocks * 2654435761u + 1u;
     const int kit = bt.kit == BT_909 ? BT_909 : BT_808;
     const uint32_t x = rnd() & 255u, y = rnd() & 255u;
     const bool clap = (rnd() & 3u) == 0;                 // one beat in four backs on the clap
-    const int bd = track_named(kit, "BD"), sd = track_named(kit, "SD"), cp = track_named(kit, "CP");
-    const int ch = track_named(kit, "CH"), oh = track_named(kit, "OH");
-    if (bd < 0 || sd < 0 || ch < 0) return;
+    const int cp = track_named(kit, "CP"), oh = track_named(kit, "OH");
     // density 0..100 -> how far down the map's levels count as hits (50 = Grids at noon)
     static const uint8_t k_fill[3] = { 120, 96, 150 };
     uint32_t fill[3];
@@ -59,8 +59,18 @@ void gv_new_beat(void)
             else             { on[3] |= m; if (a) acc[3] |= m; }
         }
     }
-    const int trk[5] = { bd, sd, cp, ch, oh };
-    for (int k = 0; k < 5; k++) if (trk[k] >= 0) { bt.on[kit][trk[k]] = on[k]; bt.acc[kit][trk[k]] = acc[k]; }
+    static const char *const k_nm[5] = { "BD", "SD", "CP", "CH", "OH" };
+    for (int kk = 0; kk < BT_KITS && kk < 2; kk++) {
+        uint16_t o2[BT_TRACKS] = {0}, a2[BT_TRACKS] = {0};
+        for (int k = 0; k < 5; k++) {
+            int t = track_named(kk, k_nm[k]);
+            if (t < 0 && k == 2) t = track_named(kk, "SD");          // a kit without a clap: the snare takes it
+            if (t >= 0) { o2[t] |= on[k]; a2[t] |= acc[k]; }
+        }
+        memcpy(bt.on[kk], o2, sizeof(o2)); memcpy(bt.acc[kk], a2, sizeof(a2));
+    }
+    gv.bank_cur = (int8_t)gv_bank_n();
+    gv_bank_tag();
     bt.redraw_seq++;
     if (!gv.arr_auto) machine_state_dirty();
 }
@@ -149,10 +159,10 @@ void gv_bank_load(int i)
     if (!gv.arr_auto) machine_state_dirty();
 }
 
+// UI task: ask; the audio task loads it at the top of its next block (gv_pat_block)
+void gv_bank_ask(int i) { gv.bank_ask = (int8_t)(i < 0 ? 0 : i > GV_BANK_N ? GV_BANK_N : i); }
 void gv_bank_adj(int dir)
 {
-    int i = gv.bank_cur + dir;
-    if (i < 0) i = 0;
-    if (i >= GV_BANK_N) { gv.bank_cur = (int8_t)GV_BANK_N; gv_new_beat(); gv_bank_tag(); return; }   // past the end: a fresh one each turn
-    gv_bank_load(i);
+    const int at = gv.bank_ask >= 0 ? gv.bank_ask : gv.bank_cur;      // (a fast turn: from the one already asked for)
+    gv_bank_ask(at + dir);                                           // past the end: a fresh random one each turn
 }

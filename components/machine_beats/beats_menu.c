@@ -322,7 +322,7 @@ static void btfx_rebuild(void)
 {
     s_fx_n = fxrack_menu_rows(&bt_rk, s_cur_slot, s_fx_items, s_fx_param);
     bt_fx.n = s_fx_n;
-    bt_fx.title = s_cur_slot == 0 ? "Beats FX1" : "Beats FX2";
+    bt_fx.title = bt.host_pat_adj ? (s_cur_slot == 0 ? "Drum FX1" : "Drum FX2") : (s_cur_slot == 0 ? "Beats FX1" : "Beats FX2");
     if (bt_fx.sel >= s_fx_n) bt_fx.sel = s_fx_n - 1;
     if (bt_fx.sel < 0) bt_fx.sel = 0;
 }
@@ -368,7 +368,10 @@ static setup_menu_t bt_setup = {
 static int beats_setup_handler(int it_id, int event, void *ev_data)
 {
     (void)it_id; (void)ev_data;
-    if (event == EV_ENTERED_MENU) bt.focus_seq++;
+    if (event == EV_ENTERED_MENU) {
+        bt.focus_seq++;
+        if (bt.host_pat_adj) { bt_setup.title = "Drum Setup"; bt_setup.aff_label = "Groove"; bt_setup.aff_target = M_GROOVE_HUB; }   // hosted: named as the hub names it, and back to the hub
+    }
     return setup_menu_event(&bt_setup, event);
 }
 
