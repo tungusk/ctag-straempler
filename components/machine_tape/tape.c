@@ -345,38 +345,36 @@ static void tp_fit_request(void)
 // keep PLAYING so you immediately hear it back; an overdub just disarms record.
 // A finalized take is stable (playing, not being overwritten), so auto-save it
 // now — no race, and re-recording/erasing later needs no save-before-overwrite.
+// THE ONE PLACE A FRESH TAKE ENDS: `len` frames long, the head left at `pos`.
+// The four ways to end one (press, tape full, a frame-counted bar, a clock-
+// counted bar, TR1) each used to carry their own copy of this.
+static void tp_take_done(uint32_t len, double pos)
+{
+    tp.recording = false; tp.rec_extend = false;
+    tp.rec_stop_target = 0; tp.rec_target_b = 0.0f;
+    tp.len = len;
+    tp.in_pt = 0; tp.out_pt = len;       // crop = the whole take
+    tp.pos = pos;
+    tp_fit_request();
+    tape_stash_and_save();               // persist the finished take (async, stable buffer)
+}
 static void tape_rec_stop(void)
 {
-    tp.recording = false;
+    if (tp.rec_extend) { tp_take_done(tp.len, 0.0); return; }
+    tp.recording = false;                // an overdub: just disarm
     tp.rec_stop_target = 0;
     tp.rec_target_b = 0.0f;
-    if (tp.rec_extend) {
-        tp.in_pt = 0;
-        tp.out_pt = tp.len;
-        tp.pos = 0.0;
-        tp.rec_extend = false;
-        tp_fit_request();
-        tape_stash_and_save();           // persist the finished take (async, stable buffer)
-        return;
-    }
-    tp.rec_extend = false;
 }
 
 // finalize a fresh take at a specific (beat/bar-quantized) length; loop [0,out).
 static void tape_rec_stop_at(uint32_t out_len)
 {
-    tp.recording = false; tp.rec_extend = false; tp.rec_stop_target = 0;
-    tp.rec_target_b = 0.0f;
     if (out_len < 1) out_len = 1;
     // as tape_rec_stop_locked: the take IS the phrase (what a late press
     // recorded past the boundary is dropped) and playback carries on from
     // however far past the boundary we are, not from zero
     double over = tp.pos - (double)out_len;
-    tp.len = out_len;
-    tp.in_pt = 0; tp.out_pt = out_len;
-    tp.pos = (over > 0.0 && over < (double)out_len) ? over : 0.0;
-    tp_fit_request();
-    tape_stash_and_save();
+    tp_take_done(out_len, (over > 0.0 && over < (double)out_len) ? over : 0.0);
 }
 
 // Clock Lock on = a fresh take ends on a bar (the old Rec Quant row, fixed at
@@ -405,19 +403,14 @@ static void tape_rec_stop_locked(float n, double e, float bf)
     double outlen = tp.pos - over;
     if (outlen < 64.0 || over < 0.0) { tape_rec_stop(); return; }
     uint32_t ol = (uint32_t)(outlen + 0.5);
-    tp.recording = false; tp.rec_extend = false; tp.rec_stop_target = 0; tp.rec_target_b = 0.0f;
     // the take IS the phrase: what was recorded past the boundary (a late press)
     // is dropped, so the saved file — and the take reloaded from it — is a whole
     // number of beats and loops in time by itself
-    tp.len = ol;
-    tp.in_pt = 0; tp.out_pt = ol;
     tp.tape_bf = (float)(outlen / (double)n);
     tp.stamp_src = TPST_TAKE;                        // stamped by the clock, not guessed
     tp.tape_g0 = (float)fmod(tp.rec_b0, 4.0);
-    tp.pos = fmod(over, outlen);
     tp.speed = 1.0f;
-    tp_fit_request();
-    tape_stash_and_save();
+    tp_take_done(ol, fmod(over, outlen));
 }
 
 // user asked to stop recording. A fresh take with quantize on keeps rolling to
@@ -658,61 +651,25 @@ static inline float tp_noon(float x, float dz, float full)
     return 0.0f;
 }
 
-static void tape_process(int32_t out[MACHINE_BLOCK],
-                         const int32_t in[MACHINE_BLOCK],
-                         const machine_io_t *io)
+// ---- the stages of one audio block (tape_process calls them in this order) ------
+// What the control read hands to the scrub and Length stages.
+typedef struct {
+    bool grid;                         // the take has a beat and Clock Lock is on: both controls step in beats
+    bool qgate;                        // Loop Change: a new place or rung may land in this block
+    bool win_live;                     // the scrub knob has been moved
+    float win_k;                       // ... and where it points, 0..1
+    const int *cvm;                    // this block's conditioned CV readings
+} tp_ctl_t;
+static float s_tl;                     // the timeline head, as of the last block (the loop's own beat)
+static long  s_tlq = -1;               // the Loop Change cell it was in
+static long  s_lbias;                  // Length Left "before": the short loop sits this far from its point (<= 0)
+static bool  s_wjump;                  // the scrub point moved in this block
+
+// SCRUB: where the window sits (tp.mov_fr).
+static void tp_scrub_step(const tp_ctl_t *c)
 {
-
-    static cvmed_t med[8];
-    int cvm[8];
-    for (int k = 0; k < 8; k++) cvm[k] = cvmed_step(&med[k], io->cv[k]);
-
-    // The knobs (K5 speed / K6 scrub / K7 length / K8 filter) are ABSOLUTE
-    // entries of the CV matrix (tape_mtx_defaults). CV5..CV8 are knob+jack
-    // channels, so the CLOCK's channel must never take over a destination —
-    // clocking the module the documented way once slammed Drive with the pulse
-    // train and churned the autosave per pulse (2026-07-25); cvmtx holds any
-    // entry on skip_src. Drive is Setup-only.
-    { int cs = clock_core_src(); tp.mtx.skip_src = (cs >= 0 && cs <= 7) ? (int8_t)cs : -1; }
-
-    // CV matrix: one value per destination per block, from the same
-    // conditioned snapshot the knobs use. Written before the card branch so
-    // Level/Cutoff modulation reaches the card-record path too.
-    cvmtx_track(&tp.mtx, cvm);
-    float kk;   // ABSOLUTE entries: the source REPLACES the base once moved (old knob curves)
-    bool win_live = cvmtx_abs(&tp.mtx, TPM_WIN, &kk);
-    float win_k = kk;
-    // THE SCRUB KNOB RUNS END TO END: full left = the start of the tape, full
-    // right = its end, so the travel reads like the waveform. (The "noon = start"
-    // choice and its Setup row went 12-19.)
-    if (win_live) tp.win_move = kk * 0.999f;   // (free tapes)
-    if (cvmtx_abs(&tp.mtx, TPM_CUT, &kk)) tp.dj_k = kk;   // around noon: low-pass left, high-pass right
-    if (cvmtx_abs(&tp.mtx, TPM_RES, &kk)) tp.res01    = kk;
-    if (cvmtx_abs(&tp.mtx, TPM_SPD, &kk)) tp.spd_k    = kk;                       // noon = straight
-    // offset reads; an ABS source on a dest with no absolute meaning (crop
-    // points, level, FX rows) acts as a bipolar knob around centre
-    #define TP_MX(d) (cvmtx_abs(&tp.mtx, (d), &kk) ? (kk - 0.5f) * 2.0f : cvmtx_val(&tp.mtx, cvm, (d)))
-    tp.mx_in  = TP_MX(TPM_IN);
-    tp.mx_out = TP_MX(TPM_OUT);
-    tp.mx_win = cvmtx_val(&tp.mtx, cvm, TPM_WIN);   // ABS Window is win_move above
-    tp.mx_lvl = TP_MX(TPM_LVL);
-    tp.mx_cut = cvmtx_val(&tp.mtx, cvm, TPM_CUT);   // ABS Cutoff is the base above
-    // A tape with a tempo puts both loop controls on its beats (the Deck's
-    // rules, quant.h): an index held with hysteresis, adopted once it has
-    // stood for a few blocks so an ADC spike cannot move the loop.
-    bool grid = tp.sync && tp.tape_bf > 0.0f && tp.len;
-    static float s_tl;                 // the timeline head, as of the last block (the loop's own beat)
-    static long  s_tlq = -1;
-    static long  s_lbias;              // Length Left "before": the short loop sits this far from its point (<= 0)
-    static bool  s_wjump;              // the scrub point moved in this block
-    // LOOP CHANGE (Setup): a new scrub place or Length rung can wait for the
-    // loop's next sixteenth or beat, so a knob or an LFO moves it in time
-    bool qgate = true;
-    if (grid && tp.loop_q != TLQ_NOW && tp.playing) {
-        float q = tp.loop_q == TLQ_BEAT ? tp.tape_bf : tp.tape_bf * 0.25f;
-        long c = (long)floorf((s_tl - (float)tp.in_pt) / q);
-        qgate = c != s_tlq; s_tlq = c;
-    } else s_tlq = -1;
+    const bool grid = c->grid, qgate = c->qgate, win_live = c->win_live;
+    const float win_k = c->win_k;
     {   // WINDOW. A free tape: Scrub slides the window either way from home, any
         // amount. On the grid Scrub is ABSOLUTE across the tape once it has moved
         // (the Deck's rule): full left = the start of the tape, full right = the
@@ -745,7 +702,10 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             if (nb < 1) nb = 1;
             long mov = 0;
             if (win_live && (s_wlive || qgate)) {                // (the first move waits for Loop Change too)
-                ksm += (win_k - ksm) * 0.25f;                    // a few blocks of smoothing ahead of the bins
+                // a few blocks of smoothing ahead of the bins. The first move starts AT
+                // the knob: until then win_k was never written (the knob was not live),
+                // so the smoothing began from whatever was on the stack
+                if (!s_wlive) ksm = win_k; else ksm += (win_k - ksm) * 0.25f;
                 // (walking: a new step size re-deals the knob's places WITHOUT moving the loop)
                 static float pstep = 0.0f;
                 const bool redeal = s_wlive && walk && stepf != pstep;
@@ -784,6 +744,15 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             // scrubbed back before it)
             tp.mov_fr = (long)((tp.win_move + tp.mx_win) * (float)tp.len) - (win_live ? (long)tp.in_pt : 0); }
     }
+}
+
+// LENGTH: the short loop inside the window (tp.len_fr, tp.len_off), and where
+// the playhead goes when the loop changes under it.
+static void tp_length_step(const tp_ctl_t *c)
+{
+    const bool grid = c->grid, qgate = c->qgate, win_live = c->win_live;
+    const int *cvm = c->cvm;
+    float kk;
     {   // LENGTH: the whole travel shortens, top of the range = the loop as
         // cropped. On the grid it is a ladder in BEATS (1/16 beat, doubling; it
         // ran down to 1/64, about 8 ms at 120, which is a buzz and not a loop,
@@ -915,19 +884,11 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             }
         }
     }
-    float mx_spd = cvmtx_val(&tp.mtx, cvm, TPM_SPD); // an offset source: +-1 = an octave either way
-    // FX param modulation: hand the rack its per-slot offsets (applied inside
-    // fxrack_process around each stage; base values stay menu/preset-clean)
-    tp_rk.cv1[0] = TP_MX(TPM_FX1A);
-    tp_rk.cv2[0] = TP_MX(TPM_FX1B);
-    tp_rk.cv1[1] = TP_MX(TPM_FX2A);
-    tp_rk.cv2[1] = TP_MX(TPM_FX2B);
-    tp_rk.cv_rv  = TP_MX(TPM_RVMX);
-    #undef TP_MX
+}
 
-    tp_meter(in, MACHINE_BLOCK / 2);
-    if (tp.rec_dest == TPD_CARD) { tape_card_process(out, in, io); return; }
-
+// TRANSPORT: what TR1 and TR2 do in this block.
+static void tp_transport(const machine_io_t *io)
+{
     // A load streams into the SAME bank for seconds and only checked "stopped"
     // when it began: a TR2 take mid-load recorded into it, then the load set len
     // and take_dirty=false over the take (code review 11.4). The transport holds
@@ -966,13 +927,8 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                 if (!s_ovr_out) s_ovr_out = TP_OVR_N;
                 s_ovr_stop = true;
             } else {
-                if (tp.recording) {                // stopping a fresh take: finalize + save
-                    tp.in_pt = 0; tp.out_pt = tp.len; tp.rec_extend = false;
-                    tp_fit_request();
-                    tape_stash_and_save();
-                }
-                tp.playing = false; tp.recording = false; tp.rec_stop_target = 0;   // cancel any pending beat-stop
-                tp.rec_target_b = 0.0f;
+                if (tp.recording) tp_take_done(tp.len, tp.pos);   // stopping a fresh take: finalize + save (and cancel any pending bar-stop)
+                tp.playing = false;
             }
         }
         else if (tp.len) {                         // (a blank tape has nothing to play: TR1 used to "play" it, which only muted the monitor)
@@ -1030,11 +986,15 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         }
     }
 
-    uint32_t ein = 0, eout = 0;
-    tape_eff_window(&ein, &eout);
+}
 
-    // ---- clock lock, once per block ---------------------------------------------
+// SPEED: clock lock and the Speed knob. Also ends a fresh take that was rolling
+// to its bar, and starts a cued play on its bar line. Returns frames of tape
+// per output frame for this block.
+static double tp_speed_step(float mx_spd, uint32_t ein, uint32_t eout)
+{
     double spd = 1.0;
+    // ---- clock lock, once per block ---------------------------------------------
     {
         double cb = 0.0; float cbf = 0.0f;
         bool clk = tp_clock_beats(&cb, &cbf);
@@ -1117,6 +1077,82 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         tp.locked_now = held;
         tp.follow_now = tp.playing && !tp.rec_extend && tp.sync && tp.tape_bf > 0.0f && clk;
     }
+    return spd;
+}
+
+static void tape_process(int32_t out[MACHINE_BLOCK],
+                         const int32_t in[MACHINE_BLOCK],
+                         const machine_io_t *io)
+{
+
+    static cvmed_t med[8];
+    int cvm[8];
+    for (int k = 0; k < 8; k++) cvm[k] = cvmed_step(&med[k], io->cv[k]);
+
+    // The knobs (K5 speed / K6 scrub / K7 length / K8 filter) are ABSOLUTE
+    // entries of the CV matrix (tape_mtx_defaults). CV5..CV8 are knob+jack
+    // channels, so the CLOCK's channel must never take over a destination —
+    // clocking the module the documented way once slammed Drive with the pulse
+    // train and churned the autosave per pulse (2026-07-25); cvmtx holds any
+    // entry on skip_src. Drive is Setup-only.
+    { int cs = clock_core_src(); tp.mtx.skip_src = (cs >= 0 && cs <= 7) ? (int8_t)cs : -1; }
+
+    // CV matrix: one value per destination per block, from the same
+    // conditioned snapshot the knobs use. Written before the card branch so
+    // Level/Cutoff modulation reaches the card-record path too.
+    cvmtx_track(&tp.mtx, cvm);
+    float kk = 0.5f;   // ABSOLUTE entries: the source REPLACES the base once moved (old knob curves)
+    bool win_live = cvmtx_abs(&tp.mtx, TPM_WIN, &kk);
+    float win_k = kk;
+    // THE SCRUB KNOB RUNS END TO END: full left = the start of the tape, full
+    // right = its end, so the travel reads like the waveform. (The "noon = start"
+    // choice and its Setup row went 12-19.)
+    if (win_live) tp.win_move = kk * 0.999f;   // (free tapes)
+    if (cvmtx_abs(&tp.mtx, TPM_CUT, &kk)) tp.dj_k = kk;   // around noon: low-pass left, high-pass right
+    if (cvmtx_abs(&tp.mtx, TPM_RES, &kk)) tp.res01    = kk;
+    if (cvmtx_abs(&tp.mtx, TPM_SPD, &kk)) tp.spd_k    = kk;                       // noon = straight
+    // offset reads; an ABS source on a dest with no absolute meaning (crop
+    // points, level, FX rows) acts as a bipolar knob around centre
+    #define TP_MX(d) (cvmtx_abs(&tp.mtx, (d), &kk) ? (kk - 0.5f) * 2.0f : cvmtx_val(&tp.mtx, cvm, (d)))
+    tp.mx_in  = TP_MX(TPM_IN);
+    tp.mx_out = TP_MX(TPM_OUT);
+    tp.mx_win = cvmtx_val(&tp.mtx, cvm, TPM_WIN);   // ABS Window is win_move above
+    tp.mx_lvl = TP_MX(TPM_LVL);
+    tp.mx_cut = cvmtx_val(&tp.mtx, cvm, TPM_CUT);   // ABS Cutoff is the base above
+    // A tape with a tempo puts both loop controls on its beats (the Deck's
+    // rules, quant.h): an index held with hysteresis, adopted once it has
+    // stood for a few blocks so an ADC spike cannot move the loop.
+    bool grid = tp.sync && tp.tape_bf > 0.0f && tp.len;
+    // LOOP CHANGE (Setup): a new scrub place or Length rung can wait for the
+    // loop's next sixteenth or beat, so a knob or an LFO moves it in time
+    bool qgate = true;
+    if (grid && tp.loop_q != TLQ_NOW && tp.playing) {
+        float q = tp.loop_q == TLQ_BEAT ? tp.tape_bf : tp.tape_bf * 0.25f;
+        long c = (long)floorf((s_tl - (float)tp.in_pt) / q);
+        qgate = c != s_tlq; s_tlq = c;
+    } else s_tlq = -1;
+    const tp_ctl_t ctl = { .grid = grid, .qgate = qgate, .win_live = win_live, .win_k = win_k, .cvm = cvm };
+    tp_scrub_step(&ctl);
+    tp_length_step(&ctl);
+    float mx_spd = cvmtx_val(&tp.mtx, cvm, TPM_SPD); // an offset source: +-1 = an octave either way
+    // FX param modulation: hand the rack its per-slot offsets (applied inside
+    // fxrack_process around each stage; base values stay menu/preset-clean)
+    tp_rk.cv1[0] = TP_MX(TPM_FX1A);
+    tp_rk.cv2[0] = TP_MX(TPM_FX1B);
+    tp_rk.cv1[1] = TP_MX(TPM_FX2A);
+    tp_rk.cv2[1] = TP_MX(TPM_FX2B);
+    tp_rk.cv_rv  = TP_MX(TPM_RVMX);
+    #undef TP_MX
+
+    tp_meter(in, MACHINE_BLOCK / 2);
+    if (tp.rec_dest == TPD_CARD) { tape_card_process(out, in, io); return; }
+
+    tp_transport(io);
+
+    uint32_t ein = 0, eout = 0;
+    tape_eff_window(&ein, &eout);
+
+    double spd = tp_speed_step(mx_spd, ein, eout);   // clock lock and the Speed knob, once per block
     tape_eff_window(&ein, &eout);                    // a take finalized just above moved the window
     bool empty_rec = tp.rec_extend;                  // a fresh take is filling the tape (read once: it holds for the whole block)
 

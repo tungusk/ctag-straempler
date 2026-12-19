@@ -217,3 +217,27 @@ Section 3 decisions (Arlo 12-19), built the same day:
 - 5 done: Copy, Cut, Paste and the clipboard are out of Tape.
 Setup is 32 rows (was 44), grouped: playing, clock and grid, sound, recording, patching, the tape.
 Rows keep fixed ids behind an order table (`TAPE_ROW`), so `/remote/setup?i=` now counts in shown order.
+
+## Status, 2026-12-19 evening ("do them all")
+
+Done, flashed to .85, pushed:
+- Setup is 22 rows: TR1 Mode, Loop Feel, Clock Lock / Clock In, Internal BPM, Tape Beats, Find Tempo /
+  FX1-3, Filter Reso, Input Drive, Output Level / Record From, Input Monitor, TR2 Mode (tap, hold),
+  Record To / CV Matrix, Fit CV Range / Tape Size, Channels, Clear Tape. Gone: the rows the Live page
+  already has, Crop Beats, Scrub Knob (end to end, fixed), Overdub and Dub Keep (preset `ovm` still works).
+- Tape Size and Channels ask before wiping a take. TR1 on a blank tape does nothing. Long-press on an FX
+  cell opens that slot's page. Length floors at 1/16 beat. Speed keeps its three places without a clock.
+  A free tape scrubs from the tape start. "TO BAR" while a take rolls to its bar; knob values are dim
+  until the knob is moved. The readout under the waveform shows the loop as it plays. TR labels follow
+  the gate picks.
+- Fixes: the loop heard under a mix overdub skipped the declicker, so its seam clicked (this was the
+  "mix seam" residue). The filter coefficient ramps across the block. The scrub knob's first move
+  started its smoothing from an uninitialised value.
+- Cleanup: `tape_process` 750 -> 385 lines (stages `tp_scrub_step`, `tp_length_step`, `tp_transport`,
+  `tp_speed_step`); one take-finalize function (`tp_take_done`).
+- Tests: hostsim `tape_regress/run.sh` (eight renders with md5 reference, click checks for the overdub
+  stop, the record limit and the mix seam). The split was proven neutral: same md5s with and without it.
+
+Left: Fit CV Range is still a Setup row (moving it means changing the shared matrix page); R4, R5;
+the per-block cost items; the Setup table onto ptab; the one-pixel cosmetics.
+To listen to: scrub at full Length shortening the loop from the front; the 1/16-beat Length floor.
