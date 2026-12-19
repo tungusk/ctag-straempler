@@ -673,12 +673,10 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     float kk;   // ABSOLUTE entries: the source REPLACES the base once moved (old knob curves)
     bool win_live = cvmtx_abs(&tp.mtx, TPM_WIN, &kk);
     float win_k = kk;
-    // SCRUB KNOB (Setup, 12-18): END TO END by default, full left = the start of
-    // the tape and full right = its end, so the travel reads like the waveform.
-    // "noon = start" is the 12-16 convention: right of noon moves later, left
-    // of it wraps round from the end, and the knob's two ends meet mid-tape.
-    const bool sk_ends = tp.scrub_knob == TSK_ENDS;
-    if (win_live) tp.win_move = sk_ends ? kk * 0.999f : tp_noon((kk - 0.5f) * 2.0f, 0.08f, 1.0f);   // (free tapes)
+    // THE SCRUB KNOB RUNS END TO END: full left = the start of the tape, full
+    // right = its end, so the travel reads like the waveform. (The "noon = start"
+    // choice and its Setup row went 12-19.)
+    if (win_live) tp.win_move = kk * 0.999f;   // (free tapes)
     if (cvmtx_abs(&tp.mtx, TPM_CUT, &kk)) tp.dj_k = kk;   // around noon: low-pass left, high-pass right
     if (cvmtx_abs(&tp.mtx, TPM_RES, &kk)) tp.res01    = kk;
     if (cvmtx_abs(&tp.mtx, TPM_SPD, &kk)) tp.spd_k    = kk;                       // noon = straight
@@ -739,18 +737,11 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             long mov = 0;
             if (win_live && (s_wlive || qgate)) {                // (the first move waits for Loop Change too)
                 ksm += (win_k - ksm) * 0.25f;                    // a few blocks of smoothing ahead of the bins
-                // NOON IS HOME (the knob convention, 12-16): the place under the
-                // centre of the knob is the start of the tape, right of it moves
-                // later, left of it wraps round from the END (the last step, then
-                // back through the tail). The two ends of the knob meet in the
-                // middle of the tape, so every place is still there.
                 // (walking: a new step size re-deals the knob's places WITHOUT moving the loop)
                 static float pstep = 0.0f;
                 const bool redeal = s_wlive && walk && stepf != pstep;
                 pstep = stepf;
-                // (with a flat stretch at noon: home was one step wide, a few
-                // degrees on a long take, and could not be parked on)
-                int ni = quant_cell((sk_ends ? ksm * ((float)nb - 0.02f) - 0.49f : tp_noon(ksm - 0.5f, 0.04f, 0.5f) * (float)nb) + 4096.5f, (s_wlive && !redeal) ? widx + 4096 : -1, quant_hyst12(nb, 10, 40)) - 4096;
+                int ni = quant_cell(ksm * ((float)nb - 0.02f) - 0.49f + 4096.5f, (s_wlive && !redeal) ? widx + 4096 : -1, quant_hyst12(nb, 10, 40)) - 4096;
                 if (redeal) { widx = ni; wcand = 9999; wcnt = 0; }
                 // a Scrub move places a SHORT loop itself: the slice drops to the
                 // start of the step Scrub points at (it used to keep the offset it
@@ -778,10 +769,15 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                 if (ocell >= 0) mov += lrintf((float)(ocell - 4096) * stepf);
             } else ocell = -1;
             tp.mov_fr = mov;
-        } else { widx = -1; s_wlive = false; ocell = -1; ksm = win_k; tp.mov_fr = (long)((tp.win_move + tp.mx_win) * (float)tp.len); }
+        } else { widx = -1; s_wlive = false; ocell = -1; ksm = win_k; 
+            // a free tape, end to end: full left is the START OF THE TAPE, as on
+            // the grid (it was the crop's IN point, so a cropped tape could not be
+            // scrubbed back before it)
+            tp.mov_fr = (long)((tp.win_move + tp.mx_win) * (float)tp.len) - (win_live ? (long)tp.in_pt : 0); }
     }
     {   // LENGTH: the whole travel shortens, top of the range = the loop as
-        // cropped. On the grid it is a ladder in BEATS (1/64 beat, doubling,
+        // cropped. On the grid it is a ladder in BEATS (1/16 beat, doubling; it
+        // ran down to 1/64, about 8 ms at 120, which is a buzz and not a loop,
         // up to the last rung shorter than the window, then the full window),
         // so every rung is a musical length whatever the loop's own length. A
         // free tape sweeps smoothly down to 1/256 of the loop.
@@ -805,14 +801,14 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         long bi = 0, bw = 0, bover = 0, nl = 0;
         if (tp.len) tp_base_window(&bi, &bw, &bover);
         if (grid) {
-            float u = tp.tape_bf / 64.0f;
+            float u = tp.tape_bf / 16.0f;
             int n = 0;                                   // rungs shorter than the window
             // counted against the loop AS CROPPED, not the shifted window: Scrub
             // near the end of the tape squeezes the window, and that must not
             // re-deal the rungs under a knob that has not moved
             long w0 = tp.out_pt > tp.in_pt ? (long)(tp.out_pt - tp.in_pt) : (long)tp.len;
             while (n < 16 && u * (float)(1 << n) < (float)w0 - 32.0f) n++;
-            int no = 0;                                  // odd rungs: 3 * 2^m sixty-fourths of a beat
+            int no = 0;                                  // odd rungs: 3 * 2^m sixteenths of a beat
             while (no < 16 && u * 3.0f * (float)(1 << no) < (float)w0 - 32.0f) no++;
             const bool odd = tp.len_left == TLL_ODD;     // Setup Length Left: else the left side has the even rungs too
             if (!odd) no = n;
@@ -970,7 +966,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                 tp.rec_target_b = 0.0f;
             }
         }
-        else if (tp.len || tp.rec_src == TPS_INPUT) {
+        else if (tp.len) {                         // (a blank tape has nothing to play: TR1 used to "play" it, which only muted the monitor)
             uint32_t ein, eout; tape_eff_window(&ein, &eout);
             double b; float bf;
             // a stamped loop under a locked clock comes in ON ITS BAR LINE: wait
@@ -1070,7 +1066,9 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             static int8_t step;                               // -1 half, 0 straight, +1 double
             float k = tp_clampf(tp.spd_k + 0.5f * mx_spd, 0.0f, 1.0f);
             float tgt;
-            if (follow) {
+            // (the three places stay while the clock is away: the knob must not
+            // turn into a varispeed under the hand because a cable came out)
+            if (follow || (tp.sync && tp.tape_bf > 0.0f && tp.len)) {
                 if (step == 0) { if (k < 0.20f) step = -1; else if (k > 0.80f) step = 1; }
                 else if (step < 0) { if (k > 0.28f) step = (k > 0.80f) ? 1 : 0; }
                 else               { if (k < 0.72f) step = (k < 0.20f) ? -1 : 0; }
@@ -1214,6 +1212,17 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         else if (on_tape)                                 { src = tl; srcr = tr; }
         else if (!tp.playing && tp.monitor)               { src = in_l; srcr = in_r; }
         mixm[f] = mixod; tmon[f] = tl * 32767.0f; tmonr[f] = tr * 32767.0f;
+        // the loop heard under a MIX overdub does not pass the source declicker
+        // (the input does), so its seam, or any jump of the head, was heard raw
+        { static tp_dk_t dm, dmr; static uint32_t mlp; static bool mwas;
+          if (mixod) {
+              if (!mwas) { dm.n = 0; dmr.n = 0; }
+              bool mc = mwas && (p < mlp || p > mlp + 5);
+              tmon[f] = tp_dk(&dm, tmon[f], mc);
+              if (st) tmonr[f] = tp_dk(&dmr, tmonr[f], mc);
+              mlp = p;
+          }
+          mwas = mixod; }
         if (s_xf_n) {
             if (on_tape && !(tp.recording && tp.rec_src == TPS_INPUT) && s_xf_pos >= 0.0 && s_xf_pos < (double)tp.len) {
                 float x = (float)s_xf_n * (1.0f / TP_XF_N);
@@ -1785,16 +1794,6 @@ void tape_set_feel(int feel)
     tp.len_left = F[feel][3]; tp.loop_q = F[feel][4];
 }
 
-void tape_crop_beats(int beats)
-{
-    if (tp.len == 0) return;
-    uint32_t b = tape_grid_frames();
-    if (b < 64) return;                           // no stamp and Clock Src OFF: no grid (review #101)
-    uint64_t o = (uint64_t)tp.in_pt + (uint64_t)b * (uint32_t)beats;
-    tp.out_pt = o > tp.len ? tp.len : (uint32_t)o;
-    crop_clamp();
-}
-
 // ---- save take -> pool take (background job) -----------------------------------
 // Writes frames [save_a, save_b) as usr/<id>.WAV. Manual "Save Crop" and the
 // auto-save both stage save_a/save_b/save_crop then spawn this.
@@ -2328,7 +2327,6 @@ static cJSON *tape_preset_save(void)
     cJSON_AddBoolToObject(o, "st", tp.stereo);
     cJSON_AddBoolToObject(o, "ovm", tp.ovr_mix);
     cJSON_AddNumberToObject(o, "ovk", tp.ovr_keep);
-    cJSON_AddNumberToObject(o, "skn", tp.scrub_knob);
     cJSON_AddNumberToObject(o, "feel", tp.feel);
     cJSON_AddNumberToObject(o, "ptr", tp.tr_play);
     cJSON_AddNumberToObject(o, "rtr", tp.tr_rec);
@@ -2360,7 +2358,6 @@ static void tape_preset_load(const cJSON *node)
     if (!node) return;
     cJSON *j;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "ovm")) && cJSON_IsBool(j)) tp.ovr_mix = cJSON_IsTrue(j);
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "skn")) && cJSON_IsNumber(j)) tp.scrub_knob = (int8_t)tp_clampi(j->valueint, 0, TSK_N - 1);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "feel")) && cJSON_IsNumber(j)) tape_set_feel(j->valueint);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "ovk")) && cJSON_IsNumber(j)) tp.ovr_keep = tp_clampf((float)j->valuedouble, 0.5f, 1.0f);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "st")) && cJSON_IsBool(j)) tape_set_stereo(cJSON_IsTrue(j));
