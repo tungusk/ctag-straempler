@@ -1070,6 +1070,7 @@ static const setup_item_t tape_setup_items[] = {
     {"Loop Change", ST_TOGGLE},  // 40: now / on the 16th / on the beat
     {"Fit CV Range", ST_ACTION}, // 41: learn what each patched control sweeps, so it covers its whole destination
     {"Loop Feel",   ST_TOGGLE},  // 42: rows 36-40 set together: classic / beat repeat / DJ loops / chop (custom = none of them)
+    {"Scrub Knob",  ST_TOGGLE},  // 43: end to end / noon = start
 };
 
 // Loop Feel: named settings of the five scrub/Length rules (step, head, from, left, change)
@@ -1171,6 +1172,7 @@ static void tape_val(int i, char *v, size_t n)
         case 40: snprintf(v, n, "%s", tp.loop_q == TLQ_16TH ? "on the 16th" : tp.loop_q == TLQ_BEAT ? "on the beat" : "now"); break;
         case 35: if (tp.ovr_mix) snprintf(v, n, "%d%%", (int)(tp.ovr_keep * 100.0f + 0.5f)); else snprintf(v, n, "- (mix only)"); break;
         case 32: snprintf(v, n, "%s", tp.play_trig == TPT_RETRIG ? "retrig" : tp.play_trig == TPT_GATE ? "gate" : "toggle"); break;
+        case 43: snprintf(v, n, "%s", tp.scrub_knob == TSK_NOON ? "noon = start" : "end to end"); break;
         case 42: { int i = tp_feel_now(); snprintf(v, n, "%s", i < 0 ? "custom" : tp_feel_name[i]); break; }
         case 41: {
             if (tp.mtx.learn) { snprintf(v, n, "move them, press"); break; }
@@ -1221,6 +1223,7 @@ static void tape_adj(int i, int dir)
         case 30: { int b = tape_loop_beats(); if (b || tp.len) tape_set_loop_beats((b ? b : 4) + dir); break; }
         case 33: tape_set_stereo(!tp.stereo); break;   // refuses while the tape rolls
         case 34: tp.ovr_mix = !tp.ovr_mix; break;
+        case 43: tp.scrub_knob = (int8_t)((tp.scrub_knob + 1) % TSK_N); break;
         case 42: {
             int i = tp_feel_now();
             i = i < 0 ? (dir > 0 ? 0 : TP_FEEL_N - 1) : (i + (dir > 0 ? 1 : TP_FEEL_N - 1)) % TP_FEEL_N;

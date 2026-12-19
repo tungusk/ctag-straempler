@@ -653,7 +653,12 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     float kk;   // ABSOLUTE entries: the source REPLACES the base once moved (old knob curves)
     bool win_live = cvmtx_abs(&tp.mtx, TPM_WIN, &kk);
     float win_k = kk;
-    if (win_live) tp.win_move = tp_noon((kk - 0.5f) * 2.0f, 0.08f, 1.0f);       // noon = home (free tapes)
+    // SCRUB KNOB (Setup, 12-18): END TO END by default, full left = the start of
+    // the tape and full right = its end, so the travel reads like the waveform.
+    // "noon = start" is the 12-16 convention: right of noon moves later, left
+    // of it wraps round from the end, and the knob's two ends meet mid-tape.
+    const bool sk_ends = tp.scrub_knob == TSK_ENDS;
+    if (win_live) tp.win_move = sk_ends ? kk * 0.999f : tp_noon((kk - 0.5f) * 2.0f, 0.08f, 1.0f);   // (free tapes)
     if (cvmtx_abs(&tp.mtx, TPM_CUT, &kk)) { tp.dj_k = kk; tp.cutoff = 30.0f * powf(533.0f, kk); }   // DJ: around noon; LP/BP/HP: 30 Hz .. 16 kHz
     if (cvmtx_abs(&tp.mtx, TPM_RES, &kk)) tp.res01    = kk;
     if (cvmtx_abs(&tp.mtx, TPM_SPD, &kk)) tp.spd_k    = kk;                       // noon = straight
@@ -725,7 +730,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                 pstep = stepf;
                 // (with a flat stretch at noon: home was one step wide, a few
                 // degrees on a long take, and could not be parked on)
-                int ni = quant_cell(tp_noon(ksm - 0.5f, 0.04f, 0.5f) * (float)nb + 4096.5f, (s_wlive && !redeal) ? widx + 4096 : -1, quant_hyst12(nb, 10, 40)) - 4096;
+                int ni = quant_cell((sk_ends ? ksm * ((float)nb - 0.02f) - 0.49f : tp_noon(ksm - 0.5f, 0.04f, 0.5f) * (float)nb) + 4096.5f, (s_wlive && !redeal) ? widx + 4096 : -1, quant_hyst12(nb, 10, 40)) - 4096;
                 if (redeal) { widx = ni; wcand = 9999; wcnt = 0; }
                 // a K5 move places a SHORT loop itself: the slice drops to the
                 // start of the step K5 points at (it used to keep the offset it
@@ -2309,6 +2314,7 @@ static cJSON *tape_preset_save(void)
     cJSON_AddBoolToObject(o, "st", tp.stereo);
     cJSON_AddBoolToObject(o, "ovm", tp.ovr_mix);
     cJSON_AddNumberToObject(o, "ovk", tp.ovr_keep);
+    cJSON_AddNumberToObject(o, "skn", tp.scrub_knob);
     cJSON_AddNumberToObject(o, "sst", tp.scrub_step);
     cJSON_AddNumberToObject(o, "shd", tp.scrub_head);
     cJSON_AddNumberToObject(o, "lfr", tp.len_from);
@@ -2346,6 +2352,7 @@ static void tape_preset_load(const cJSON *node)
     if (!node) return;
     cJSON *j;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "ovm")) && cJSON_IsBool(j)) tp.ovr_mix = cJSON_IsTrue(j);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "skn")) && cJSON_IsNumber(j)) tp.scrub_knob = (int8_t)tp_clampi(j->valueint, 0, TSK_N - 1);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "sst")) && cJSON_IsNumber(j)) tp.scrub_step = (int8_t)tp_clampi(j->valueint, 0, TSS_N - 1);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "shd")) && cJSON_IsNumber(j)) tp.scrub_head = (int8_t)tp_clampi(j->valueint, 0, TSH_N - 1);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "lfr")) && cJSON_IsNumber(j)) tp.len_from = (int8_t)tp_clampi(j->valueint, 0, TLF_N - 1);

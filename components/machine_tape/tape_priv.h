@@ -67,6 +67,7 @@ enum { TPS_INPUT = 0, TPS_TAPE };     // record source
 enum { TPT_TOGGLE = 0, TPT_RETRIG, TPT_GATE, TPT_N };
 // Setup: the rules of scrub and Length on a clock-stamped take (first = as it was)
 enum { TSS_BEATS = 0, TSS_LOOP, TSS_N };            // Scrub Step: the beat grid | one loop length a step
+enum { TSK_ENDS = 0, TSK_NOON, TSK_N };             // Scrub Knob: full left = the start, full right = the end | noon = the start, the ends meet mid-tape
 enum { TSH_KEEP = 0, TSH_RESTART, TSH_N };          // Scrub Head: keep its place in the loop | start the loop again
 enum { TLF_AUTO = 0, TLF_HEAD, TLF_START, TLF_N };  // Length From: scrub point once scrub has moved | the playhead | the loop start
 enum { TLL_ODD = 0, TLL_EVEN, TLL_BEFORE, TLL_N };  // Length Left: odd lengths | the same lengths | the same, ending at the point
@@ -162,6 +163,7 @@ typedef struct {
     // what the transport gate DOES (preset "ptm"): toggle play/stop (default), restart
     // from the window start on every hit, or play only while held
     int8_t   play_trig;               // TPT_TOGGLE | TPT_RETRIG | TPT_GATE
+    int8_t   scrub_knob;              // TSK_
     int8_t   scrub_step, scrub_head, len_from, len_left, loop_q;   // TSS_ / TSH_ / TLF_ / TLL_ / TLQ_
     // where the clock stamp (tape_bf) came from, and the tempo finder's state
     uint8_t  stamp_src;               // TPS_NONE | TPS_TAKE (recorded / sidecar) | TPS_GUESS (loop length) | TPS_FOUND (analysis)
