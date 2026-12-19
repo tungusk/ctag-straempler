@@ -21,13 +21,15 @@ static esp_err_t send_json(httpd_req_t *req, const char *status, const char *s)
 
 static esp_err_t load_handler(httpd_req_t *req)
 {
-    char name[SAMPLE_ID_LEN] = "";
+    // room for the name as it ARRIVES (percent-encoded, up to three bytes a
+    // character): sized for the decoded name, a long id with spaces was refused
+    char name[SAMPLE_ID_LEN * 3] = "";
     size_t ql = httpd_req_get_url_query_len(req) + 1;
     char *q = ql > 1 ? malloc(ql) : NULL;
     bool ok = q && httpd_req_get_url_query_str(req, q, ql) == ESP_OK &&
               httpd_query_key_value(q, "name", name, sizeof(name)) == ESP_OK && name[0];
     free(q);
-    if (ok) urldec_inplace(name);
+    if (ok) { urldec_inplace(name); ok = strlen(name) < SAMPLE_ID_LEN; }
     if (!ok) return send_json(req, "400 Bad Request", "{\"error\":\"need ?name=\"}");
     // the panel's rule: a load replaces the tape, so it waits for a stop
     if (tp.playing || tp.recording) return send_json(req, "409 Conflict", "{\"error\":\"stop the tape first\"}");

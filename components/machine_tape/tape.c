@@ -54,7 +54,7 @@ static void tp_persist_last(void)
 }
 static void tape_stash_and_save(void);                          // request async save of the current take
 
-// ---- bank alloc (1 MiB blocks, fail-soft) ---------------------------------------
+// ---- bank alloc (a list of PSRAM blocks, fail-soft) ---------------------------------------
 // The audio task gates on nblk (have_tape): unpublish it and let the block in
 // flight finish BEFORE freeing — a TR edge during a length change used to start
 // a take on blocks being freed underneath it.
@@ -150,15 +150,14 @@ static bool tp_clock_beats(double *beats, float *bf)
     return true;
 }
 
-// the window before Length: crop points + K5 window shift + the CV matrix
+// the window before Length: crop points + the Scrub shift + the CV matrix
 // offsets. WIN slides both points, IN/OUT move their own (all fractions of
 // len; the clamps keep the window sane whatever the modulation does).
 // A window pushed against the end of the tape: with Length short it KEEPS ITS
 // LENGTH and stops with its end on the endpoint; at full length it keeps its
 // START and gives up its front (see below). `over` = how far the
 // move asked for beyond that stop: a short Length slice still travels by it.
-static long s_base_over;
-static void tp_base_window(long *pi, long *pw)
+static void tp_base_window(long *pi, long *pw, long *pover)
 {
     long i = (long)tp.in_pt, o = (long)tp.out_pt;
     long mov = tp.mov_fr;                            // set per block in tape_process
@@ -182,7 +181,7 @@ static void tp_base_window(long *pi, long *pw)
         }
     }
     if (i < 0) i = 0;
-    s_base_over = want - i;
+    if (pover) *pover = want - i;       // (returned, not kept: both tasks call this)
     *pi = i; *pw = w;
 }
 
@@ -198,11 +197,11 @@ static long tp_len_slice(long w)
 void tape_eff_window(uint32_t *in, uint32_t *out)
 {
     if (tp.len == 0) { *in = *out = 0; return; }
-    long i, w; tp_base_window(&i, &w);
+    long i, w, over; tp_base_window(&i, &w, &over);
     if (tp.len_fr > 0) {
         // the slice sits len_off into the window, plus whatever the window
         // move could not do itself; it keeps its length to the end of the tape
-        long ws = tp_len_slice(w), st = i + s_base_over + tp.len_off;
+        long ws = tp_len_slice(w), st = i + over + tp.len_off;
         if (st > (long)tp.len - ws) st = (long)tp.len - ws;
         if (st < 0) st = 0;
         i = st; w = ws;
@@ -210,12 +209,23 @@ void tape_eff_window(uint32_t *in, uint32_t *out)
     *in = (uint32_t)i; *out = (uint32_t)(i + w);
 }
 
+// ONE GRID. A stamped tape has its own beat, and that is the one the waveform
+// draws and Scrub and Length step by: the encoder's snap, the "beats" readout
+// and Crop Beats use it too. (They used the clock's beat as it is NOW, so after
+// a tempo change IN/OUT landed between the drawn lines.) An unstamped tape has
+// only the clock's.
+uint32_t tape_grid_frames(void)
+{
+    uint32_t c = tape_beat_frames();                 // (also refreshes the header's tempo)
+    return tp.tape_bf >= 64.0f ? (uint32_t)(tp.tape_bf + 0.5f) : c;
+}
+
 uint32_t tape_snap(uint32_t frame)
 {
     if (tp.len == 0) return 0;
     if (frame > tp.len) frame = tp.len;
-    if (tp.disp_bpm > 0 || clock_core_beat_bpm() > 0) {   // grid snap, IN = beat 0
-        uint32_t b = tape_beat_frames();
+    uint32_t b = tape_grid_frames();
+    if (b >= 64) {                                        // grid snap, IN = beat 0
         long rel = (long)frame - (long)tp.in_pt;
         long snapped = (long)tp.in_pt + ((rel + (long)b / 2) / (long)b) * (long)b;
         if (snapped < 0) snapped = 0;
@@ -259,7 +269,7 @@ static tp_dk_t s_dk_src_r, s_dk_out_r;   // the right channel's (stereo)
 static uint8_t  s_dk_id;              // what the last frame played: 0 nothing, 1 input, 2 tape
 static uint32_t s_dk_lastp;           // tape frame it read
 static bool     s_dk_rack;            // rack state of the last block
-// A DROPPED playhead (Length or K5 moved the loop away from it, or a longer
+// A DROPPED playhead (Length or Scrub moved the loop away from it, or a longer
 // loop went back to the timeline) has somewhere to blend FROM: the old head
 // plays on for ~10 ms under the new one.
 #define TP_XF_N   441
@@ -282,6 +292,12 @@ static inline float tp_dk(tp_dk_t *d, float v, bool cut)
 // while the head blends from the new audio back to what was there.
 #define TP_OVR_N  132
 static int s_ovr_out;                 // frames of that blend still to write (0 = none)
+static bool s_ovr_stop;               // ... and the transport stops when it is written (TR1 during an overdub)
+// The overdub head was put on frame p (punch-in, loop seam, a moved loop).
+// ovr_last = "the frame written last", so it names the one BEFORE p: frame p is
+// then written like any other (a mix overdub used to skip it, one frame a
+// pass), and a head that lands on p + 1 fills p.
+static inline void tp_ovr_seek(uint32_t p) { tp.ovr_last = p - 1; }
 
 // punch IN. From STOP = a FRESH take: clear the tape and fill from 0 (extend
 // len as it rolls). While already PLAYING = overdub over the running loop.
@@ -305,21 +321,17 @@ static void tape_rec_start(void)
         tp.rec_b0_ok = tp_clock_beats(&tp.rec_b0, &bf);            // the clock at frame 0
     } else {
         tp.rec_extend = false;           // overdub within the existing loop
-        tp.ovr_last = (uint32_t)tp.pos;
+        tp_ovr_seek((uint32_t)tp.pos);
     }
     // POST latches to PRE on the first punch-in and stays (see TPFX_* notes):
     // from here on the chain is printed, not just monitored.
     if (tp.fx_route == TPFX_POST) tp.fx_route = TPFX_PRE;
-    s_ovr_out = 0;
+    s_ovr_out = 0; s_ovr_stop = false;
     tp.recording = true;
     tp.take_dirty = true;                // unsaved recorded audio now in the buffer
     tp.dirty_gen++;                      // a save that started before this can't mark it clean
 }
 
-// punch OUT. Finalize a fresh take (crop = whole take, loop from the start) and
-// keep PLAYING so you immediately hear it back; an overdub just disarms record.
-// A finalized take is stable (playing, not being overwritten), so auto-save it
-// now — no race, and re-recording/erasing later needs no save-before-overwrite.
 // A fresh take has ended: ask the UI task to choose its loop window. The beat
 // is the take's own stamp when the clock cut it, else the clock as it is now.
 static void tp_fit_request(void)
@@ -329,6 +341,10 @@ static void tp_fit_request(void)
     tp.fit_req = true;
 }
 
+// punch OUT. Finalize a fresh take (crop = whole take, loop from the start) and
+// keep PLAYING so you immediately hear it back; an overdub just disarms record.
+// A finalized take is stable (playing, not being overwritten), so auto-save it
+// now — no race, and re-recording/erasing later needs no save-before-overwrite.
 static void tape_rec_stop(void)
 {
     tp.recording = false;
@@ -352,8 +368,13 @@ static void tape_rec_stop_at(uint32_t out_len)
     tp.recording = false; tp.rec_extend = false; tp.rec_stop_target = 0;
     tp.rec_target_b = 0.0f;
     if (out_len < 1) out_len = 1;
-    if (tp.len < out_len) tp.len = out_len;
-    tp.in_pt = 0; tp.out_pt = out_len; tp.pos = 0.0;
+    // as tape_rec_stop_locked: the take IS the phrase (what a late press
+    // recorded past the boundary is dropped) and playback carries on from
+    // however far past the boundary we are, not from zero
+    double over = tp.pos - (double)out_len;
+    tp.len = out_len;
+    tp.in_pt = 0; tp.out_pt = out_len;
+    tp.pos = (over > 0.0 && over < (double)out_len) ? over : 0.0;
     tp_fit_request();
     tape_stash_and_save();
 }
@@ -397,10 +418,10 @@ static void tape_rec_stop_locked(float n, double e, float bf)
     tp.len = ol;
     tp.in_pt = 0; tp.out_pt = ol;
     tp.tape_bf = (float)(outlen / (double)n);
-    tp.stamp_src = TPS_TAKE;                        // stamped by the clock, not guessed
+    tp.stamp_src = TPST_TAKE;                        // stamped by the clock, not guessed
     tp.tape_g0 = (float)fmod(tp.rec_b0, 4.0);
     tp.pos = fmod(over, outlen);
-    tp.speed = 1.0f; tp.lock_err = 0.0f;
+    tp.speed = 1.0f;
     tp_fit_request();
     tape_stash_and_save();
 }
@@ -452,6 +473,10 @@ static void tape_stash_and_save(void)
         tp.save_crop = tp.cropped;
         tp.autosave_req = true;                  // UI task spawns the writer (reads intact banks)
     }
+    // the writer is still on the take before this one: ask again when it is
+    // done (the request used to be dropped, and this take then stayed in RAM
+    // until Tape was left or something was loaded over it)
+    else if (tp.take_dirty && tp.len > 1) tp.save_missed = true;
 }
 
 // wipe the tape (no record). A TR2 long-hold erases here for immediate visual
@@ -465,6 +490,8 @@ static void tape_erase(void)
     tp.len = 0; tp.in_pt = tp.out_pt = 0; tp.pos = 0.0;
     tp.peaks_done = 0; tp.peak_span = 0;
     tp.take_dirty = false; tp.cropped = false; tp.restore_id[0] = 0; tp.rec_clip = 0;
+    tp.rec_extend = false; tp.stamp_src = TPST_NONE; tp.an_state = TPA_IDLE;
+    tp.persist_req = true;               // tapelast too, or a reboot brought the wiped take back (UI task writes it)
 }
 
 // begin a fresh take from a STOPPED tape. Records immediately (reliable) — the
@@ -601,7 +628,7 @@ static void tape_card_process(int32_t out[MACHINE_BLOCK],
     float lvl = tp_lvl_eff();                     // Level + CV matrix offset
     for (int f = 0; f < frames; f++) {            // monitor output (level applied last)
         int32_t v = out[f * 2] >> 16, vr = out[f * 2 + 1] >> 16;
-        float g = lvl * tp_mute_step();
+        float g = lvl * tp_mute_step() * (28000.0f / 32767.0f);   // as tape mode: the two used to differ in level
         float fv = (float)v, fvr = (float)vr;
         if (s_fmode != TPF_OFF) {                 // the OUTPUT filter: heard, not recorded
             fv = tp_flt_out(&tp.flt, fv, coef, q);
@@ -638,12 +665,12 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     int cvm[8];
     for (int k = 0; k < 8; k++) cvm[k] = cvmed_step(&med[k], io->cv[k]);
 
-    // The knobs (K5 window move / K6 cutoff / K7 reso) are ABSOLUTE entries of
-    // the CV matrix (tape_mtx_defaults). CV5..CV8 are knob+jack channels, so
-    // the CLOCK's channel must never take over a destination — clocking the
-    // module the documented way once slammed Drive with the pulse train and
-    // churned the autosave per pulse (2026-07-25); cvmtx holds any entry on
-    // skip_src. K8 is deliberately unwired (Drive is Setup-only).
+    // The knobs (K5 speed / K6 scrub / K7 length / K8 filter) are ABSOLUTE
+    // entries of the CV matrix (tape_mtx_defaults). CV5..CV8 are knob+jack
+    // channels, so the CLOCK's channel must never take over a destination —
+    // clocking the module the documented way once slammed Drive with the pulse
+    // train and churned the autosave per pulse (2026-07-25); cvmtx holds any
+    // entry on skip_src. Drive is Setup-only.
     { int cs = clock_core_src(); tp.mtx.skip_src = (cs >= 0 && cs <= 7) ? (int8_t)cs : -1; }
 
     // CV matrix: one value per destination per block, from the same
@@ -686,8 +713,8 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         long c = (long)floorf((s_tl - (float)tp.in_pt) / q);
         qgate = c != s_tlq; s_tlq = c;
     } else s_tlq = -1;
-    {   // WINDOW. A free tape: K5 slides the window either way from home, any
-        // amount. On the grid K5 is ABSOLUTE across the tape once it has moved
+    {   // WINDOW. A free tape: Scrub slides the window either way from home, any
+        // amount. On the grid Scrub is ABSOLUTE across the tape once it has moved
         // (the Deck's rule): full left = the start of the tape, full right = the
         // end, in steps of whole beats sized so the knob never has more than 64
         // places (a 68-beat take moves in 2-beat steps). The steps sit on the
@@ -732,8 +759,8 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                 // degrees on a long take, and could not be parked on)
                 int ni = quant_cell((sk_ends ? ksm * ((float)nb - 0.02f) - 0.49f : tp_noon(ksm - 0.5f, 0.04f, 0.5f) * (float)nb) + 4096.5f, (s_wlive && !redeal) ? widx + 4096 : -1, quant_hyst12(nb, 10, 40)) - 4096;
                 if (redeal) { widx = ni; wcand = 9999; wcnt = 0; }
-                // a K5 move places a SHORT loop itself: the slice drops to the
-                // start of the step K5 points at (it used to keep the offset it
+                // a Scrub move places a SHORT loop itself: the slice drops to the
+                // start of the step Scrub points at (it used to keep the offset it
                 // was grabbed at, so full left was not the start of the tape and
                 // the right of the travel did nothing)
                 int was = widx;
@@ -782,12 +809,12 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         // take, with a dozen rungs a side, about five degrees of the knob)
         kb = tp_noon(kb, 0.12f, 1.0f);
         float k01 = 1.0f - fabsf(kb);                   // (free tapes: either side sweeps the same)
-        long bi = 0, bw = 0, nl = 0;
-        if (tp.len) tp_base_window(&bi, &bw);
+        long bi = 0, bw = 0, bover = 0, nl = 0;
+        if (tp.len) tp_base_window(&bi, &bw, &bover);
         if (grid) {
             float u = tp.tape_bf / 64.0f;
             int n = 0;                                   // rungs shorter than the window
-            // counted against the loop AS CROPPED, not the shifted window: K5
+            // counted against the loop AS CROPPED, not the shifted window: Scrub
             // near the end of the tape squeezes the window, and that must not
             // re-deal the rungs under a knob that has not moved
             long w0 = tp.out_pt > tp.in_pt ? (long)(tp.out_pt - tp.in_pt) : (long)tp.len;
@@ -843,13 +870,13 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             // 12-16: with both on knobs, a start that followed the playhead
             // read as Length moving the scrub point). Untouched, Length still
             // grabs the slice the playhead is in.
-            if (back && !own) { s_xf_pos = tp.pos; s_xf_arm = true; tp.pos = shadow; tp.ovr_last = (uint32_t)tp.pos; }
+            if (back && !own) { s_xf_pos = tp.pos; s_xf_arm = true; tp.pos = shadow; tp_ovr_seek((uint32_t)tp.pos); }
             if (nl == 0 || own) tp.len_off = bias;
             else {
                 long rel = tp.playing ? (long)tp.pos - bi : 0;
                 if (rel < 0 || rel >= bw) rel = 0;
                 // (less what the window move adds on its own: see tape_eff_window)
-                tp.len_off = grid ? (rel / nl) * nl - s_base_over + bias : (plen == 0 ? rel - s_base_over : tp.len_off);
+                tp.len_off = grid ? (rel / nl) * nl - bover + bias : (plen == 0 ? rel - bover : tp.len_off);
             }
         }
         bool grew = own && tp.playing && plen > 0 && nl != plen && (nl == 0 || nl > plen);
@@ -864,7 +891,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             if (wl > 0.0) {
                 double r = fmod(shadow - (double)wi, wl);
                 s_xf_pos = tp.pos; s_xf_arm = true;
-                tp.pos = (double)wi + (r < 0.0 ? r + wl : r); tp.ovr_last = (uint32_t)tp.pos;
+                tp.pos = (double)wi + (r < 0.0 ? r + wl : r); tp_ovr_seek((uint32_t)tp.pos);
             }
         }
         // SCRUB HEAD "restart" (Setup): a new scrub place starts the loop again
@@ -873,7 +900,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             if (grid && tp.scrub_head == TSH_RESTART && tp.playing && !tp.recording) {
                 uint32_t wi, wo; tape_eff_window(&wi, &wo);
                 if (!s_xf_arm) { s_xf_pos = tp.pos; s_xf_arm = true; }
-                tp.pos = (double)wi; tp.ovr_last = wi;
+                tp.pos = (double)wi; tp_ovr_seek(wi);
             }
         }
         // and the loop CARRIES THE PLAYHEAD: a head left outside the window
@@ -886,7 +913,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                 long r = (p - (long)wi) % wl;
                 if (r < 0) r += wl;
                 if (!s_xf_arm) { s_xf_pos = tp.pos; s_xf_arm = true; }
-                tp.pos = (double)((long)wi + r); tp.ovr_last = (uint32_t)tp.pos;
+                tp.pos = (double)((long)wi + r); tp_ovr_seek((uint32_t)tp.pos);
             }
         }
     }
@@ -923,7 +950,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         if (io->trig_rising & TP_PLAYBIT) {
             uint32_t ein, eout; tape_eff_window(&ein, &eout);
             tp.play_cue = false;
-            tp.pos = (double)ein; tp.ovr_last = ein;
+            tp.pos = (double)ein; tp_ovr_seek(ein);
             tp.playing = true;
         } else if (tp.play_trig == TPT_GATE && tp.playing && (io->trig_level & TP_PLAYBIT)) {
             tp.playing = false;                        // active low: the bit set = let go
@@ -933,13 +960,22 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     if (io->trig_rising & TP_PLAYBIT) {
         if (tp.play_cue) tp.play_cue = false;      // a second press while waiting: cancel
         else if (tp.playing) {
-            if (tp.recording && tp.rec_extend) {   // stopping a fresh take: finalize + save
-                tp.in_pt = 0; tp.out_pt = tp.len; tp.rec_extend = false;
-                tp_fit_request();
-                tape_stash_and_save();
+            if (tp.recording && !tp.rec_extend) {
+                // stopping DURING AN OVERDUB: the same ~3 ms blend back to the
+                // old audio as a punch-out, then stop. A hard stop left the new
+                // audio butting against the old on the tape, a step that played
+                // on every pass.
+                if (!s_ovr_out) s_ovr_out = TP_OVR_N;
+                s_ovr_stop = true;
+            } else {
+                if (tp.recording) {                // stopping a fresh take: finalize + save
+                    tp.in_pt = 0; tp.out_pt = tp.len; tp.rec_extend = false;
+                    tp_fit_request();
+                    tape_stash_and_save();
+                }
+                tp.playing = false; tp.recording = false; tp.rec_stop_target = 0;   // cancel any pending beat-stop
+                tp.rec_target_b = 0.0f;
             }
-            tp.playing = false; tp.recording = false; tp.rec_stop_target = 0;   // cancel any pending beat-stop
-            tp.rec_target_b = 0.0f;
         }
         else if (tp.len || tp.rec_src == TPS_INPUT) {
             uint32_t ein, eout; tape_eff_window(&ein, &eout);
@@ -1031,10 +1067,9 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         // capped at 6 % so a relock glides instead of chirping. P only: the base
         // rate is exact by construction, so there is no standing error for an
         // integrator to remove, and P alone cannot ring.
-        tp.lock_err = 0.0f;
         bool held = false;
         bool follow = tp.playing && !tp.rec_extend && tp.sync && tp.tape_bf > 0.0f && clk && eout > ein;
-        // TAPE SPEED (K8). Following the clock it has three places, half /
+        // TAPE SPEED (K5). Following the clock it has three places, half /
         // straight / double, so the loop stays on the beat; free, it is a
         // varispeed of an octave either way with a flat spot at noon. Either
         // way the change GLIDES (a few tens of ms), as a transport would.
@@ -1067,7 +1102,6 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                 // on the clock's: m clock-beats of tape pass per clock beat
                 double d = m * cb - ((double)tp.tape_g0 + tp.pos / (double)tp.tape_bf);
                 float err = (float)(d - floor(d + 0.5));           // nearest beat: -0.5..0.5
-                tp.lock_err = err;
                 if (!held) err = 0.0f;                             // still gliding: tempo only
                 corr = 0.5f * err;
                 if (corr > 0.06f) corr = 0.06f; else if (corr < -0.06f) corr = -0.06f;
@@ -1082,10 +1116,9 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         tp.speed = (float)spd;
         tp.locked_now = held;
         tp.follow_now = tp.playing && !tp.rec_extend && tp.sync && tp.tape_bf > 0.0f && clk;
-        (void)follow;
     }
     tape_eff_window(&ein, &eout);                    // a take finalized just above moved the window
-    bool empty_rec = tp.rec_extend;                  // latched at punch-in (not per-block)
+    bool empty_rec = tp.rec_extend;                  // a fresh take is filling the tape (read once: it holds for the whole block)
 
     float coef = 0, q = 0;
     tp_flt_plan(&coef, &q);
@@ -1094,16 +1127,16 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     // FX ROUTE — pre/post the RECORD HEAD; see TPFX_* in tape_priv.h. Read once
     // here and used for BOTH what gets printed and what the chain may touch.
     bool fx_post = tp_fx_is_post();
-    // fx_apply gates Tape's OWN tone stage (filter + drive); rack_on gates the FX
-    // rack. OFF bypasses only the RACK: filter/drive are separate Setup rows, not
-    // part of the chain, and folding them into the bypass made "off" dump ~10 dB
-    // whenever Drive was up (tp_softclip is ~1.5*(1+drive*3)) — read as a "major
-    // volume drop" rather than as an effects bypass (Arlo 2026-07-25).
-    // The TONE STAGE (filter + drive) is an INPUT-path stage — Tape's preamp —
-    // and is always printed, whatever the route. It is deliberately NOT moved by
-    // POST: routing it onto playback ran drive over the take a second time, and
-    // tp_softclip is ~1.5*(1+drive*3), so at drive 0.5 that was ~4x gain the
-    // moment you hit play ("volume seems to double", Arlo 2026-07-25).
+    // fx_apply gates DRIVE, Tape's preamp; rack_on gates the FX rack. OFF
+    // bypasses only the RACK: Drive is its own Setup row, and folding it into
+    // the bypass made "off" dump ~10 dB whenever Drive was up (tp_softclip is
+    // ~1.5*(1+drive*3)) — read as a "major volume drop" rather than as an
+    // effects bypass (Arlo 2026-07-25).
+    // Drive is an INPUT-path stage and is always printed, whatever the route.
+    // It is deliberately NOT moved by POST: on playback it ran over the take a
+    // second time, ~4x gain at drive 0.5 the moment you hit play ("volume
+    // seems to double", Arlo 2026-07-25). (The filter is on the output: see
+    // tp_flt_out.)
     bool fx_apply = tp.recording || (!tp.playing && tp.monitor);
     // Only the RACK follows the route: PRE colours the input and is printed,
     // POST colours the output (playback included) and is not, OFF never runs.
@@ -1198,14 +1231,11 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             } else s_xf_n = 0;
         }
 
-        // filter -> drive, staged at UNITY into out[] for the chain
-        float y = src;
-        if (fx_apply) {
-            if (tp.drive > 0.005f) y = tp_softclip(y, tp.drive);
-        }
-        float yr = srcr;
-        if (st && fx_apply) {
-            if (tp.drive > 0.005f) yr = tp_softclip(yr, tp.drive);
+        // drive, staged at UNITY into out[] for the chain
+        float y = src, yr = srcr;
+        if (fx_apply && tp.drive > 0.005f) {
+            y = tp_softclip(y, tp.drive);
+            if (st) yr = tp_softclip(yr, tp.drive);
         }
         // a cut = the source changed, or the tape head jumped (seam, retrigger,
         // a take finalized back to its start)
@@ -1266,7 +1296,10 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             }
         }
 
-        if (ovr_end) tape_rec_stop();            // the overdub's blend-out is written: disarm
+        if (ovr_end) {                           // the overdub's blend-out is written: disarm
+            tape_rec_stop();
+            if (s_ovr_stop) { s_ovr_stop = false; tp.playing = false; }
+        }
 
         // advance + loop the crop window (or the whole fill while first-recording)
         if (tp.playing) {
@@ -1279,7 +1312,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                     // keeps its exact length); straight playback lands on ein
                     double over = tp.pos - end;
                     tp.pos = (spd != 1.0 && over < (double)(eout - ein)) ? (double)ein + over : (double)ein;
-                    tp.ovr_last = (uint32_t)tp.pos;
+                    tp_ovr_seek(ein);                    // (from ein: a head carried past it fills it)
                 }
             }
         }
@@ -1290,8 +1323,8 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
 
     // FX rack: FX1/FX2 generic slots (in order) then the fixed reverb. Rate
     // effects (delay/flanger/tremolo) lock to the grid when their Sync is on —
-    // Tape feeds the current beat BPM in. INCOMING audio only (dry on playback);
-    // the rack unpacks->stages->soft-limits once (fxchain.h) internally.
+    // Tape feeds the current beat BPM in. What it runs on follows FX Route
+    // (rack_on above); the rack unpacks->stages->soft-limits once (fxchain.h).
     float bpm = clock_core_beat_bpm();
     if (bpm <= 0.0f) bpm = clock_core_int_bpm();
     if (rack_on) {
@@ -1304,6 +1337,11 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     // LAST as a master — turning Level down no longer changes what's recorded, and
     // the chain always sees the full-scale reference.
     float lvl = tp_lvl_eff();                     // Level + CV matrix offset
+    // ... ramped across the block: stepped once a block, an envelope on Level
+    // (the VCA duck) put a 1378 Hz staircase on the output
+    static float s_lvl = -1.0f;
+    if (s_lvl < 0.0f) s_lvl = lvl;
+    const float lvl_d = (lvl - s_lvl) * (1.0f / (float)(MACHINE_BLOCK / 2));
     bool rack_cut = rack_on != s_dk_rack;
     s_dk_rack = rack_on;
     bool wr_chk = tp.save_busy;                   // a background writer is reading the bank
@@ -1355,7 +1393,8 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                 }
             }
             if (mixm[f]) { vl += (int32_t)tmon[f]; vr += (int32_t)tmonr[f]; }   // hear the loop under the overdub
-            float g = lvl * tp_mute_step() * (28000.0f / 32767.0f);
+            s_lvl += lvl_d;
+            float g = s_lvl * tp_mute_step() * (28000.0f / 32767.0f);
             float ol = tp_dk(&s_dk_out, (float)vl, f == 0 && rack_cut);
             float orr = tp_dk(&s_dk_out_r, (float)vr, f == 0 && rack_cut);
             if (s_fmode != TPF_OFF) { ol = tp_flt_out(&tp.flt, ol, coef, q); orr = tp_flt_out(&tp.flt_r, orr, coef, q); }
@@ -1371,12 +1410,14 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         // is a cut of its own, after the chain
         float vo = tp_dk(&s_dk_out, (float)v, f == 0 && rack_cut);
         if (s_fmode != TPF_OFF) vo = tp_flt_out(&tp.flt, vo, coef, q);
-        float o = vo * lvl * tp_mute_step() * (28000.0f / 32767.0f);
+        s_lvl += lvl_d;
+        float o = vo * s_lvl * tp_mute_step() * (28000.0f / 32767.0f);
         if (o > 32000.0f) o = 32000.0f; else if (o < -32000.0f) o = -32000.0f;
         int32_t s = ((int32_t)(int16_t)o) << 16;
         out[f * 2] = s;
         out[f * 2 + 1] = s;
     }
+    s_lvl = lvl;                                  // (exactly: no drift from the sum)
 }
 
 // ---- edits (UI context, transport stopped) -------------------------------------
@@ -1391,6 +1432,7 @@ static void tp_settle_saves(void)
         tape_spawn_save(tp.cropped ? tp.in_pt : 0, tp.cropped ? tp.out_pt : tp.len, tp.cropped, true);
         while (tp.save_busy) vTaskDelay(pdMS_TO_TICKS(20));
     }
+    if (tp.persist_req) { tp.persist_req = false; tp_persist_last(); }
 }
 
 // an edit changed the buffer: it is unsaved again, so leaving Tape or loading
@@ -1408,6 +1450,14 @@ static void tp_edited(void)
 // edits refuse while a writer is reading the banks: the file would hold a blend
 // that save_task then marks clean (review #98)
 static bool tp_can_edit(void) { return tp_stopped() && !tp.save_busy && tp.len != 0; }
+// AN EDIT HOLDS THE TRANSPORT, as a load does (tp.loading: the gates read idle
+// and the monitor is ducked). Each edit checked "stopped" once and then walked
+// the tape for up to seconds: a TR2 press in that time started a take in a
+// buffer being shifted (and Cut's `len -= n` then wrapped), a TR1 press played it.
+#define TP_EDIT(ret, name) \
+    static ret name##_held(void); \
+    ret name(void) { tp.loading = true; machine_block_wait(); ret r = name##_held(); tp.loading = false; return r; } \
+    static ret name##_held(void)
 
 static void crop_clamp(void)
 {
@@ -1431,6 +1481,7 @@ int tape_set_len_sel(int sel)
     memset(tp.peaks, 0, sizeof(tp.peaks));
     tp.peaks_done = 0; tp.peak_span = 0;
     tp.take_dirty = false; tp.cropped = false; tp.restore_id[0] = 0;
+    tp.stamp_src = TPST_NONE; tp.an_state = TPA_IDLE; tp.rec_clip = 0;
     return 0;
 }
 
@@ -1468,7 +1519,6 @@ static int tape_load_inner(const char *name)
     char path[64];
     if (sample_resolve(name, path, sizeof(path)) != 0) return -2;
     tp_settle_saves();                              // persist the current take before replacing it
-    tp.tape_bf = 0.0f;                              // the incoming file has no clock stamp (yet)
 
     // stream through sampfile in bursts; staging is INTERNAL DMA RAM (FatFS
     // can hand the buffer straight to SDMMC, which cannot target PSRAM)
@@ -1482,6 +1532,7 @@ static int tape_load_inner(const char *name)
     bool ok = f && sampfile_probe(f, &sf) == 0;
     sd_lock_give();
     if (!ok) { if (f) { sd_lock_take(); fclose(f); sd_lock_give(); } heap_caps_free(stage); return -4; }
+    tp.tape_bf = 0.0f;                              // from here the old take is gone; the incoming file has no stamp (yet)
 
     uint32_t total = sf.frames;
     if (total > tp.cap) total = tp.cap;
@@ -1535,11 +1586,12 @@ static int tape_load_inner(const char *name)
     // once ("Loop Beats" in Setup corrects a wrong guess). A file cut off by the
     // tape length is not a loop: the Deck's tempo analysis finds its beat instead,
     // in the background.
-    tp.stamp_src = tp.tape_bf > 0.0f ? TPS_TAKE : TPS_NONE;
-    tp.an_state = TPA_IDLE;
+    tp.stamp_src = tp.tape_bf > 0.0f ? TPST_TAKE : TPST_NONE;
+    tp.an_state = TPA_IDLE; tp.an_want = false;
+    bool want_an = false;
     if (tp.tape_bf <= 0.0f && tp.lb_bf >= 2000.0f && !strcmp(name, tp.lb_id)) {
         tp.tape_bf = tp.lb_bf; tp.tape_g0 = 0.0f;   // the beat count set by hand for this sample
-        tp.stamp_src = TPS_GUESS;
+        tp.stamp_src = TPST_GUESS;
     }
     if (tp.tape_bf <= 0.0f) {
         if (sf.frames <= tp.cap) {
@@ -1547,15 +1599,15 @@ static int tape_load_inner(const char *name)
             while (n < 256 && 60.0f * (float)n * TP_RATE / (float)done < 80.0f) n *= 2;
             tp.tape_bf = (float)done / (float)n;
             tp.tape_g0 = 0.0f;
-            tp.stamp_src = TPS_GUESS;
-        } else tp.an_want = true;                   // started after the load returns (restore_id set)
+            tp.stamp_src = TPST_GUESS;
+        } else want_an = true;                      // started after the load returns (restore_id set)
     }
     tp.take_dirty = false; tp.cropped = false;     // loaded content isn't an unsaved recording
     snprintf(tp.restore_id, sizeof(tp.restore_id), "%s", name);   // reload this on return
     tp_persist_last();                                            // survive a reboot, not just a clean leave
     tape_window_to_bars();
     tape_rebuild_peaks(true);
-    if (tp.an_want) { tp.an_want = false; tape_tempo_start(); }
+    if (want_an) tape_tempo_start();
     return 0;
 }
 
@@ -1587,8 +1639,10 @@ void tape_set_loop_beats(int n)
     if (!tp.len) return;
     if (n < 1) n = 1;
     if (n > 512) n = 512;
+    while (n > 1 && (float)tp.len / (float)n < 2000.0f) n /= 2;   // 2000 frames a beat is the floor everywhere else
+    if ((float)tp.len / (float)n < 2000.0f) return;
     tp.tape_bf = (float)tp.len / (float)n;
-    tp.stamp_src = TPS_GUESS;
+    tp.stamp_src = TPST_GUESS;
     strlcpy(tp.lb_id, tp.restore_id, sizeof(tp.lb_id));   // remembered for this sample (autosave)
     tp.lb_bf = tp.tape_bf;
     machine_state_dirty();
@@ -1609,8 +1663,10 @@ static void tape_tempo_task(void *pv)
         double g = (double)res.grid / (double)bf;                       // downbeat, in beats
         tp.tape_g0 = (float)fmod(4.0 - fmod(g, 4.0), 4.0);
         tp.tape_bf = bf;
-        tp.stamp_src = TPS_FOUND;
-        tape_window_to_bars();
+        tp.stamp_src = TPST_FOUND;
+        // (this lands a minute after the load: a loop that is playing, or a
+        // window set by hand meanwhile, is not moved from under the player)
+        if (!tp.playing && !tp.recording && !tp.cropped) tape_window_to_bars();
         // cache it the way the Deck does, so the next load (here or on a Deck) has it
         char jp[64];
         sample_resolve_aux(s_an_id, ".JSN", jp, sizeof(jp));
@@ -1632,13 +1688,18 @@ static void tape_tempo_task(void *pv)
         }
         sd_lock_give();
         tp.an_state = TPA_DONE;
-    } else tp.an_state = TPA_FAIL;
+    } else if (!tp.an_want && !strcmp(s_an_id, tp.restore_id)) tp.an_state = TPA_FAIL;   // (not when it was stopped for another sample)
     worker_exit(&s_an);
 }
 
 int tape_tempo_start(void)
 {
-    if (!tp.restore_id[0] || s_an.alive) return -1;
+    if (!tp.restore_id[0]) return -1;
+    if (s_an.alive) {                    // still on the sample before this one: stop it, start again when it has gone
+        s_an.run = false; tp.an_want = true;
+        tp.an_progress = 0; tp.an_state = TPA_RUN;
+        return 0;
+    }
     strlcpy(s_an_id, tp.restore_id, sizeof(s_an_id));
     tp.an_progress = 0;
     tp.an_state = TPA_RUN;
@@ -1654,18 +1715,20 @@ void tape_clear(void)
     memset(tp.peaks, 0, sizeof(tp.peaks));
     tp.peaks_done = 0; tp.peak_span = 0;
     tp.take_dirty = false; tp.cropped = false; tp.restore_id[0] = 0;   // explicit wipe = discard
+    tp.stamp_src = TPST_NONE; tp.an_state = TPA_IDLE; tp.rec_clip = 0;
+    tp_persist_last();                   // and not back after a reboot
 }
 
-void tape_norm(void)
+TP_EDIT(int, tape_norm_e)
 {
-    if (!tp_can_edit()) return;
+    if (!tp_can_edit()) return -1;
     crop_clamp();
     int pk = 1;
     const int nch = TP_NCH;                       // one gain for both sides: the image stays put
     for (int c = 0; c < nch; c++)
     for (uint32_t i = tp.in_pt; i < tp.out_pt; i++) { int v = tp_rdc(c, i); if (v < 0) v = -v; if (v > pk) pk = v; }
     float g = 31000.0f / (float)pk;
-    if (g <= 1.001f && g >= 0.999f) return;
+    if (g <= 1.001f && g >= 0.999f) return 0;
     for (int c = 0; c < nch; c++)
     for (uint32_t i = tp.in_pt; i < tp.out_pt; i++) {
         float v = (float)tp_rdc(c, i) * g;
@@ -1673,24 +1736,28 @@ void tape_norm(void)
     }
     tp_edited();
     tape_rebuild_peaks(true);
+    return 0;
 }
+void tape_norm(void) { tape_norm_e(); }
 
-void tape_reverse(void)
+TP_EDIT(int, tape_reverse_e)
 {
-    if (!tp_can_edit()) return;
+    if (!tp_can_edit()) return -1;
     crop_clamp();
     for (int c = 0, nch = TP_NCH; c < nch; c++) {
         uint32_t a = tp.in_pt, b = tp.out_pt - 1;
         while (a < b) { int16_t t = tp_rdc(c, a); tp_wrc(c, a, tp_rdc(c, b)); tp_wrc(c, b, t); a++; b--; }
     }
-    tp.tape_bf = 0.0f;                    // the beat grid is mirrored: the stamp no longer fits
+    tp.tape_bf = 0.0f; tp.stamp_src = TPST_NONE;   // the beat grid is mirrored: the stamp no longer fits
     tp_edited();
     tape_rebuild_peaks(true);
+    return 0;
 }
+void tape_reverse(void) { tape_reverse_e(); }
 
-void tape_fade(void)
+TP_EDIT(int, tape_fade_e)
 {
-    if (!tp_can_edit()) return;
+    if (!tp_can_edit()) return -1;
     crop_clamp();
     uint32_t n = tp.out_pt - tp.in_pt;
     uint32_t F = TP_RATE * TP_FADE_MS / 1000;
@@ -1704,11 +1771,13 @@ void tape_fade(void)
     }
     if (F) tp_edited();
     tape_rebuild_peaks(true);
+    return 0;
 }
+void tape_fade(void) { tape_fade_e(); }
 
 // 0 = whole crop held, 1 = clipboard TRIMMED to what PSRAM gave (the head of
 // the crop is held), <0 = nothing copied
-int tape_copy(void)
+TP_EDIT(int, tape_copy)
 {
     if (!tp_can_edit()) return -1;
     crop_clamp();
@@ -1730,7 +1799,7 @@ int tape_copy(void)
 
 // refuses unless the WHOLE crop reached the clipboard: closing the gap over a
 // trimmed copy deleted the remainder for good (review #97)
-int tape_cut(void)
+TP_EDIT(int, tape_cut)
 {
     if (!tp_can_edit()) return -1;
     crop_clamp();
@@ -1759,6 +1828,7 @@ int tape_cut(void)
     for (uint32_t i = tp.out_pt; i < tp.len; i++)     // close the gap (forward)
         tp_wrc(c, i - n, tp_rdc(c, i));
     tp.len -= n;
+    tp.tape_bf = 0.0f; tp.stamp_src = TPST_NONE;       // the splice moved every beat after it: the stamp no longer fits
     tp.out_pt = tp.in_pt;                             // collapse: splice point
     if (tp.len) {
         if (tp.out_pt >= tp.len) tp.out_pt = tp.len;
@@ -1771,7 +1841,7 @@ int tape_cut(void)
     return 0;
 }
 
-int tape_paste(void)
+TP_EDIT(int, tape_paste)
 {
     if (!tp_stopped() || tp.save_busy || tp.clip_len == 0 || tp.tape.nblk == 0) return -1;
     uint32_t n = tp.clip_len;
@@ -1787,6 +1857,7 @@ int tape_paste(void)
             tp_wrc(c, at + i, bank_rd(cb, i));
     }
     tp.len += n;
+    tp.tape_bf = 0.0f; tp.stamp_src = TPST_NONE;       // (as Cut)
     tp.in_pt = at;
     tp.out_pt = at + n;                               // crop = the pasted material
     tp_edited();
@@ -1797,8 +1868,8 @@ int tape_paste(void)
 void tape_crop_beats(int beats)
 {
     if (tp.len == 0) return;
-    uint32_t b = tape_beat_frames();
-    if (b < 64) return;                           // Clock Src OFF: no grid (review #101)
+    uint32_t b = tape_grid_frames();
+    if (b < 64) return;                           // no stamp and Clock Src OFF: no grid (review #101)
     uint64_t o = (uint64_t)tp.in_pt + (uint64_t)b * (uint32_t)beats;
     tp.out_pt = o > tp.len ? tp.len : (uint32_t)o;
     crop_clamp();
@@ -1874,12 +1945,19 @@ static void save_task(void *pv)
     // that nothing has recorded into since the save began.
     if (ok && tp.save_adopt && !tp.save_keep_dirty && !tp.drop_spoiled && tp.dirty_gen == tp.save_gen)
         tp.take_dirty = false;
+    // ... and it becomes the restore target only now. Named when the write
+    // STARTED, a failed or short write left tapelast pointing at a file that
+    // was missing or cut off. (CONFIG is written by the UI task: persist_req.)
+    if (ok && tp.save_adopt && !tp.drop_spoiled && tp.dirty_gen == tp.save_gen) {
+        snprintf(tp.restore_id, sizeof(tp.restore_id), "%s", tp.save_id);
+        tp.persist_req = true;
+    }
     tp.save_ok = ok;
     tp.save_busy = false;
     vTaskDelete(NULL);
 }
 
-// mint a marked id (TCR_ = actively cropped, CUT_ = full take) and spawn the
+// mint a marked id (TLP_ = the loop as cropped, CUT_ = full take) and spawn the
 // writer for [a,b). Must run in a NON-audio task (SD readdir + xTaskCreate).
 // ADOPT = "this file now IS the take": it becomes the restore target, so the
 // buffer reloads as this id on return. The Crop DROP passes adopt=false — it
@@ -1895,16 +1973,13 @@ static int tape_spawn_save(uint32_t a, uint32_t b, bool crop, bool adopt)
 static int tape_spawn_save_ex(uint32_t a, uint32_t b, bool crop, bool adopt, bool keep_dirty)
 {
     if (b <= a || tp.save_busy) return -1;
-    // TLP_ = a saved LOOP (the Crop gesture), CUT_ = a whole take. Was TCR_ until
-    // 2026-07-26 (Arlo) — the file is the loop you were playing, not a "crop".
-    // Existing TCR_ files stay loadable: the resolver keys on the id, not a prefix.
+    // TLP_ = a saved LOOP (the Crop gesture), CUT_ = a whole take.
     const char *pfx = crop ? "TLP_" : "CUT_";
     int idx = sample_next_index(pfx);
     if (idx < 0) idx = 0;
     // long filenames are on: past 9999 the id just grows (it was clamped for
     // 8.3, so CUT_9999 was overwritten forever after — G2-7)
     snprintf(tp.save_id, sizeof(tp.save_id), "%s%04d", pfx, idx);
-    if (adopt) { snprintf(tp.restore_id, sizeof(tp.restore_id), "%s", tp.save_id); tp_persist_last(); }
     tp.save_a = a; tp.save_b = b; tp.save_crop = crop;
     // the stamp travels with the take: frame `a` of the tape is frame 0 of the file
     tp.save_bf = tp.tape_bf;
@@ -1919,7 +1994,7 @@ static int tape_spawn_save_ex(uint32_t a, uint32_t b, bool crop, bool adopt, boo
     return 0;
 }
 
-// CROP (Arlo 2026-07-25): write the LOOPED AREA out to a new TCR_ take, then
+// CROP (Arlo 2026-07-25): write the LOOPED AREA out to a new TLP_ take, then
 // load that file back as the tape's content — so the gesture both banks the loop
 // and crops down to it.
 //
@@ -1928,7 +2003,7 @@ static int tape_spawn_save_ex(uint32_t a, uint32_t b, bool crop, bool adopt, boo
 // precisely when you want to keep it). Only RECORDING is refused: the audio task
 // is writing the buffer then, so a read pass would capture a moving target.
 // The region is the EFFECTIVE window (tape_eff_window), not the raw crop points,
-// so K5 window-move and the CV matrix's In/Out/Window modulation are included —
+// so the Scrub knob and the CV matrix's In/Out/Scrub modulation are included —
 // what you HEAR looping is what lands in the file.
 //
 // The write itself passes adopt=false so it does not claim the take's identity
@@ -1988,8 +2063,6 @@ void tape_drop_adopt_kick(void)
     if (resume) { tp.pos = (double)tp.in_pt; tp.playing = true; }
 }
 
-// UI task: spawn the auto-save the audio task requested (buffer is held intact
-// while pending). Called every menu tick.
 // UI task, every slow tick on any Tape page: a take that was edited and then
 // left alone for TP_EDIT_QUIET_US is written out once (a CUT_ take, adopted, so
 // tapelast points at it). Before, edits reached the card only on leave or
@@ -2036,6 +2109,8 @@ void tape_fit_kick(void)
     const float nbmin = (float)nb - 0.05f;
     uint32_t start = 0;
     int nh = (int)(len / TP_FIT_HOP);
+    // (internal RAM on purpose: the tempo search below reads this a million
+    // times, which from PSRAM would hold the bus the audio task needs)
     uint16_t *e = nh > 64 ? malloc((size_t)nh * sizeof(uint16_t)) : NULL;
     if (e) {
         const bool st = tp_st();
@@ -2046,7 +2121,11 @@ void tape_fit_kick(void)
                 if (st) { v = tp_rdc(1, i); if (v < 0) v = -v; if (v > pk) pk = v; }
             }
             e[h] = (uint16_t)pk;
-            if ((h & 255) == 255) vTaskDelay(1);      // the audio task shares the PSRAM bus
+            // ~4,000 PSRAM reads a burst, then a rest: the audio task shares
+            // the bus and runs three times slower while a scan holds it. This
+            // was 8,000 (16,000 stereo) a burst, on every take of 16 beats or
+            // more, a filled tape included.
+            if ((h & (st ? 63 : 127)) == (st ? 63 : 127)) vTaskDelay(1);
         }
         // onset = the rise over the two hops before, kept in place (back to front)
         for (int h = nh - 1; h >= 2; h--) { int d = (int)e[h] - ((int)e[h - 1] + (int)e[h - 2]) / 2; e[h] = (uint16_t)(d > 0 ? d : 0); }
@@ -2095,17 +2174,32 @@ void tape_fit_kick(void)
     } else while ((float)(nb * 2) <= beats + 0.05f && nb < 256) nb *= 2;
     float win = (float)nb * bf;
     if (tp.recording || tp.len != len) return;        // the tape moved on while this ran
+    if (!e) ESP_LOGW(TAG, "take fit: no RAM for the downbeat search, window from the start");
     uint32_t out = start + (uint32_t)(win + 0.5f);
     if (out > len) out = len;
     tp.tape_bf = bf;
     tp.tape_g0 = (float)fmod(4.0 - fmod((double)start / (double)bf, 4.0), 4.0);   // a bar line at the window start
-    tp.stamp_src = TPS_TAKE;
+    tp.stamp_src = TPST_TAKE;
     tp.in_pt = start; tp.out_pt = out;
 }
 
+// UI task: spawn the auto-save the audio task requested (buffer is held intact
+// while pending), and the other jobs the audio and writer tasks hand over.
+// Called every menu tick.
 void tape_autosave_kick(void)
 {
     tape_fit_kick();                 // the window (and the stamp) first: the save carries them
+    if (tp.persist_req) { tp.persist_req = false; tp_persist_last(); }
+    if (tp.an_want && !s_an.alive) { tp.an_want = false; tape_tempo_start(); }
+    if (tp.save_missed && !tp.save_busy && !tp.autosave_req) {
+        tp.save_missed = false;
+        if (tp.take_dirty && tp.len > 1 && !tp.recording) {
+            tp.save_a = tp.cropped ? tp.in_pt : 0;
+            tp.save_b = tp.cropped ? tp.out_pt : tp.len;
+            tp.save_crop = tp.cropped;
+            tp.autosave_req = true;
+        }
+    }
     if (!tp.autosave_req || tp.save_busy) return;
     tp.autosave_req = false;
     tape_spawn_save(tp.save_a, tp.save_b, tp.save_crop, true);
@@ -2225,16 +2319,21 @@ fxrack_t tp_rk;                                // pointer-view over tp's FX inst
 // CV matrix destinations (order = the TPM_* enum in tape_priv.h). The FX row
 // labels are LIVE — refreshed from the rack whenever the CV page opens, so
 // "FX1 A" reads as "Dly Mix" when a delay sits in FX1.
-const char *tape_mtx_labels[TPM_N] = { "Crop In", "Crop Out", "Scrub",
-                                       "Level", "Cutoff",
-                                       "FX1 (off)", "FX1 (off)",
-                                       "FX2 (off)", "FX2 (off)", "Rev Mix",
-                                       "Reso", "Speed", "Length" };
+const char *tape_mtx_labels[TPM_N] = {
+    [TPM_IN] = "Crop In", [TPM_OUT] = "Crop Out", [TPM_WIN] = "Scrub",
+    [TPM_LVL] = "Level", [TPM_CUT] = "Cutoff",
+    [TPM_FX1A] = "FX1 (off)", [TPM_FX1B] = "FX1 (off)",
+    [TPM_FX2A] = "FX2 (off)", [TPM_FX2B] = "FX2 (off)", [TPM_RVMX] = "Rev Mix",
+    [TPM_RES] = "Reso", [TPM_SPD] = "Speed", [TPM_LEN] = "Length" };
+_Static_assert(TPM_N == 13, "a new CV destination needs a label and a default here");
 // the panel knobs as ABSOLUTE matrix entries (CV5..8 = 4..7), since 2026-12-16:
 // K5 tape speed, K6 window move (scrub), K7 loop length, K8 output filter
 // cutoff. Scrub and Length sit on the middle pair (Arlo). Reso is a Setup value
 // unless a jack is given to it. Drive stays Setup-only (Arlo 2026-07-25).
-const int8_t tape_mtx_defaults[TPM_N] = { -1, -1, 5, -1, 7, -1, -1, -1, -1, -1, -1, 4, 6 };
+const int8_t tape_mtx_defaults[TPM_N] = {
+    [TPM_IN] = -1, [TPM_OUT] = -1, [TPM_LVL] = -1,
+    [TPM_FX1A] = -1, [TPM_FX1B] = -1, [TPM_FX2A] = -1, [TPM_FX2B] = -1, [TPM_RVMX] = -1, [TPM_RES] = -1,
+    [TPM_SPD] = 4, [TPM_WIN] = 5, [TPM_LEN] = 6, [TPM_CUT] = 7 };          // K5, K6, K7, K8
 
 void tape_mtx_refresh_labels(void)
 {
@@ -2255,7 +2354,7 @@ static esp_err_t tape_start(void)
     tp.level = 0.9f;
     tp.cutoff = 16000.0f;
     tp.res01 = 0.1f;
-    tp.flt_mode = TPF_DJ;                      // on the output, K8 around noon: low-pass left, high-pass right
+    tp.flt_mode = TPF_DJ;                      // on the output, the Filter knob around noon: low-pass left, high-pass right
     tp.dj_k = 0.5f; tp.ovr_keep = 1.0f;
     tp.monitor = true;
     tp.sync = true; tp.tape_bf = 0.0f; tp.speed = 1.0f; tp.play_cue = false; tp.rec_target_b = 0.0f;
@@ -2272,7 +2371,7 @@ static esp_err_t tape_start(void)
     tp_rk = (fxrack_t){ .od = &tp.od, .flg = &tp.flg, .trem = &tp.trem, .dly = &tp.dly,
                         .filt = &tp.filt, .band = &tp.band, .rv = &tp.rv, .slot = tp.fx_slot, .no_filter = true };
     cvmtx_init(&tp.mtx, (const char *const *)tape_mtx_labels, TPM_N, tape_mtx_defaults);
-    tp.mtx.nodirty = (1u << TPM_WIN) | (1u << TPM_SPD) | (1u << TPM_LEN);   // K5 window move and K8 speed are performance-only, never autosaved
+    tp.mtx.nodirty = (1u << TPM_WIN) | (1u << TPM_SPD) | (1u << TPM_LEN);   // scrub, speed and length are performance-only, never autosaved
     tp.len_fr = 0; tp.mov_fr = 0; tp.spd_k = 0.5f; tp.spd_user = 1.0f;
     if (tp_tape_alloc(TP_LEN_SECS[tp.len_sel] * TP_RATE) < 0) {
         ESP_LOGE(TAG, "tape bank alloc failed");
@@ -2286,7 +2385,7 @@ static void tape_stop(void)
 {
     worker_stop(&s_an, 4000);                          // the tempo finder, if one is running
     tp.playing = false; tp.recording = false;
-    tp.pending_fresh = false; tp.autosave_req = false;
+    tp.autosave_req = false; tp.save_missed = false;
     if (recording_is_active()) recording_finish();     // finalize a card take in flight
     recording_cancel_prepared();                       // drop a parked (empty) writer
     while (tp.save_busy) vTaskDelay(pdMS_TO_TICKS(20));   // let any in-flight save finish
@@ -2324,6 +2423,7 @@ static cJSON *tape_preset_save(void)
     cJSON_AddNumberToObject(o, "rtr", tp.tr_rec);
     cJSON_AddNumberToObject(o, "flt", tp.flt_mode);
     cJSON_AddNumberToObject(o, "cut", tp.cutoff);
+    cJSON_AddNumberToObject(o, "djk", tp.dj_k);
     cJSON_AddNumberToObject(o, "res", tp.res01);
     cJSON_AddNumberToObject(o, "drv", tp.drive);
     fxrack_save(&tp_rk, o);                     // slots + every effect param (incl. sync/div)
@@ -2335,7 +2435,7 @@ static cJSON *tape_preset_save(void)
     cJSON_AddNumberToObject(o, "rquant", tp.rec_quant);
     cJSON_AddBoolToObject(o, "sync", tp.sync);
     cJSON_AddBoolToObject(o, "mon", tp.monitor);
-    cJSON_AddNumberToObject(o, "fxr2", tp.fx_route);  // FX route; absent in old presets = PRE
+    cJSON_AddNumberToObject(o, "fxr2", tp.fx_route);  // FX route
     cJSON_AddBoolToObject(o, "osht", tp.play_oneshot);
     cJSON_AddNumberToObject(o, "ptm", tp.play_trig);
     cJSON_AddStringToObject(o, "lbid", tp.lb_id);
@@ -2368,8 +2468,10 @@ static void tape_preset_load(const cJSON *node)
     // module-wide setting now and a preset must not silently repoint it
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "ptr"))  && cJSON_IsNumber(j)) tp.tr_play = (j->valueint == 9) ? 9 : 8;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "rtr"))  && cJSON_IsNumber(j)) tp.tr_rec  = (j->valueint == 8) ? 8 : 9;
+    if (tp.tr_rec == tp.tr_play) tp.tr_rec = tp.tr_play == 8 ? 9 : 8;        // one gate cannot be both
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "flt"))  && cJSON_IsNumber(j)) tp.flt_mode = tp_clampi(j->valueint, 0, TPF_N - 1);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "cut"))  && cJSON_IsNumber(j)) tp.cutoff = tp_clampf((float)j->valuedouble, 30, 16000);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "djk"))  && cJSON_IsNumber(j)) tp.dj_k = tp_clampf((float)j->valuedouble, 0, 1);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "res"))  && cJSON_IsNumber(j)) tp.res01 = tp_clampf((float)j->valuedouble, 0, 1);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "drv"))  && cJSON_IsNumber(j)) tp.drive = tp_clampf((float)j->valuedouble, 0, 1);
     fxrack_load(&tp_rk, node);                  // slots + effect params; migrates legacy on/off bools + divisions
@@ -2381,20 +2483,12 @@ static void tape_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "rquant")) && cJSON_IsNumber(j)) tp.rec_quant = tp_clampi(j->valueint, 0, TPQ_N - 1);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "sync")) && cJSON_IsBool(j))   tp.sync = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "mon"))  && cJSON_IsBool(j))   tp.monitor = cJSON_IsTrue(j);
-    // route encodings, oldest first — all three shipped the same day, and "fxr"
-    // can NOT be read as "fxr2" because the value 2 means AUTO there and OFF here
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "fxp"))  && cJSON_IsBool(j))
-        tp.fx_route = cJSON_IsTrue(j) ? TPFX_POST : TPFX_PRE;
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "fxr"))  && cJSON_IsNumber(j)) {
-        static const int mig[4] = { TPFX_PRE, TPFX_POST, TPFX_POST, TPFX_OFF };  // 2 was AUTO -> POST
-        tp.fx_route = (j->valueint >= 0 && j->valueint < 4) ? mig[j->valueint] : TPFX_PRE;
-    }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "fxr2")) && cJSON_IsNumber(j))
         tp.fx_route = (j->valueint >= 0 && j->valueint < TPFX_N) ? j->valueint : TPFX_PRE;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "osht")) && cJSON_IsBool(j))   tp.play_oneshot = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "ptm")) && cJSON_IsNumber(j) && j->valueint >= 0 && j->valueint < TPT_N) tp.play_trig = (int8_t)j->valueint;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "lbid")) && cJSON_IsString(j)) strlcpy(tp.lb_id, j->valuestring, sizeof(tp.lb_id));
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "lbf")) && cJSON_IsNumber(j)) tp.lb_bf = (float)j->valuedouble;
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "lbf")) && cJSON_IsNumber(j)) tp.lb_bf = (j->valuedouble >= 2000.0 && j->valuedouble <= 2000000.0) ? (float)j->valuedouble : 0.0f;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "setbeats")) && cJSON_IsNumber(j)) tape_set_loop_beats(j->valueint);   // remote: the tape is n beats
 }
 
@@ -2405,7 +2499,7 @@ static int tape_inputs(machine_input_t *o, int max)
     int n = 0;
     MI_ADD(mi_pick("Play/stop", "ptr", tp.tr_play, 8, MI_TR));
     MI_ADD(mi_pick("Record punch", "rtr", tp.tr_rec, 9, MI_TR));
-    // K5..K7 are ABSOLUTE matrix entries (mxs/mxm), not fixed jobs
+    // K5..K8 are ABSOLUTE matrix entries (mxs/mxm), not fixed jobs
     return n;
 }
 

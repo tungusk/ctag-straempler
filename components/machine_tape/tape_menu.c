@@ -1,9 +1,11 @@
-// Tape UI — the screen IS the editor: one big waveform (the whole tape) with
-// the crop window boxed bright, material outside dimmed, a beat grid anchored
-// at the IN point, and a white (red while recording) playhead. Encoder: turn
-// moves the selected cursor (grid-snapped when a clock/BPM is known, zero-
-// cross otherwise), press cycles IN -> OUT -> WIN (slide both), hold = Setup.
-// TR1 = play/stop, TR2 = record punch. Everything else lives in Setup.
+// Tape UI — one big waveform (the whole tape) with the loop window lit and the
+// material outside it dimmed, a beat grid (the take's own beat when stamped,
+// else the clock's), a white (red while recording) playhead, a status panel
+// (what TR1/TR2 do now, what the four knobs read) and a strip of buttons.
+// Encoder: turn walks the strip and the IN / OUT / WIN readouts; press grabs
+// the selected one (turn then moves it, grid-snapped, zero-cross without a
+// grid) or fires the button; long-press = Setup.
+// TR1 = play/stop, TR2 = record / overdub. Everything else lives in Setup.
 #include <esp_http_server.h>
 #include <stdio.h>
 #include <math.h>
@@ -183,7 +185,7 @@ static void draw_header_status(void)
     const char *chn = tp.stereo ? "stereo" : "mono";  // Setup Channels, always in view
     _fg = tp.stereo ? (color_t){110, 190, 215} : (color_t){110, 114, 130}; TFT_print((char *)chn, hx, 2);
     hx += TFT_getStringWidth((char *)chn) + 8;
-    if (fabsf(tp.spd_user - 1.0f) > 0.004f) {        // K8 off noon: say how fast the tape runs
+    if (fabsf(tp.spd_user - 1.0f) > 0.004f) {        // Speed off noon: say how fast the tape runs
         char sp[12]; snprintf(sp, sizeof(sp), "x%.2f", tp.spd_user);
         _fg = (color_t){235, 190, 60}; TFT_print(sp, hx, 2);
         hx += TFT_getStringWidth(sp) + 8;
@@ -535,6 +537,7 @@ static void draw_crop_readout(void)
     }
     if (tp.len == 0) return;
     char a[16], b2[16]; fmt_secs(tp.in_pt, a, sizeof(a)); fmt_secs(tp.out_pt, b2, sizeof(b2));
+    bt = tape_grid_frames();                         // the grid that is drawn (the take's own beat when stamped)
     float beats = bt ? (float)(tp.out_pt - tp.in_pt) / (float)bt : 0;
     char seg[28]; int x = 6;
     _fg = (s_btn == TB_IN) ? TFT_CYAN : (color_t){150, 150, 162};
@@ -799,8 +802,8 @@ static unsigned head_sig(void)          // state word + bpm/clock fields (colour
 {
     return (tp.playing ? 1u : 0u) + (tp.recording ? 2u : 0u)
          + (tp.play_cue ? 1u << 20 : 0u) + (tp.locked_now ? 1u << 21 : 0u) + (tp.stereo ? 1u << 23 : 0u) + (tp.rec_clip ? 1u << 19 : 0u)
-         + (unsigned)tp.disp_bpm * 8u + (tp.disp_clk ? 4u : 0u) + (tp.follow_now ? 1u << 22 : 0u) + ((unsigned)tp.rec_dest << 16)
-         + ((unsigned)(tp.spd_user * 25.0f + 0.5f) << 24);      // the speed readout, in steps of 0.04
+         + (unsigned)(tp.disp_bpm + 0.5f) * 8u + (tp.disp_clk ? 4u : 0u) + (tp.follow_now ? 1u << 22 : 0u) + ((unsigned)tp.rec_dest << 16)
+         + (((unsigned)(tp.spd_user * 100.0f + 0.5f) & 0xFFu) << 24);   // the speed readout, to the 0.01 it prints
 }
 // position at 0.1 s resolution so the readout visibly counts while rolling
 static unsigned pos_sig(void) { return (unsigned)((float)tp.pos * 10.0f / TP_RATE); }
@@ -808,7 +811,8 @@ static unsigned s_sig_pos = 0;
 static unsigned crop_sig(void)
 {
     uint32_t ein, eout; tape_eff_window(&ein, &eout);
-    return ein * 2654435761u ^ eout * 40503u ^ ((unsigned)s_btn << 3) ^ (s_grab ? 1u : 0u);
+    // (and the beat: the grid lines and the beats readout are drawn from it)
+    return ein * 2654435761u ^ eout * 40503u ^ ((unsigned)s_btn << 3) ^ (s_grab ? 1u : 0u) ^ (tape_grid_frames() * 7919u);
 }
 
 static void redraw_strip(void) { draw_crop_readout(); draw_buttons(); draw_hint(); }
@@ -881,8 +885,9 @@ static void wave_follow(void)
 static void nudge(int dir)
 {
     if (tp.len == 0) return;
-    uint32_t bt = tape_beat_frames();
-    long step = (tp.disp_bpm > 0) ? (long)bt : (long)(tp.len / 200 + 1);
+    uint32_t bt = tape_grid_frames();
+    const bool grid = bt >= 64;
+    long step = grid ? (long)bt : (long)(tp.len / 200 + 1);
     long d = (long)dir * step;
     // switch on the element itself, not on its position in the enum — the scroll
     // order is a UI choice and has been reordered once already
@@ -890,7 +895,7 @@ static void nudge(int dir)
         long v = (long)tp.in_pt + d;
         v = v < 0 ? 0 : v;
         if (v > (long)tp.out_pt - 64) v = (long)tp.out_pt - 64;
-        if (tp.disp_bpm <= 0) v = (long)tape_snap((uint32_t)(v < 0 ? 0 : v));
+        if (!grid) v = (long)tape_snap((uint32_t)(v < 0 ? 0 : v));
         tp.in_pt = (uint32_t)(v < 0 ? 0 : v);
     } else if (s_btn == TB_OUT) {       // OUT (snaps to the IN-anchored grid)
         long v = (long)tp.out_pt + d;
@@ -917,6 +922,7 @@ static int tape_main_handler(int it_id, int event, void *ev_data)
     (void)it_id; (void)ev_data;
     switch (event) {
         case EV_ENTERED_MENU:
+            s_setup_return = -1;                   // (left a sub-page by long-press: Setup opens at its top again)
             if (tp.restore_pending) {              // reload last take (loop mode only)
                 tp.restore_pending = false;
                 if (tp.rec_dest == TPD_TAPE) tape_restore_last();
@@ -997,7 +1003,7 @@ static int tape_main_handler(int it_id, int event, void *ev_data)
             }
             unsigned ns = name_sig();                    // cheap; no TFT writes unless it moved
             if (ns != s_sig_name) { draw_header_name(); s_sig_name = ns; }
-            // the loop highlight follows Length / K5 about six times a second
+            // the loop highlight follows Length / Scrub about six times a second
             // (it waited for the slow tick, a second behind the knob)
             static uint8_t s_cdiv;
             if (++s_cdiv >= 4) {
@@ -1036,8 +1042,20 @@ static int tape_main_handler(int it_id, int event, void *ev_data)
 
 // ---- Setup (shared framework) ------------------------------------------------
 static const int BEAT_LADDER[] = { 1, 2, 3, 4, 6, 8, 12, 16, 24, 32 };
-#define BEAT_LADDER_N 10
+#define BEAT_LADDER_N ((int)(sizeof(BEAT_LADDER) / sizeof(BEAT_LADDER[0])))
 static int s_beats_idx = 3;           // "4 beats"
+// the rung nearest the crop AS IT IS (the row always opened at "4", so the first
+// turn jumped the crop from wherever it was)
+static int beats_idx_now(void)
+{
+    uint32_t g = tape_grid_frames();
+    if (g < 64 || tp.out_pt <= tp.in_pt) return s_beats_idx;
+    float b = (float)(tp.out_pt - tp.in_pt) / (float)g;
+    int best = 0;
+    for (int k = 1; k < BEAT_LADDER_N; k++)
+        if (fabsf((float)BEAT_LADDER[k] - b) < fabsf((float)BEAT_LADDER[best] - b)) best = k;
+    return best;
+}
 
 // Tape/transport params + edit actions live here; the FX rack lives on three
 // slot rows (FX1/FX2 generic + FX3 reverb), each opening the shared dynamic
@@ -1102,7 +1120,7 @@ static void tape_val(int i, char *v, size_t n)
     switch (i) {
         case 0:
             if (clock_core_src() == CLK_SRC_OFF) snprintf(v, n, "no clock");
-            else snprintf(v, n, "%d", BEAT_LADDER[s_beats_idx]);
+            else snprintf(v, n, "%d", BEAT_LADDER[beats_idx_now()]);
             break;
         case 1: snprintf(v, n, "%s", clock_source_name(clock_core_src())); break;   // core clock
         case 2: snprintf(v, n, "%.0f", clock_core_int_bpm()); break;                 // INT / fallback tempo
@@ -1154,13 +1172,13 @@ static void tape_val(int i, char *v, size_t n)
         case 30: {
             int b = tape_loop_beats();
             if (!b) snprintf(v, n, "-");
-            else snprintf(v, n, "%d%s %.1f", b, tp.stamp_src == TPS_GUESS ? " ~" : " =", (double)(TP_RATE * 60.0f / tp.tape_bf));
+            else snprintf(v, n, "%d%s %.1f", b, tp.stamp_src == TPST_GUESS ? " ~" : " =", (double)(TP_RATE * 60.0f / tp.tape_bf));
             break;
         }
         case 31:
             if (tp.an_state == TPA_RUN) snprintf(v, n, "%d%%", tp.an_progress);
             else if (tp.an_state == TPA_FAIL) snprintf(v, n, "no beat found");
-            else if (tp.an_state == TPA_DONE) snprintf(v, n, "%.2f", (double)(TP_RATE * 60.0f / tp.tape_bf));
+            else if (tp.an_state == TPA_DONE && tp.tape_bf > 0.0f) snprintf(v, n, "%.2f", (double)(TP_RATE * 60.0f / tp.tape_bf));
             else snprintf(v, n, "%s", tp.restore_id[0] ? "run >" : "-");
             break;
         case 33: snprintf(v, n, "%s", tp.stereo ? "stereo" : "mono"); break;
@@ -1197,14 +1215,15 @@ static void tape_adj(int i, int dir)
     float d = (float)dir;
     switch (i) {
         case 0:
-            s_beats_idx = tp_clampi(s_beats_idx + dir, 0, BEAT_LADDER_N - 1);
+            s_beats_idx = tp_clampi(beats_idx_now() + dir, 0, BEAT_LADDER_N - 1);
             tape_crop_beats(BEAT_LADDER[s_beats_idx]);
             break;
         case 1: clock_ui_cycle_src(dir); break;           // write-through to the core clock
         case 2: clock_ui_adj_bpm(d); break;
         case 3: { int m = tp.flt_mode + dir; if (m < 0) m = TPF_N - 1; if (m >= TPF_N) m = 0;
                   tp.flt_mode = m; } break;
-        case 4: tp.cutoff = tp_clampf(tp.cutoff * (dir > 0 ? 1.12f : 0.893f), 30, 16000); break;
+        case 4: if (tp.flt_mode == TPF_DJ) break;        // "knob": the row shows it is not this row's to set
+                tp.cutoff = tp_clampf(tp.cutoff * (dir > 0 ? 1.12f : 0.893f), 30, 16000); break;
         case 5: tp.res01 = tp_clampf(tp.res01 + d * 0.05f, 0, 1); break;
         case 6: tp.drive = tp_clampf(tp.drive + d * 0.05f, 0, 1); break;
         case 7: tp.level = tp_clampf(tp.level + d * 0.05f, 0, 1.2f); break;
@@ -1218,9 +1237,9 @@ static void tape_adj(int i, int dir)
         case 25: if (!tp.recording && !tp.playing)   // switch dest only when stopped
                      tp.rec_dest = tp.rec_dest == TPD_TAPE ? TPD_CARD : TPD_TAPE;
                  break;
-        case 26: tp.rec_quant = (tp.rec_quant + 1) % TPQ_N; break;   // off -> beat -> bar -> phrase
+        case 26: tp.rec_quant = (tp.rec_quant + (dir > 0 ? 1 : TPQ_N - 1)) % TPQ_N; break;   // off -> beat -> bar -> phrase
         case 29: tp.sync = !tp.sync; break;
-        case 30: { int b = tape_loop_beats(); if (b || tp.len) tape_set_loop_beats((b ? b : 4) + dir); break; }
+        case 30: { int b = tape_loop_beats(); if (b || tp.len) tape_set_loop_beats(b ? b + dir : 4); break; }   // no stamp yet: start at 4
         case 33: tape_set_stereo(!tp.stereo); break;   // refuses while the tape rolls
         case 34: tp.ovr_mix = !tp.ovr_mix; break;
         case 43: tp.scrub_knob = (int8_t)((tp.scrub_knob + 1) % TSK_N); break;
@@ -1237,6 +1256,7 @@ static void tape_adj(int i, int dir)
         case 39: tp.len_left   = (int8_t)((tp.len_left   + (dir > 0 ? 1 : TLL_N - 1)) % TLL_N); break;
         case 40: tp.loop_q     = (int8_t)((tp.loop_q     + (dir > 0 ? 1 : TLQ_N - 1)) % TLQ_N); break;
         case 35: {   // 100 -> 90 -> 80 -> 70 -> 50 %
+            if (!tp.ovr_mix) break;                      // "- (mix only)"
             static const float K[] = { 1.0f, 0.9f, 0.8f, 0.7f, 0.5f };
             int i = 0; while (i < 4 && tp.ovr_keep < K[i] - 0.01f) i++;
             tp.ovr_keep = K[(i + (dir > 0 ? 1 : 4)) % 5];
@@ -1260,7 +1280,7 @@ static int tape_action(int i)
         case 17: tape_reverse(); break;
         case 18: tape_fade(); break;
         case 19: crop_drop(); break;   // same drop as the Live button (+ its note)
-        case 20: if (tp_ui_stopped()) return M_TAPE_LOAD; break;   // Setup: same stop-first guard
+        case 20: if (tp_ui_stopped()) { s_setup_return = 20; return M_TAPE_LOAD; } break;   // Setup: same stop-first guard
         case 21: tape_clear(); break;
         case 31: tape_tempo_start(); break;
         case 41:   // first press: start watching. Second press: fit what moved; nothing moved = back to the full input
@@ -1364,8 +1384,10 @@ static int tape_load_handler(int it_id, int event, void *ev_data)
         return 0;
     }
     int r = sample_browser_event(event);
-    if (r == 1) { tape_load(sample_browser_selected()); return M_TAPE_MAIN; }
-    if (r == 2) return M_TAPE_SETUP;
+    // back to where it was opened from: Setup's row, or Live (cancel always
+    // went to the top of Setup)
+    if (r == 1) { s_setup_return = -1; tape_load(sample_browser_selected()); return M_TAPE_MAIN; }
+    if (r == 2) return s_setup_return == 20 ? M_TAPE_SETUP : M_TAPE_MAIN;
     return 0;
 }
 

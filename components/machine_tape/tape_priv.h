@@ -1,13 +1,16 @@
-// Tape — a single-track tape recorder/editor with eyes. One mono PSRAM tape
-// (15/30/60 s): record line-in onto it, or load any pool sample; the screen
-// is ONE BIG WAVEFORM with a crop window, playhead and a beat grid anchored
-// at the IN point (grid from the shared clock / beat listener, else a manual
-// BPM). Playback loops the crop; the FX chain (SVF filter -> drive -> reverb)
-// sits IN the signal path, so incoming audio monitors through it and the
-// record head taps POST-FX (you print the effects; Rec Source = TAPE
-// re-prints the tape through the chain). Crop ops: cut/copy/paste
-// (PSRAM clipboard), normalize, reverse, fade edges, save -> pool take.
-// Destructive ops require STOP (the audio task never sees a moving buffer).
+// Tape — a single-track tape recorder/looper with eyes. One PSRAM tape, mono
+// or stereo (Setup "Channels"), of a Setup-chosen length: record line-in onto
+// it, or load any pool sample. The screen is ONE BIG WAVEFORM with the loop
+// window, the playhead and a beat grid (the take's own beat when it carries a
+// clock stamp, else the core clock's). Playback loops the window; a stamped
+// take follows the clock and holds its bar line (Clock Lock).
+// Signal path: input -> drive -> FX rack -> record head (FX Route PRE prints
+// the rack, POST keeps it after the head, OFF bypasses it); the DJ filter and
+// Level sit on the OUTPUT and are never recorded.
+// Knobs (CV-matrix entries, tape_mtx_defaults): K5 Speed, K6 Scrub, K7 Length,
+// K8 Filter. TR1 play/stop, TR2 record / overdub.
+// Edits (copy/cut/paste, normalize, reverse, fade) need a stopped transport
+// and hold it while they run (TP_EDIT in tape.c).
 #ifndef TAPE_PRIV_H
 #define TAPE_PRIV_H
 
@@ -29,7 +32,7 @@
 #define TP_RATE      44100
 #define TP_PEAKS     300              // overview columns
 #define TP_FADE_MS   15               // "Fade Edges" ramp
-#define TP_LEN_OPTS  3                // 15 / 30 / 60 s
+#define TP_LEN_OPTS  3                // the Tape Len choices (TP_LEN_SECS in tape.c)
 
 // The tape is a BLOCK LIST, not one slab: single PSRAM allocs > ~2.1 MB are
 // refused on this board (slicer lesson — and exactly how tape-v1's first
@@ -72,7 +75,7 @@ enum { TSH_KEEP = 0, TSH_RESTART, TSH_N };          // Scrub Head: keep its plac
 enum { TLF_AUTO = 0, TLF_HEAD, TLF_START, TLF_N };  // Length From: scrub point once scrub has moved | the playhead | the loop start
 enum { TLL_ODD = 0, TLL_EVEN, TLL_BEFORE, TLL_N };  // Length Left: odd lengths | the same lengths | the same, ending at the point
 enum { TLQ_NOW = 0, TLQ_16TH, TLQ_BEAT, TLQ_N };    // Loop Change: at once | on the next sixteenth | on the next beat
-enum { TPS_NONE = 0, TPS_TAKE, TPS_GUESS, TPS_FOUND };
+enum { TPST_NONE = 0, TPST_TAKE, TPST_GUESS, TPST_FOUND };
 enum { TPA_IDLE = 0, TPA_RUN, TPA_DONE, TPA_FAIL };
 int  tape_tempo_start(void);        // UI: run the tempo finder on the loaded sample (background)
 void tape_set_loop_beats(int n);    // UI: the tape is n beats long (sets the stamp by hand)
@@ -121,9 +124,9 @@ typedef struct {
     // grid
     // clock: the CORE clock (clock_core(), clock.h) — source / ppq / internal
     // BPM are module-wide settings now; Tape's Setup rows write through
-    // Setup filter + drive: a per-sample svf + cubic soft-clip on the INCOMING
-    // audio, AHEAD of the FX rack (printed to tape). Distinct from the rack's
-    // FILT/BAND bricks — this is Tape's own always-there tone stage.
+    // Tape's own tone stage, distinct from the rack's FILT/BAND bricks: DRIVE
+    // (cubic soft-clip) on the INCOMING audio, ahead of the rack and printed;
+    // the FILTER (svf) on the OUTPUT since 2026-12-16, heard and never printed.
     int      flt_mode;                // TPF_*
     float    cutoff;                  // Hz
     float    res01;
@@ -156,9 +159,8 @@ typedef struct {
     volatile float mx_in, mx_out, mx_win;   // -1..+1, fraction of len
     volatile float mx_lvl;                  // -1..+1, additive on level
     volatile float mx_cut;                  // -1..+1, log-domain octaves-ish
-    // K5 window move / K6 cutoff / K7 reso are ABSOLUTE entries of the CV
-    // matrix since 2026-09-08 (tape_mtx_defaults); K8 stays unwired (Drive is
-    // Setup-only, Arlo 2026-07-25)
+    // The knobs are ABSOLUTE entries of the CV matrix (tape_mtx_defaults):
+    // K5 speed, K6 scrub, K7 length, K8 filter. Drive is Setup-only (Arlo 2026-07-25).
     int8_t   tr_play;                 // transport gate, 8 = TR1 / 9 = TR2 (preset "ptr", default TR1)
     // what the transport gate DOES (preset "ptm"): toggle play/stop (default), restart
     // from the window start on every hit, or play only while held
@@ -166,19 +168,19 @@ typedef struct {
     int8_t   scrub_knob;              // TSK_
     int8_t   scrub_step, scrub_head, len_from, len_left, loop_q;   // TSS_ / TSH_ / TLF_ / TLL_ / TLQ_
     // where the clock stamp (tape_bf) came from, and the tempo finder's state
-    uint8_t  stamp_src;               // TPS_NONE | TPS_TAKE (recorded / sidecar) | TPS_GUESS (loop length) | TPS_FOUND (analysis)
+    uint8_t  stamp_src;               // TPST_NONE | TPST_TAKE (recorded / sidecar) | TPST_GUESS (loop length) | TPST_FOUND (analysis)
     volatile int an_state;            // TPA_IDLE | TPA_RUN | TPA_DONE | TPA_FAIL
     volatile int an_progress;         // 0..100 while TPA_RUN
     bool     follow_now;              // playing at the clock's tempo (LOCK adds the beat-phase hold)
     char     lb_id[SAMPLE_ID_LEN];    // a hand-set Loop Beats: for this sample... (preset "lbid"/"lbf")
     float    lb_bf;                   // ...this many frames a beat
-    bool     an_want;                 // load: start the tempo finder once the load has returned
+    volatile bool an_want;            // start the tempo finder once the one still running has gone (UI tick)
     int8_t   tr_rec;                  // record punch gate, 8 / 9 (preset "rtr", default TR2)
-    float    win_move;                // K5: -1..1 window shift (0 at noon)
-    float    spd_k;                   // K8: 0..1 speed knob (0.5 = noon = straight); performance-only
+    float    win_move;                // Scrub (K6): the window shift, as a fraction of the tape
+    float    spd_k;                   // Speed (K5): 0..1 (0.5 = noon = straight); performance-only
     volatile long  len_off;           // Length: where the short loop sits inside the window (frames from its start)
     volatile long  len_fr;            // Length destination: the loop's length in frames (0 = the window as cropped)
-    volatile long  mov_fr;            // the window shift (K5 + matrix) in frames, on the beat grid when the tape has one
+    volatile long  mov_fr;            // the window shift (Scrub + matrix) in frames, on the beat grid when the tape has one
     float    spd_user;                // the speed multiple it asks for, glided (1 = straight)
     // clipboard
     tp_bank_t clip;                   // PSRAM banks, lazy
@@ -219,7 +221,8 @@ typedef struct {
     bool     take_dirty;             // buffer holds unsaved recorded audio
     bool     cropped;                // user actively set the crop on this take
     volatile bool autosave_req;      // audio task -> UI task: spawn the deferred save
-    volatile bool pending_fresh;     // fresh take queued, waiting for the save to finish
+    volatile bool save_missed;       // ... a request that found the writer busy: made again when it is done
+    volatile bool persist_req;       // audio / writer task -> UI task: write tapelast (restore_id changed)
     // session continuity: the id of what's in the buffer (last saved take id or
     // loaded sample name); persisted to CONFIG "tapelast" on leave and reloaded
     // on return so work-in-progress survives a machine switch.
@@ -231,7 +234,6 @@ typedef struct {
     bool     restore_pending;        // reload the persisted take on first Tape-screen entry
     int      take_num;               // session take counter -> "REC-###" title until saved
     // load progress ("" = idle) for the menu
-    char     load_note[24];
     // Crop-drop confirmation for the Live page: the drop is a background copy
     // with no visible effect on the tape, so without this it looks like nothing
     // happened. Holds the dropped id; counts down on the SLOW menu tick.
@@ -254,7 +256,6 @@ typedef struct {
     volatile bool play_cue;           // play pressed, waiting for the loop's bar line
     float    cue_prev;                // bar phase last block (the cue fires when it wraps)
     float    speed;                   // play speed this block (1 = straight)
-    float    lock_err;                // beat-phase error, beats (+ = tape behind) — diagnostic
     volatile bool locked_now;         // the loop is being held on the clock this block (header "LOCK")
     float    save_bf, save_g0;        // the stamp of the range a save is writing (sidecar)
     uint32_t ovr_last;                // overdub at speed > 1: the last frame written (gap fill)
@@ -273,9 +274,9 @@ extern fxrack_t     tp_rk;        // pointer-view over tp's effect instances
 // A/B mean follows the loaded effect; the row label tracks it) + reverb mix.
 enum { TPM_IN = 0, TPM_OUT, TPM_WIN, TPM_LVL, TPM_CUT,
        TPM_FX1A, TPM_FX1B, TPM_FX2A, TPM_FX2B, TPM_RVMX,
-       TPM_RES,   // appended 2026-09-08 (K7's home) — after RVMX so old mxs indices hold
-       TPM_SPD,   // appended 2026-12-15 (K8's home): tape speed
-       TPM_LEN,   // appended 2026-12-15: loop length, from the loop start (CV3 by default)
+       TPM_RES,   // filter resonance
+       TPM_SPD,   // tape speed (K5 by default)
+       TPM_LEN,   // loop length (K7 by default)
        TPM_N };
 
 // labels are LIVE (the FX rows rename with the slot's effect): tape.c owns the
@@ -338,6 +339,7 @@ static inline float tp_cut_eff(void){
 void tape_eff_window(uint32_t *in, uint32_t *out);
 // grid beat length in frames (clock if locked, else manual bpm)
 uint32_t tape_beat_frames(void);
+uint32_t tape_grid_frames(void);         // the tape's own beat when it is stamped, else the clock's
 
 // ---- UI-context operations -------------------------------------------------
 // All of these MUTATE the buffer and so refuse unless the transport is stopped —
@@ -352,7 +354,7 @@ int  tape_set_stereo(bool on);            // Setup Channels; clears the tape. 0 
 int  tape_copy(void);                     // crop -> clipboard. 0 ok
 int  tape_cut(void);                      // copy + delete crop (close gap)
 int  tape_paste(void);                    // insert clipboard at IN. 0 ok
-// CROP: write the audible loop to usr/TAPE/TCR_NNNN.WAV, then load that file
+// CROP: write the audible loop to usr/TAPE/TLP_NNNN.WAV, then load that file
 // back as the tape's content. Legal WHILE PLAYING (refuses only while
 // recording). Nothing is lost — an unsaved take is persisted whole before the
 // buffer is replaced. 0 = the writer started.
