@@ -526,27 +526,34 @@ static inline float tp_flt_out(svf_t *sv, float x, float coef, float q)
 static void tp_flt_plan(float *coef, float *q)
 {
     static int was_hp = 0;
-    float fc;
-    s_fdry = false;
+    // the powf, the tan inside svf_coef and the damping are worked out only when
+    // the knob, its CV or the resonance moved: a resting filter costs none of them
+    static float pd = -9.0f, pr = -9.0f, pc, pq;
     const float dz = 0.08f;
     float d = tp_clampf((tp.dj_k - 0.5f) * 2.0f + tp.mx_cut, -1.0f, 1.0f);
-    if (d > dz) {
-        // coming in from the open centre the high-pass starts from rest, so
-        // its first output is the signal itself
-        if (!was_hp) { svf_reset(&tp.flt); svf_reset(&tp.flt_r); }
-        was_hp = 1; s_fhp = true;
-        fc = 20.0f * powf(400.0f, (d - dz) / (1.0f - dz));
-    } else {
-        was_hp = 0; s_fhp = false;
-        if (d < -dz) fc = 16000.0f * powf(30.0f / 16000.0f, (-d - dz) / (1.0f - dz));
-        else { fc = 16000.0f; s_fdry = true; }   // kept running, so the low-pass is ready when the knob leaves the centre
+    if (d != pd || tp.res01 != pr) {
+        float fc;
+        s_fdry = false;
+        if (d > dz) {
+            // coming in from the open centre the high-pass starts from rest, so
+            // its first output is the signal itself
+            if (!was_hp) { svf_reset(&tp.flt); svf_reset(&tp.flt_r); }
+            was_hp = 1; s_fhp = true;
+            fc = 20.0f * powf(400.0f, (d - dz) / (1.0f - dz));
+        } else {
+            was_hp = 0; s_fhp = false;
+            if (d < -dz) fc = 16000.0f * powf(30.0f / 16000.0f, (-d - dz) / (1.0f - dz));
+            else { fc = 16000.0f; s_fdry = true; }   // kept running, so the low-pass is ready when the knob leaves the centre
+        }
+        pc = svf_coef(fc, TP_RATE, 1.0f);
+        pq = svf_damp(tp.res01, 0.6f, 2.0f);
+        pd = d; pr = tp.res01;
     }
-    *coef = svf_coef(fc, TP_RATE, 1.0f);
+    *coef = pc; *q = pq;
     { static float to = -1.0f; static bool hp_was;
       s_fc = (to < 0.0f || hp_was != s_fhp) ? *coef : to;      // (a change of side starts from rest: no ramp across it)
       s_fc_d = (*coef - s_fc) * (1.0f / (float)(MACHINE_BLOCK / 2));
       to = *coef; hp_was = s_fhp; }
-    *q = svf_damp(tp.res01, 0.6f, 2.0f);
     if (!(fabsf(tp.flt.lp) < 1e9f) || !(fabsf(tp.flt.bp) < 1e9f)) svf_reset(&tp.flt);
     if (!(fabsf(tp.flt_r.lp) < 1e9f) || !(fabsf(tp.flt_r.bp) < 1e9f)) svf_reset(&tp.flt_r);
 }
@@ -649,6 +656,44 @@ static inline float tp_noon(float x, float dz, float full)
     if (x > dz)  return (x - dz) * full / (full - dz);
     if (x < -dz) return (x + dz) * full / (full - dz);
     return 0.0f;
+}
+
+// Loop Feel: how scrub and Length behave on a take with a grid. Three named
+// settings of the five rules (step, head, from, left, change).
+//   slide:  scrub moves by beats and keeps its place; Length counts from the scrub point
+//   repeat: Length grabs what is playing and restarts there, on the 16th (beat repeat)
+//   hop:    scrub hops one loop length a step; changes land on the beat
+// tape_set_feel is ONE store from the UI task; the audio task deals the five
+// rules out at the top of its own block (written one by one from the UI, a
+// block could run some rules of the old feel with some of the new).
+// the loop window tape_fit_kick found, waiting for the audio task
+static struct { volatile bool ready; float bf, g0; uint32_t in, out, len; } s_fit;
+static void tp_fit_take(void)
+{
+    if (!s_fit.ready) return;
+    s_fit.ready = false;
+    if (tp.recording || tp.len != s_fit.len) return;  // the tape moved on since it was worked out
+    tp.tape_bf = s_fit.bf; tp.tape_g0 = s_fit.g0;
+    tp.stamp_src = TPST_TAKE;
+    tp.in_pt = s_fit.in; tp.out_pt = s_fit.out;
+}
+static int8_t s_feel_set = -1;
+void tape_set_feel(int feel)
+{
+    tp.feel = (int8_t)((feel < 0 || feel >= TPL_N) ? TPL_SLIDE : feel);
+}
+static void tp_feel_deal(void)
+{
+    static const int8_t F[TPL_N][5] = {
+        { TSS_BEATS, TSH_KEEP,    TLF_AUTO,  TLL_ODD,  TLQ_NOW  },
+        { TSS_BEATS, TSH_RESTART, TLF_HEAD,  TLL_EVEN, TLQ_16TH },
+        { TSS_LOOP,  TSH_KEEP,    TLF_START, TLL_EVEN, TLQ_BEAT },
+    };
+    int8_t f = tp.feel;
+    if (f == s_feel_set || f < 0 || f >= TPL_N) return;
+    s_feel_set = f;
+    tp.scrub_step = F[f][0]; tp.scrub_head = F[f][1]; tp.len_from = F[f][2];
+    tp.len_left = F[f][3]; tp.loop_q = F[f][4];
 }
 
 // ---- the stages of one audio block (tape_process calls them in this order) ------
@@ -1084,6 +1129,9 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                          const int32_t in[MACHINE_BLOCK],
                          const machine_io_t *io)
 {
+
+    tp_feel_deal();                  // Loop Feel, if the UI changed it
+    tp_fit_take();                   // a loop window the UI task worked out (tape_fit_kick)
 
     static cvmed_t med[8];
     int cvm[8];
@@ -1821,24 +1869,6 @@ TP_EDIT(int, tape_fade_e)
 }
 void tape_fade(void) { tape_fade_e(); }
 
-// Loop Feel: how scrub and Length behave on a take with a grid. Three named
-// settings of the five rules (step, head, from, left, change).
-//   slide:  scrub moves by beats and keeps its place; Length counts from the scrub point
-//   repeat: Length grabs what is playing and restarts there, on the 16th (beat repeat)
-//   hop:    scrub hops one loop length a step; changes land on the beat
-void tape_set_feel(int feel)
-{
-    static const int8_t F[TPL_N][5] = {
-        { TSS_BEATS, TSH_KEEP,    TLF_AUTO,  TLL_ODD,  TLQ_NOW  },
-        { TSS_BEATS, TSH_RESTART, TLF_HEAD,  TLL_EVEN, TLQ_16TH },
-        { TSS_LOOP,  TSH_KEEP,    TLF_START, TLL_EVEN, TLQ_BEAT },
-    };
-    if (feel < 0 || feel >= TPL_N) feel = TPL_SLIDE;
-    tp.feel = (int8_t)feel;
-    tp.scrub_step = F[feel][0]; tp.scrub_head = F[feel][1]; tp.len_from = F[feel][2];
-    tp.len_left = F[feel][3]; tp.loop_q = F[feel][4];
-}
-
 // ---- save take -> pool take (background job) -----------------------------------
 // Writes frames [save_a, save_b) as usr/<id>.WAV. Manual "Save Crop" and the
 // auto-save both stage save_a/save_b/save_crop then spawn this.
@@ -2141,10 +2171,15 @@ void tape_fit_kick(void)
     if (!e) ESP_LOGW(TAG, "take fit: no RAM for the downbeat search, window from the start");
     uint32_t out = start + (uint32_t)(win + 0.5f);
     if (out > len) out = len;
-    tp.tape_bf = bf;
-    tp.tape_g0 = (float)fmod(4.0 - fmod((double)start / (double)bf, 4.0), 4.0);   // a bar line at the window start
-    tp.stamp_src = TPST_TAKE;
-    tp.in_pt = start; tp.out_pt = out;
+    // hand it to the audio task, which takes all of it between two blocks (four
+    // stores from here could land either side of a block: a stamp without its
+    // window, or a punch-in in between)
+    s_fit.bf = bf;
+    s_fit.g0 = (float)fmod(4.0 - fmod((double)start / (double)bf, 4.0), 4.0);   // a bar line at the window start
+    s_fit.in = start; s_fit.out = out; s_fit.len = len;
+    s_fit.ready = true;
+    machine_block_wait();                             // (the save that follows carries the stamp)
+    if (s_fit.ready) tp_fit_take();                   // no audio block came by: nothing to race with
 }
 
 // UI task: spawn the auto-save the audio task requested (buffer is held intact
@@ -2313,6 +2348,7 @@ void tape_mtx_refresh_labels(void)
 static esp_err_t tape_start(void)
 {
     memset(&tp, 0, sizeof(tp));
+    s_feel_set = -1; s_fit.ready = false;
     tp.len_sel = 1;                            // 30 s default
     tp.tr_play = 8; tp.tr_rec = 9;            // TR1 play, TR2 record unless the preset says otherwise
     tp.level = 0.9f;

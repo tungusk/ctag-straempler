@@ -274,6 +274,7 @@ static bool wave_col_desc(int x, wcol_t *d)
     if (x < W_X || x >= W_X + W_W) return false;
     uint32_t ein, eout; tape_eff_window(&ein, &eout);
     int xi = frame_x(ein), xo = frame_x(eout);
+    if (xo > W_X + W_W - 1) xo = W_X + W_W - 1;      // a loop that runs to the end of the view: its edge is the last column (it had no tick)
     // grid tick at this column? A clock-stamped take shows ITS OWN beats and bar
     // lines (the places scrub and Length land on); an unstamped one shows the
     // clock's beat counted from the loop start. Zoomed out, the beat ticks go
@@ -337,7 +338,7 @@ static void wave_col(int x)
     wcol_t d;
     if (!wave_col_desc(x, &d)) return;
     _bg = TFT_BLACK; TFT_fillRect(x, y0, 1, h, _bg);
-    if (d.grid) TFT_drawLine(x, y0, x, y0 + h, d.grid == 2 ? BAR_COL : GRID_COL);
+    if (d.grid) TFT_drawLine(x, y0, x, yb, d.grid == 2 ? BAR_COL : GRID_COL);   // (to yb: it ran one row below the strip this column clears)
     if (d.ph)   TFT_drawLine(x, cy - d.ph, x, cy + d.ph, d.lit ? wave_lit() : WF_DIM);
     if (d.crop) TFT_drawLine(x, y0, x, yb, CROP_COL);
     if (d.box == 1) TFT_drawLine(x, y0, x, yb, wave_box_col());
@@ -425,6 +426,7 @@ static void draw_crop_sel(void)
     }
     if (s_btn == TB_OUT) {
         int x = frame_x(eout);
+        if (x > W_X + W_W - 1) x = W_X + W_W - 1;
         for (int k = 0; k < wdt && x - k >= W_X; k++) TFT_drawLine(x - k, y0, x - k, y0 + h - 1, hi);
     }
 }
@@ -508,7 +510,7 @@ static void draw_playhead(void)
     if ((tp.len || tp.recording) && tp.rec_dest == TPD_TAPE) ph = frame_x((uint32_t)tp.pos);
     if (ph == s_last_ph && !tp.recording) return;
     if (s_last_ph >= 0 && s_last_ph != ph) wave_col(s_last_ph);
-    if (ph >= 0) TFT_drawLine(ph, y0, ph, y0 + h, tp.recording ? REC_COL : PH_COL);
+    if (ph >= 0) TFT_drawLine(ph, y0, ph, y0 + h - 1, tp.recording ? REC_COL : PH_COL);
     s_last_ph = ph;
 }
 
@@ -968,7 +970,8 @@ static int tape_main_handler(int it_id, int event, void *ev_data)
             // first' on file load"). Guard it here, like the edit actions do.
             else if (s_btn == TB_NAME) { if (tp_ui_stopped()) return M_TAPE_LOAD; }
             else if (tb_is_fx(s_btn)) {                             // cycle this slot's effect IN PLACE
-                fxrack_menu_adj(&tp_rk, s_btn - TB_FX1, -1, +1);    //   (params: long-press -> Setup > FX)
+                fxrack_menu_adj(&tp_rk, s_btn - TB_FX1, -1, +1);    //   (params: long-press -> its page)
+                tape_mtx_refresh_labels();                          // a knob routed to this slot is named after the effect
                 // the WAVEFORM is unchanged by an effect swap: repaint the strip
                 // only. draw_wave() is 300 columns of PSRAM shadow-FB writes and
                 // starves the audio path — a redraw that clicks for no reason.
@@ -1075,7 +1078,7 @@ static const uint8_t TAPE_ROW[] = {
     R_CLKSRC, R_BPM, R_LBEATS, R_TEMPO,                              // clock and grid
     R_FX1, R_FX2, R_FX3, R_RESO, R_DRIVE, R_LEVEL,                   // sound
     R_RSRC, R_MON, R_RMODE, R_RDEST,                                 // recording
-    R_CV, R_FIT,                                                     // patching
+    R_CV,                                                            // patching (Fit CV Range is the last row of that page)
     R_TLEN, R_CHAN, R_CLEAR,                                         // the tape itself
 };
 // Not rows any more (12-19), each because it is somewhere better or nowhere:
@@ -1096,7 +1099,6 @@ static const setup_item_t tape_setup_items[] = {
     {"TR2 Mode",   ST_TOGGLE},   // tap (press in, press out) / hold (records while held)
     {"Record To",  ST_TOGGLE},   // tape (the loop) / card (long takes)
     {"CV Matrix",  ST_ACTION},
-    {"Fit CV Range", ST_ACTION}, // learn what each patched control sweeps, so it covers its whole destination
     {"Tape Size",  ST_TOGGLE},   // changing it clears the tape: asks first when there is a take
     {"Channels",   ST_TOGGLE},   // mono / stereo (stereo halves the tape; changing it clears the tape, asks first)
     {"Clear Tape", ST_ACTION},
@@ -1153,15 +1155,6 @@ static void tape_val(int i, char *v, size_t n)
         case 33: snprintf(v, n, "%s", s_wipe_ask == 33 ? "clears tape: again" : tp.stereo ? "stereo" : "mono"); break;
         case 32: snprintf(v, n, "%s", tp_tr1_name[tp_tr1_now()]); break;
         case 42: snprintf(v, n, "%s", tp_feel_name[tp.feel]); break;
-        case 41: {
-            if (tp.mtx.learn) { snprintf(v, n, "move them, press"); break; }
-            int k = cvmtx_range_mask(&tp.mtx), o = 0;
-            if (!k) { snprintf(v, n, "learn >"); break; }
-            o = snprintf(v, n, "CV");
-            for (int c = 0; c < 8 && o < (int)n - 2; c++) if (k & (1 << c)) o += snprintf(v + o, n - o, "%d", c + 1);
-            snprintf(v + o, n - o, " fitted >");
-            break;
-        }
         case 27: {
             int on = 0;
             for (int d = 0; d < tp.mtx.n; d++) if (tp.mtx.src[d] >= 0) on++;
@@ -1216,10 +1209,6 @@ static int tape_action(int i)
         case 12: s_setup_return = 12; s_cur_slot = 2; return M_TAPE_FX;   // FX3 reverb
         case 21: tape_clear(); break;
         case 31: tape_tempo_start(); break;
-        case 41:   // first press: start watching. Second press: fit what moved; nothing moved = back to the full input
-            if (!tp.mtx.learn) cvmtx_learn_begin(&tp.mtx);
-            else { if (!cvmtx_learn_end(&tp.mtx)) cvmtx_range_reset(&tp.mtx); machine_state_dirty(); }
-            break;
         case 27: s_setup_return = 27; return M_TAPE_CV;   // CV matrix page
     }
     return 0;

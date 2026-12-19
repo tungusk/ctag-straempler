@@ -241,3 +241,15 @@ Done, flashed to .85, pushed:
 Left: Fit CV Range is still a Setup row (moving it means changing the shared matrix page); R4, R5;
 the per-block cost items; the Setup table onto ptab; the one-pixel cosmetics.
 To listen to: scrub at full Length shortening the loop from the front; the 1/16-beat Length floor.
+
+## Status, 2026-12-19 night (the open items)
+
+Done, flashed, pushed: Fit CV Range is the last row of the shared CV Matrix page (every host gets
+it; Setup is 21 rows). R4: Loop Feel is one store, dealt out by the audio task. R5: the loop window
+found by `tape_fit_kick` is handed to the audio task and taken between two blocks. The filter's
+powf / coefficient / damping are worked out only when the knob, its CV or the resonance moved
+(stopped block cost on .85 about 295 -> 245 us). M11: right crop tick on a loop that runs to the end
+of the view, grid lines and playhead no longer one row below the strip, a knob's label follows an
+effect cycled on the Live page.
+Still open, by choice: the Setup table onto ptab; `wave_col_desc` recomputing the window per
+column; function statics surviving a machine switch; the mix overdub row (returns with mix overdub).

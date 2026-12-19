@@ -218,6 +218,27 @@ bool cvmtx_any(const cvmtx_t *m)
 // ---- the page ----------------------------------------------------------------
 static int s_pos = 0, s_field = 0;   // field: 0 nav / 1 edit src / 2 edit amt
 
+// the last row, on every host's matrix: FIT CV RANGE. Press, move the patched
+// controls through their travel, press again: each one that moved then covers
+// its whole destination. A second press with nothing moved puts every channel
+// back to the full input.
+static void mtx_fit_row(const cvmtx_t *m, int y, int fh)
+{
+    _bg = (s_pos == cvm_n(m)) ? (color_t){10, 18, 56} : TFT_BLACK;
+    TFT_fillRect(0, y - 2, _width, fh + 4, _bg);
+    char v[24]; int k = cvmtx_range_mask(m), o = 0;
+    if (m->learn) snprintf(v, sizeof(v), "move them, press");
+    else if (!k)  snprintf(v, sizeof(v), "learn >");
+    else {
+        o = snprintf(v, sizeof(v), "CV");
+        for (int c = 0; c < 8 && o < (int)sizeof(v) - 2; c++) if (k & (1 << c)) o += snprintf(v + o, sizeof(v) - o, "%d", c + 1);
+        snprintf(v + o, sizeof(v) - o, " fitted >");
+    }
+    _fg = TFT_WHITE; TFT_print("Fit CV Range", 8, y);
+    _fg = m->learn ? TFT_CYAN : (color_t){170, 170, 180};
+    TFT_print(v, _width - 10 - TFT_getStringWidth(v), y);
+}
+
 static void mtx_redraw(const cvmtx_t *m, const char *title)
 {
     TFT_resetclipwin();
@@ -232,7 +253,10 @@ static void mtx_redraw(const cvmtx_t *m, const char *title)
     if (s_pos >= vis) top = s_pos - vis + 1;
     for (int r = 0; r < vis; r++) {
         int i = top + r;
-        if (i >= cvm_n(m)) break;
+        if (i >= cvm_n(m)) {                        // one row past the destinations: Fit CV Range
+            if (i == cvm_n(m)) mtx_fit_row(m, y0 + r * row_h, fh);
+            break;
+        }
         int y = y0 + r * row_h;
         _bg = (i == s_pos) ? (color_t){10, 18, 56} : TFT_BLACK;
         TFT_fillRect(0, y - 2, _width, fh + 4, _bg);
@@ -280,7 +304,7 @@ int cvmtx_menu_event(cvmtx_t *m, int event, const char *title,
                     else m->amt[s_pos] = a > 1.0f ? 1.0f : a;
                 }
             }
-            else { s_pos++; if (s_pos >= m->n) s_pos = -1; }
+            else { s_pos++; if (s_pos > m->n) s_pos = -1; }   // (row n = Fit CV Range)
             mtx_redraw(m, title);
             break;
         case EV_BWD:
@@ -289,15 +313,21 @@ int cvmtx_menu_event(cvmtx_t *m, int event, const char *title,
                 if (m->mode[s_pos] == CVM_ABS) { m->mode[s_pos] = CVM_OFFSET; m->amt[s_pos] = 1.0f; }
                 else { float a = m->amt[s_pos] - 0.05f; if (a < -1.0f) a = -1.0f; m->amt[s_pos] = a; }
             }
-            else { s_pos--; if (s_pos < -1) s_pos = m->n - 1; }
+            else { s_pos--; if (s_pos < -1) s_pos = m->n; }
             mtx_redraw(m, title);
             break;
         case EV_SHORT_PRESS:
-            if (s_pos == -1) return ret_page;
+            if (s_pos == -1) { m->learn = false; return ret_page; }   // (leaving withdraws a fit in progress)
+            if (s_pos == m->n) {                         // Fit CV Range: start watching / fit what moved
+                if (!m->learn) cvmtx_learn_begin(m);
+                else { if (!cvmtx_learn_end(m)) cvmtx_range_reset(m); machine_state_dirty(); }
+                mtx_redraw(m, title);
+                break;
+            }
             s_field = (s_field + 1) % 3;                 // nav -> src -> amt -> nav
             mtx_redraw(m, title);
             break;
-        case EV_LONG_PRESS: return live_page;
+        case EV_LONG_PRESS: m->learn = false; return live_page;
         default: break;
     }
     return 0;
