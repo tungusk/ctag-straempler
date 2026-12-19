@@ -695,14 +695,13 @@ static void sp_knob(int src, char *lab, char *val, size_t n)
             break;
         case TPM_CUT:
             snprintf(lab, n, "FILTER");
-            if (tp.flt_mode == TPF_OFF) snprintf(val, n, "off");
-            else if (tp.flt_mode == TPF_DJ) {
+            {
                 const float dz = 0.08f;
                 float k = (tp.dj_k - 0.5f) * 2.0f;
                 if (k > dz)       sp_hz(val, n, "HP", 20.0f * powf(400.0f, (k - dz) / (1.0f - dz)));
                 else if (k < -dz) sp_hz(val, n, "LP", 16000.0f * powf(30.0f / 16000.0f, (-k - dz) / (1.0f - dz)));
                 else              snprintf(val, n, "open");
-            } else sp_hz(val, n, tp.flt_mode == TPF_LP ? "LP" : tp.flt_mode == TPF_HP ? "HP" : "BP", tp.cutoff);
+            }
             break;
         default: {
             const char *l = tape_mtx_labels[d];
@@ -724,7 +723,7 @@ static void draw_panel(bool force)
     else if (tp.play_cue)  { a = "WAIT"; b = "DUB"; col[0] = 3; }
     else if (tp.playing)   { a = "STOP"; b = tp.ovr_mix ? "DUB +" : "DUB"; col[1] = 2; }
     else                   { a = tp.len ? "PLAY" : "-"; b = tp.len ? "NEW" : "REC"; col[0] = tp.len ? 1 : 0; col[1] = 2; }
-    if (!tp.recording && tp.len && tp.play_trig == TPT_RETRIG) a = "RETRIG";
+    if (!tp.recording && tp.len && tp.play_trig == TPT_RETRIG) a = tp.play_oneshot ? "ONCE" : "RETRIG";
     if (!tp.recording && tp.len && tp.play_trig == TPT_GATE)   a = "GATE";
     snprintf(t[0], 14, "%s", a); snprintf(t[1], 14, "%s", b);
     for (int k = 0; k < 4; k++) sp_knob(4 + k, t[2 + k], t[6 + k], 14);
@@ -1060,78 +1059,76 @@ static int beats_idx_now(void)
 // Tape/transport params + edit actions live here; the FX rack lives on three
 // slot rows (FX1/FX2 generic + FX3 reverb), each opening the shared dynamic
 // per-slot sub-page (Effect select + its params). Keeps this list readable.
+// THE ROWS, in the order they are shown. The numbers are each row's fixed id:
+// tape_val / tape_adj / tape_action switch on the id, so a row can move or go
+// without renumbering anything (ids that are missing are rows that were removed:
+// Filter 3, Cutoff 4, Copy/Cut/Paste 13-15, Play Mode 24, Rec Quant 26, and the
+// five scrub/Length rule rows 36-40 that Loop Feel now sets together).
+enum { R_CROPB = 0, R_CLKSRC = 1, R_BPM = 2, R_RESO = 5, R_DRIVE = 6, R_LEVEL = 7, R_RSRC = 8, R_MON = 9,
+       R_FX1 = 10, R_FX2 = 11, R_FX3 = 12, R_NORM = 16, R_REV = 17, R_FADE = 18, R_CROP = 19, R_LOAD = 20,
+       R_CLEAR = 21, R_TLEN = 22, R_RMODE = 23, R_RDEST = 25, R_CV = 27, R_ROUTE = 28, R_LOCK = 29,
+       R_LBEATS = 30, R_TEMPO = 31, R_TR1 = 32, R_CHAN = 33, R_OVR = 34, R_KEEP = 35, R_FIT = 41,
+       R_FEEL = 42, R_SKNOB = 43 };
+static const uint8_t TAPE_ROW[] = {
+    R_TR1, R_FEEL, R_SKNOB, R_LOCK,                                  // playing
+    R_CLKSRC, R_BPM, R_LBEATS, R_TEMPO, R_CROPB,                     // clock and grid
+    R_FX1, R_FX2, R_FX3, R_ROUTE, R_RESO, R_DRIVE, R_LEVEL,          // sound
+    R_RSRC, R_MON, R_RMODE, R_RDEST, R_OVR, R_KEEP,                  // recording
+    R_CV, R_FIT,                                                     // patching
+    R_LOAD, R_CROP, R_NORM, R_REV, R_FADE, R_TLEN, R_CHAN, R_CLEAR,  // the tape itself
+};
+#define TAPE_ROWS ((int)sizeof(TAPE_ROW))
 static const setup_item_t tape_setup_items[] = {
-    {"Crop Beats", ST_RANGE},  {"Clock Src",  ST_TOGGLE}, {"Manual BPM", ST_RANGE},
-    {"Filter",     ST_TOGGLE}, {"Cutoff",     ST_RANGE},  {"Reso",       ST_RANGE},
-    {"Drive",      ST_RANGE},  {"Level",      ST_RANGE},  {"Rec Source", ST_TOGGLE},
-    {"Monitor",    ST_TOGGLE},
-    {"FX1",        ST_ACTION}, {"FX2",        ST_ACTION}, {"FX3 Reverb", ST_ACTION},
-    {"Copy",       ST_ACTION}, {"Cut",        ST_ACTION}, {"Paste",      ST_ACTION},
-    {"Normalize",  ST_ACTION}, {"Reverse",    ST_ACTION}, {"Fade Edges", ST_ACTION},
-    {"Crop Loop",  ST_ACTION}, {"Load Sample", ST_ACTION}, {"Clear Tape", ST_ACTION},
-    {"Tape Len",   ST_TOGGLE}, {"Rec Mode",    ST_TOGGLE}, {"Play Mode",   ST_TOGGLE},
-    {"Rec Dest",   ST_TOGGLE}, {"Rec Quant",   ST_TOGGLE},
-    {"CV Matrix",  ST_ACTION},   // appended: the index-keyed switches above stay stable
-    {"FX Route",   ST_TOGGLE},   // 28: pre (printed to tape) vs post (output only)
-    {"Clock Lock", ST_TOGGLE},   // 29: a clock-stamped take follows the clock by speed
-    {"Loop Beats", ST_RANGE},    // 30: how many beats the tape holds (the stamp, by hand)
-    {"Find Tempo", ST_ACTION},   // 31: the Deck's tempo analysis on the loaded sample
-    {"TR1 Mode",   ST_TOGGLE},   // 32: toggle / retrig / gate
-    {"Channels",   ST_TOGGLE},   // 33: mono / stereo (stereo halves the tape; changing it clears the tape)
-    {"Overdub",    ST_TOGGLE},   // 34: replace (punch-in) / mix (adds to the tape)
-    {"Dub Keep",   ST_TOGGLE},   // 35: mix overdub only: how much of the old layer each pass leaves
-    // the rules of scrub and Length on a clock-stamped take; the first value of each is how it always was
-    {"Scrub Step",  ST_TOGGLE},  // 36: beats / loop (one loop length a step)
-    {"Scrub Head",  ST_TOGGLE},  // 37: keep place / restart
-    {"Length From", ST_TOGGLE},  // 38: auto (scrub point once scrub has moved) / playhead / loop start
-    {"Length Left", ST_TOGGLE},  // 39: odd lengths / same as right / same, before the point
-    {"Loop Change", ST_TOGGLE},  // 40: now / on the 16th / on the beat
-    {"Fit CV Range", ST_ACTION}, // 41: learn what each patched control sweeps, so it covers its whole destination
-    {"Loop Feel",   ST_TOGGLE},  // 42: rows 36-40 set together: classic / beat repeat / DJ loops / chop (custom = none of them)
-    {"Scrub Knob",  ST_TOGGLE},  // 43: end to end / noon = start
+    {"TR1 Mode",   ST_TOGGLE},   // start/stop / restart / hold / one-shot
+    {"Loop Feel",  ST_TOGGLE},   // slide / repeat / hop: how scrub and Length behave on a take with a grid
+    {"Scrub Knob", ST_TOGGLE},   // end to end / noon = start
+    {"Clock Lock", ST_TOGGLE},   // a take follows the clock by speed, and a fresh take ends on a bar
+    {"Clock Src",  ST_TOGGLE},  {"Manual BPM", ST_RANGE},
+    {"Loop Beats", ST_RANGE},    // how many beats the tape holds (the stamp, by hand)
+    {"Find Tempo", ST_ACTION},   // the Deck's tempo analysis on the loaded sample
+    {"Crop Beats", ST_RANGE},
+    {"FX1",        ST_ACTION},  {"FX2",        ST_ACTION},  {"FX3 Reverb", ST_ACTION},
+    {"FX Route",   ST_TOGGLE},   // pre (printed to tape) vs post (output only)
+    {"Reso",       ST_RANGE},   {"Drive",      ST_RANGE},   {"Level",      ST_RANGE},
+    {"Rec Source", ST_TOGGLE},  {"Monitor",    ST_TOGGLE},  {"Rec Mode",   ST_TOGGLE},
+    {"Rec Dest",   ST_TOGGLE},
+    {"Overdub",    ST_TOGGLE},   // replace (punch-in) / mix (adds to the tape)
+    {"Dub Keep",   ST_TOGGLE},   // mix overdub only: how much of the old layer each pass leaves
+    {"CV Matrix",  ST_ACTION},
+    {"Fit CV Range", ST_ACTION}, // learn what each patched control sweeps, so it covers its whole destination
+    {"Load Sample", ST_ACTION}, {"Crop Loop",  ST_ACTION},  {"Normalize",  ST_ACTION},
+    {"Reverse",    ST_ACTION},  {"Fade Edges", ST_ACTION},
+    {"Tape Len",   ST_TOGGLE},
+    {"Channels",   ST_TOGGLE},   // mono / stereo (stereo halves the tape; changing it clears the tape)
+    {"Clear Tape", ST_ACTION},
 };
-
-// Loop Feel: named settings of the five scrub/Length rules (step, head, from, left, change)
-#define TP_FEEL_N 4
-static const char *const tp_feel_name[TP_FEEL_N] = { "classic", "beat repeat", "DJ loops", "chop" };
-static const int8_t tp_feel[TP_FEEL_N][5] = {
-    { TSS_BEATS, TSH_KEEP,    TLF_AUTO,  TLL_ODD,    TLQ_NOW  },   // how it always was
-    { TSS_BEATS, TSH_RESTART, TLF_HEAD,  TLL_EVEN,   TLQ_16TH },   // Length grabs where the head is and restarts there, on the 16th
-    { TSS_LOOP,  TSH_KEEP,    TLF_START, TLL_EVEN,   TLQ_BEAT },   // scrub hops a loop at a time, changes land on the beat
-    { TSS_BEATS, TSH_RESTART, TLF_AUTO,  TLL_BEFORE, TLQ_NOW  },   // every move restarts at once; left of noon plays up to the point
-};
-static int tp_feel_now(void)
+_Static_assert(sizeof(tape_setup_items) / sizeof(tape_setup_items[0]) == sizeof(TAPE_ROW), "one label per row");
+static int tape_row_of(int id)        // where a row id is shown (0 if it is not)
 {
-    for (int i = 0; i < TP_FEEL_N; i++)
-        if (tp.scrub_step == tp_feel[i][0] && tp.scrub_head == tp_feel[i][1] && tp.len_from == tp_feel[i][2]
-            && tp.len_left == tp_feel[i][3] && tp.loop_q == tp_feel[i][4]) return i;
-    return -1;
+    for (int k = 0; k < TAPE_ROWS; k++) if (TAPE_ROW[k] == id) return k;
+    return 0;
 }
+
+static const char *const tp_feel_name[TPL_N] = { "slide", "repeat", "hop" };
+static const char *const tp_tr1_name[4] = { "start/stop", "restart", "hold", "one-shot" };
+static int tp_tr1_now(void) { return tp.play_oneshot ? 3 : tp.play_trig; }
 
 // (FX rack slot editor state s_cur_slot / s_setup_return declared up top)
 
 static const char *stopped_or(const char *s) { return (!tp.playing && !tp.recording) ? s : "stop first"; }
 // the buffer edits also wait out a take being written (they refuse meanwhile)
 static const char *edit_or(const char *s) { return tp.save_busy ? "saving..." : stopped_or(s); }
-static bool s_cut_refused;            // last Cut found too little room for the clipboard
 
 static void tape_val(int i, char *v, size_t n)
 {
-    switch (i) {
+    if (i < 0 || i >= TAPE_ROWS) return;
+    switch (TAPE_ROW[i]) {
         case 0:
             if (clock_core_src() == CLK_SRC_OFF) snprintf(v, n, "no clock");
             else snprintf(v, n, "%d", BEAT_LADDER[beats_idx_now()]);
             break;
         case 1: snprintf(v, n, "%s", clock_source_name(clock_core_src())); break;   // core clock
         case 2: snprintf(v, n, "%.0f", clock_core_int_bpm()); break;                 // INT / fallback tempo
-        case 3: snprintf(v, n, "%s", tp.flt_mode == TPF_LP ? "LP" : tp.flt_mode == TPF_BP ? "BP" :
-                                     tp.flt_mode == TPF_HP ? "HP" : tp.flt_mode == TPF_DJ ? "DJ (LP<>HP)" : "off"); break;
-        case 4: {
-            if (tp.flt_mode == TPF_DJ) { snprintf(v, n, "knob"); break; }
-            if (tp.cutoff >= 1000) snprintf(v, n, "%.1fk", tp.cutoff / 1000);
-            else                   snprintf(v, n, "%.0f", tp.cutoff);
-            break;
-        }
         case 5: snprintf(v, n, "%.0f%%", tp.res01 * 100); break;
         case 6: snprintf(v, n, "%.0f%%", tp.drive * 100); break;
         case 7: snprintf(v, n, "%.0f%%", tp.level * 100); break;
@@ -1141,17 +1138,6 @@ static void tape_val(int i, char *v, size_t n)
         case 10: snprintf(v, n, "%s >", fxrack_slot_name(&tp_rk, 0)); break;
         case 11: snprintf(v, n, "%s >", fxrack_slot_name(&tp_rk, 1)); break;
         case 12: snprintf(v, n, "%s >", fxrack_slot_name(&tp_rk, 2)); break;
-        case 13: {
-            if (tp.clip_len) snprintf(v, n, "%.2fs held", (float)tp.clip_len / TP_RATE);
-            else             snprintf(v, n, "%s", edit_or("copy >"));
-            break;
-        }
-        case 14: snprintf(v, n, "%s", s_cut_refused ? "no room" : edit_or("cut >")); break;
-        case 15: {
-            if (!tp.clip_len) snprintf(v, n, "(empty)");
-            else              snprintf(v, n, "%s", edit_or("at IN >"));
-            break;
-        }
         case 16: snprintf(v, n, "%s", edit_or("crop >")); break;
         case 17: snprintf(v, n, "%s", edit_or("crop >")); break;
         case 18: snprintf(v, n, "%s", edit_or("crop >")); break;
@@ -1165,10 +1151,8 @@ static void tape_val(int i, char *v, size_t n)
         case 21: snprintf(v, n, "%s", stopped_or("wipe >")); break;
         case 22: snprintf(v, n, "%us", (unsigned)(tp.cap / TP_RATE)); break;
         case 23: snprintf(v, n, "%s", tp.rec_mode == TPR_MOMENTARY ? "momentary" : "punch"); break;
-        case 24: snprintf(v, n, "%s", tp.play_oneshot ? "one-shot" : "loop"); break;
         case 25: snprintf(v, n, "%s", tp.rec_dest == TPD_CARD ? "card (long)" : "tape (loop)"); break;
-        case 26: snprintf(v, n, "%s", tp.rec_quant == TPQ_PHRASE ? "1/2/4/8 bars" : tp.rec_quant == TPQ_BAR ? "bar" : tp.rec_quant == TPQ_BEAT ? "beat" : "off"); break;
-        case 29: snprintf(v, n, "%s", !tp.sync ? "off" : tp.tape_bf > 0.0f ? "on" : "on (no grid)"); break;
+        case 29: snprintf(v, n, "%s", !tp.sync ? "off" : tp.tape_bf > 0.0f ? "on" : "on (take: bar)"); break;
         case 30: {
             int b = tape_loop_beats();
             if (!b) snprintf(v, n, "-");
@@ -1183,15 +1167,10 @@ static void tape_val(int i, char *v, size_t n)
             break;
         case 33: snprintf(v, n, "%s", tp.stereo ? "stereo" : "mono"); break;
         case 34: snprintf(v, n, "%s", tp.ovr_mix ? "mix" : "replace"); break;
-        case 36: snprintf(v, n, "%s", tp.scrub_step == TSS_LOOP ? "loop length" : "beats"); break;
-        case 37: snprintf(v, n, "%s", tp.scrub_head == TSH_RESTART ? "restart" : "keep place"); break;
-        case 38: snprintf(v, n, "%s", tp.len_from == TLF_HEAD ? "playhead" : tp.len_from == TLF_START ? "loop start" : "auto"); break;
-        case 39: snprintf(v, n, "%s", tp.len_left == TLL_EVEN ? "same as right" : tp.len_left == TLL_BEFORE ? "before point" : "odd lengths"); break;
-        case 40: snprintf(v, n, "%s", tp.loop_q == TLQ_16TH ? "on the 16th" : tp.loop_q == TLQ_BEAT ? "on the beat" : "now"); break;
         case 35: if (tp.ovr_mix) snprintf(v, n, "%d%%", (int)(tp.ovr_keep * 100.0f + 0.5f)); else snprintf(v, n, "- (mix only)"); break;
-        case 32: snprintf(v, n, "%s", tp.play_trig == TPT_RETRIG ? "retrig" : tp.play_trig == TPT_GATE ? "gate" : "toggle"); break;
+        case 32: snprintf(v, n, "%s", tp_tr1_name[tp_tr1_now()]); break;
         case 43: snprintf(v, n, "%s", tp.scrub_knob == TSK_NOON ? "noon = start" : "end to end"); break;
-        case 42: { int i = tp_feel_now(); snprintf(v, n, "%s", i < 0 ? "custom" : tp_feel_name[i]); break; }
+        case 42: snprintf(v, n, "%s", tp_feel_name[tp.feel]); break;
         case 41: {
             if (tp.mtx.learn) { snprintf(v, n, "move them, press"); break; }
             int k = cvmtx_range_mask(&tp.mtx), o = 0;
@@ -1213,17 +1192,14 @@ static void tape_val(int i, char *v, size_t n)
 static void tape_adj(int i, int dir)
 {
     float d = (float)dir;
-    switch (i) {
+    if (i < 0 || i >= TAPE_ROWS) return;
+    switch (TAPE_ROW[i]) {
         case 0:
             s_beats_idx = tp_clampi(beats_idx_now() + dir, 0, BEAT_LADDER_N - 1);
             tape_crop_beats(BEAT_LADDER[s_beats_idx]);
             break;
         case 1: clock_ui_cycle_src(dir); break;           // write-through to the core clock
         case 2: clock_ui_adj_bpm(d); break;
-        case 3: { int m = tp.flt_mode + dir; if (m < 0) m = TPF_N - 1; if (m >= TPF_N) m = 0;
-                  tp.flt_mode = m; } break;
-        case 4: if (tp.flt_mode == TPF_DJ) break;        // "knob": the row shows it is not this row's to set
-                tp.cutoff = tp_clampf(tp.cutoff * (dir > 0 ? 1.12f : 0.893f), 30, 16000); break;
         case 5: tp.res01 = tp_clampf(tp.res01 + d * 0.05f, 0, 1); break;
         case 6: tp.drive = tp_clampf(tp.drive + d * 0.05f, 0, 1); break;
         case 7: tp.level = tp_clampf(tp.level + d * 0.05f, 0, 1.2f); break;
@@ -1233,28 +1209,15 @@ static void tape_adj(int i, int dir)
         case 22: tape_set_len_sel(tp.len_sel + dir < 0 ? TP_LEN_OPTS - 1
                                   : (tp.len_sel + dir) % TP_LEN_OPTS); break;
         case 23: tp.rec_mode = tp.rec_mode == TPR_PUNCH ? TPR_MOMENTARY : TPR_PUNCH; break;
-        case 24: tp.play_oneshot = !tp.play_oneshot; break;
         case 25: if (!tp.recording && !tp.playing)   // switch dest only when stopped
                      tp.rec_dest = tp.rec_dest == TPD_TAPE ? TPD_CARD : TPD_TAPE;
                  break;
-        case 26: tp.rec_quant = (tp.rec_quant + (dir > 0 ? 1 : TPQ_N - 1)) % TPQ_N; break;   // off -> beat -> bar -> phrase
         case 29: tp.sync = !tp.sync; break;
         case 30: { int b = tape_loop_beats(); if (b || tp.len) tape_set_loop_beats(b ? b + dir : 4); break; }   // no stamp yet: start at 4
         case 33: tape_set_stereo(!tp.stereo); break;   // refuses while the tape rolls
         case 34: tp.ovr_mix = !tp.ovr_mix; break;
         case 43: tp.scrub_knob = (int8_t)((tp.scrub_knob + 1) % TSK_N); break;
-        case 42: {
-            int i = tp_feel_now();
-            i = i < 0 ? (dir > 0 ? 0 : TP_FEEL_N - 1) : (i + (dir > 0 ? 1 : TP_FEEL_N - 1)) % TP_FEEL_N;
-            tp.scrub_step = tp_feel[i][0]; tp.scrub_head = tp_feel[i][1]; tp.len_from = tp_feel[i][2];
-            tp.len_left = tp_feel[i][3]; tp.loop_q = tp_feel[i][4];
-            break;
-        }
-        case 36: tp.scrub_step = (int8_t)((tp.scrub_step + (dir > 0 ? 1 : TSS_N - 1)) % TSS_N); break;
-        case 37: tp.scrub_head = (int8_t)((tp.scrub_head + (dir > 0 ? 1 : TSH_N - 1)) % TSH_N); break;
-        case 38: tp.len_from   = (int8_t)((tp.len_from   + (dir > 0 ? 1 : TLF_N - 1)) % TLF_N); break;
-        case 39: tp.len_left   = (int8_t)((tp.len_left   + (dir > 0 ? 1 : TLL_N - 1)) % TLL_N); break;
-        case 40: tp.loop_q     = (int8_t)((tp.loop_q     + (dir > 0 ? 1 : TLQ_N - 1)) % TLQ_N); break;
+        case 42: tape_set_feel((tp.feel + (dir > 0 ? 1 : TPL_N - 1)) % TPL_N); break;
         case 35: {   // 100 -> 90 -> 80 -> 70 -> 50 %
             if (!tp.ovr_mix) break;                      // "- (mix only)"
             static const float K[] = { 1.0f, 0.9f, 0.8f, 0.7f, 0.5f };
@@ -1262,20 +1225,22 @@ static void tape_adj(int i, int dir)
             tp.ovr_keep = K[(i + (dir > 0 ? 1 : 4)) % 5];
             break;
         }
-        case 32: tp.play_trig = (int8_t)((tp.play_trig + (dir > 0 ? 1 : TPT_N - 1)) % TPT_N); break;
+        case 32: {
+            int m = (tp_tr1_now() + (dir > 0 ? 1 : 3)) % 4;
+            tp.play_oneshot = (m == 3);                  // one-shot: every press plays it once from the start
+            tp.play_trig = (int8_t)(m == 3 ? TPT_RETRIG : m);
+            break;
+        }
     }
 }
 
 static int tape_action(int i)
 {
-    if (i != 14) s_cut_refused = false;   // "no room" describes the last Cut only (G2-8)
-    switch (i) {
+    if (i < 0 || i >= TAPE_ROWS) return 0;
+    switch (TAPE_ROW[i]) {
         case 10: s_setup_return = 10; s_cur_slot = 0; return M_TAPE_FX;   // FX1
         case 11: s_setup_return = 11; s_cur_slot = 1; return M_TAPE_FX;   // FX2
         case 12: s_setup_return = 12; s_cur_slot = 2; return M_TAPE_FX;   // FX3 reverb
-        case 13: tape_copy(); break;
-        case 14: s_cut_refused = tape_cut() != 0 && tp_ui_stopped() && !tp.save_busy && tp.len; break;
-        case 15: tape_paste(); break;
         case 16: tape_norm(); break;
         case 17: tape_reverse(); break;
         case 18: tape_fade(); break;
@@ -1308,7 +1273,7 @@ static int tape_setup_handler(int it_id, int event, void *ev_data)
     (void)it_id; (void)ev_data;
     if (event == EV_ENTERED_MENU && s_setup_return >= 0) {   // return from a slot sub-page
         int p = s_setup_return; s_setup_return = -1;
-        setup_menu_enter_at(&tape_setup, p);
+        setup_menu_enter_at(&tape_setup, tape_row_of(p));
         return 0;
     }
     return setup_menu_event(&tape_setup, event);

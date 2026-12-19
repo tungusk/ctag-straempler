@@ -199,3 +199,21 @@ of 16 beats or more and read 8k-16k PSRAM samples a burst (R3, now ~4k). To conf
 Not done: B6 (a feel question), E2 (the monitor is ducked during an edit now, so moot), R2 (kept in
 internal RAM on purpose, see the comment), R4, R5, M5, M9, M11, the `tape_process` split and the
 per-block cost items (want the unit for timing), ptab, everything in section 3.
+
+## Status, 2026-12-19
+
+`33904a6` flashed and pushed. Record-limit click: a 440 Hz tone recorded to the end of the tape and
+captured through the Scarlett shows no step at the stop, and no underrun; Arlo: "seems clean".
+
+Section 3 decisions (Arlo 12-19), built the same day:
+- 1 done: Rec Quant is gone. Clock Lock on = a fresh take ends on the nearest bar; off = where you press.
+  (The 1/2/4/8-bar "phrase" choice went with it.)
+- 2 done: Loop Feel has three values, slide / repeat / hop; rows 36-40 and "custom"/"chop" are gone.
+  Preset key `feel` replaces `sst shd lfr llf lcq`.
+- 3 NOT changed, on purpose: a short TR2 press on a stopped tape starts a new recording; hold and
+  release is for placing the start. Arlo likes it as it is.
+- 4 done: one filter (the noon-centred knob); Filter and Cutoff rows, `flt` and `cut` keys gone.
+  Play Mode merged into TR1 Mode: start/stop, restart, hold, one-shot.
+- 5 done: Copy, Cut, Paste and the clipboard are out of Tape.
+Setup is 32 rows (was 44), grouped: playing, clock and grid, sound, recording, patching, the tape.
+Rows keep fixed ids behind an order table (`TAPE_ROW`), so `/remote/setup?i=` now counts in shown order.

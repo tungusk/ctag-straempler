@@ -379,24 +379,18 @@ static void tape_rec_stop_at(uint32_t out_len)
     tape_stash_and_save();
 }
 
-// How many beats a take that has run `e` beats should be, per Rec Quant.
-// PHRASE picks the nearest of 1/2/4/8/16/32 bars on a RATIO scale (2.9 bars is
-// nearer 4 than 2: the take simply rolls on to reach it), shrunk to what the
-// tape can hold.
+// Clock Lock on = a fresh take ends on a bar (the old Rec Quant row, fixed at
+// "bar": a take that is a whole number of bars is what gets a grid, LOCK and
+// the beat ladder). Clock Lock off = it ends where you press.
+static inline bool tp_rq(void) { return tp.sync; }
+
+// How many beats a take that has run `e` beats should be: the nearest whole
+// bar, at least one, shrunk to what the tape can hold.
 static float tp_target_beats(double e, float bf)
 {
-    float n;
-    if (tp.rec_quant == TPQ_BEAT) { n = floorf((float)e + 0.5f); if (n < 1.0f) n = 1.0f; }
-    else if (tp.rec_quant == TPQ_BAR) { n = 4.0f * floorf((float)e / 4.0f + 0.5f); if (n < 4.0f) n = 4.0f; }
-    else {
-        float bars = (float)e / 4.0f, pick = 1.0f;
-        for (float b = 1.0f; b <= 32.0f; b *= 2.0f) if (bars > b * 1.41421356f) pick = b * 2.0f;
-        if (pick > 32.0f) pick = 32.0f;
-        n = pick * 4.0f;
-    }
-    float step = tp.rec_quant == TPQ_BEAT ? 1.0f : 4.0f;
-    while (n > step && n * bf > (float)tp.cap - 64.0f)          // must fit the tape
-        n = (tp.rec_quant == TPQ_PHRASE) ? n * 0.5f : n - step;
+    float n = 4.0f * floorf((float)e / 4.0f + 0.5f);
+    if (n < 4.0f) n = 4.0f;
+    while (n > 4.0f && n * bf > (float)tp.cap - 64.0f) n -= 4.0f;   // must fit the tape
     return n;
 }
 
@@ -434,7 +428,7 @@ static void tape_rec_stop_request(void)
     if (s_ovr_out) return;                                        // an overdub is already blending out
     // clock locked at both ends of the take: count BEATS OF THE CLOCK, not frames
     // at an estimated tempo (the estimate's error went straight into the length)
-    if (tp.rec_extend && tp.rec_quant != TPQ_OFF && tp.rec_b0_ok && !tp.rec_target_b) {
+    if (tp.rec_extend && tp_rq() && tp.rec_b0_ok && !tp.rec_target_b) {
         double b; float bf;
         if (tp_clock_beats(&b, &bf)) {
             double e = b - tp.rec_b0;
@@ -445,10 +439,10 @@ static void tape_rec_stop_request(void)
         }
     }
     if (tp.rec_target_b) return;                                  // already rolling to a boundary
-    if (tp.rec_extend && tp.rec_quant != TPQ_OFF && !tp.rec_stop_target) {
+    if (tp.rec_extend && tp_rq() && !tp.rec_stop_target) {
         uint32_t beat = tape_beat_frames();
         if (beat >= 64) {                                        // a grid exists
-            uint32_t unit = (tp.rec_quant >= TPQ_BAR) ? beat * 4 : beat;
+            uint32_t unit = beat * 4;                          // a bar
             uint32_t pos = (uint32_t)tp.pos;
             uint32_t target = ((pos + unit / 2) / unit) * unit;  // nearest boundary
             if (target < unit) target = unit;                    // at least one unit
@@ -518,39 +512,38 @@ static bool s_card_take = false;
 // printed to tape and bypassed on playback, so its knob did nothing to a playing
 // loop. Now it shapes what is heard (playback, monitor, an overdub's monitor)
 // and the tape records unfiltered. Drive stays on the input.
-static int  s_fmode;                  // the mode this block runs (TPF_OFF = no filter)
+static bool s_fhp;                    // this block: high-pass (right of noon) or low-pass
 static bool s_fdry;                   // DJ centre: the filter runs but the output is the dry signal
 static inline float tp_flt_out(svf_t *sv, float x, float coef, float q)
 {
     float lp, bp, hp;
     svf_step(sv, x, coef, q, &lp, &bp, &hp);
     if (s_fdry) return x;
-    return s_fmode == TPF_LP ? lp : s_fmode == TPF_BP ? bp : hp;
+    (void)bp;
+    return s_fhp ? hp : lp;
 }
-// Once per block: which filter, where. DJ mode (the default) reads the knob
+// Once per block: which filter, where. The one filter (the old "DJ" mode; the
+// LP/BP/HP/off choice and its Cutoff row are gone) reads the knob
 // around NOON: a dead zone in the middle is open, left of it a low-pass comes
 // down from 16 kHz to 30 Hz, right of it a high-pass goes up from 20 Hz to 8 kHz.
 static void tp_flt_plan(float *coef, float *q)
 {
     static int was_hp = 0;
     float fc;
-    s_fmode = tp.flt_mode; s_fdry = false;
-    if (s_fmode == TPF_OFF) { was_hp = 0; return; }
-    if (s_fmode == TPF_DJ) {
-        const float dz = 0.08f;
-        float d = tp_clampf((tp.dj_k - 0.5f) * 2.0f + tp.mx_cut, -1.0f, 1.0f);
-        if (d > dz) {
-            // coming in from the open centre the high-pass starts from rest, so
-            // its first output is the signal itself
-            if (!was_hp) { svf_reset(&tp.flt); svf_reset(&tp.flt_r); }
-            was_hp = 1; s_fmode = TPF_HP;
-            fc = 20.0f * powf(400.0f, (d - dz) / (1.0f - dz));
-        } else {
-            was_hp = 0; s_fmode = TPF_LP;
-            if (d < -dz) fc = 16000.0f * powf(30.0f / 16000.0f, (-d - dz) / (1.0f - dz));
-            else { fc = 16000.0f; s_fdry = true; }   // kept running, so the low-pass is ready when the knob leaves the centre
-        }
-    } else { was_hp = 0; fc = tp_cut_eff(); }
+    s_fdry = false;
+    const float dz = 0.08f;
+    float d = tp_clampf((tp.dj_k - 0.5f) * 2.0f + tp.mx_cut, -1.0f, 1.0f);
+    if (d > dz) {
+        // coming in from the open centre the high-pass starts from rest, so
+        // its first output is the signal itself
+        if (!was_hp) { svf_reset(&tp.flt); svf_reset(&tp.flt_r); }
+        was_hp = 1; s_fhp = true;
+        fc = 20.0f * powf(400.0f, (d - dz) / (1.0f - dz));
+    } else {
+        was_hp = 0; s_fhp = false;
+        if (d < -dz) fc = 16000.0f * powf(30.0f / 16000.0f, (-d - dz) / (1.0f - dz));
+        else { fc = 16000.0f; s_fdry = true; }   // kept running, so the low-pass is ready when the knob leaves the centre
+    }
     *coef = svf_coef(fc, TP_RATE, 1.0f);
     *q = svf_damp(tp.res01, 0.6f, 2.0f);
     if (!(fabsf(tp.flt.lp) < 1e9f) || !(fabsf(tp.flt.bp) < 1e9f)) svf_reset(&tp.flt);
@@ -630,7 +623,7 @@ static void tape_card_process(int32_t out[MACHINE_BLOCK],
         int32_t v = out[f * 2] >> 16, vr = out[f * 2 + 1] >> 16;
         float g = lvl * tp_mute_step() * (28000.0f / 32767.0f);   // as tape mode: the two used to differ in level
         float fv = (float)v, fvr = (float)vr;
-        if (s_fmode != TPF_OFF) {                 // the OUTPUT filter: heard, not recorded
+        {                                         // the OUTPUT filter: heard, not recorded
             fv = tp_flt_out(&tp.flt, fv, coef, q);
             if (tp.stereo) fvr = tp_flt_out(&tp.flt_r, fvr, coef, q);
         }
@@ -686,7 +679,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     // of it wraps round from the end, and the knob's two ends meet mid-tape.
     const bool sk_ends = tp.scrub_knob == TSK_ENDS;
     if (win_live) tp.win_move = sk_ends ? kk * 0.999f : tp_noon((kk - 0.5f) * 2.0f, 0.08f, 1.0f);   // (free tapes)
-    if (cvmtx_abs(&tp.mtx, TPM_CUT, &kk)) { tp.dj_k = kk; tp.cutoff = 30.0f * powf(533.0f, kk); }   // DJ: around noon; LP/BP/HP: 30 Hz .. 16 kHz
+    if (cvmtx_abs(&tp.mtx, TPM_CUT, &kk)) tp.dj_k = kk;   // around noon: low-pass left, high-pass right
     if (cvmtx_abs(&tp.mtx, TPM_RES, &kk)) tp.res01    = kk;
     if (cvmtx_abs(&tp.mtx, TPM_SPD, &kk)) tp.spd_k    = kk;                       // noon = straight
     // offset reads; an ABS source on a dest with no absolute meaning (crop
@@ -1397,7 +1390,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             float g = s_lvl * tp_mute_step() * (28000.0f / 32767.0f);
             float ol = tp_dk(&s_dk_out, (float)vl, f == 0 && rack_cut);
             float orr = tp_dk(&s_dk_out_r, (float)vr, f == 0 && rack_cut);
-            if (s_fmode != TPF_OFF) { ol = tp_flt_out(&tp.flt, ol, coef, q); orr = tp_flt_out(&tp.flt_r, orr, coef, q); }
+            ol = tp_flt_out(&tp.flt, ol, coef, q); orr = tp_flt_out(&tp.flt_r, orr, coef, q);
             ol *= g; orr *= g;
             if (ol > 32000.0f) ol = 32000.0f; else if (ol < -32000.0f) ol = -32000.0f;
             if (orr > 32000.0f) orr = 32000.0f; else if (orr < -32000.0f) orr = -32000.0f;
@@ -1409,7 +1402,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         // the rack switching in or out (PRE: on for input, off for playback)
         // is a cut of its own, after the chain
         float vo = tp_dk(&s_dk_out, (float)v, f == 0 && rack_cut);
-        if (s_fmode != TPF_OFF) vo = tp_flt_out(&tp.flt, vo, coef, q);
+        vo = tp_flt_out(&tp.flt, vo, coef, q);
         s_lvl += lvl_d;
         float o = vo * s_lvl * tp_mute_step() * (28000.0f / 32767.0f);
         if (o > 32000.0f) o = 32000.0f; else if (o < -32000.0f) o = -32000.0f;
@@ -1493,7 +1486,6 @@ int tape_set_stereo(bool on)
     if (on == tp.stereo) return 0;
     tp_settle_saves();
     tp.cap = 0; tp.len = 0;
-    bank_free(&tp.clip); bank_free(&tp.clip_r); tp.clip_len = 0;   // a clipboard of the other layout
     tp.stereo = on;
     int r = tape_set_len_sel(tp.len_sel);
     svf_reset(&tp.flt_r);
@@ -1775,94 +1767,22 @@ TP_EDIT(int, tape_fade_e)
 }
 void tape_fade(void) { tape_fade_e(); }
 
-// 0 = whole crop held, 1 = clipboard TRIMMED to what PSRAM gave (the head of
-// the crop is held), <0 = nothing copied
-TP_EDIT(int, tape_copy)
+// Loop Feel: how scrub and Length behave on a take with a grid. Three named
+// settings of the five rules (step, head, from, left, change).
+//   slide:  scrub moves by beats and keeps its place; Length counts from the scrub point
+//   repeat: Length grabs what is playing and restarts there, on the 16th (beat repeat)
+//   hop:    scrub hops one loop length a step; changes land on the beat
+void tape_set_feel(int feel)
 {
-    if (!tp_can_edit()) return -1;
-    crop_clamp();
-    uint32_t n = tp.out_pt - tp.in_pt;
-    bank_free(&tp.clip_r);
-    int r = bank_alloc(&tp.clip, n);
-    if (r < 0) { tp.clip_len = 0; return -2; }
-    if (tp.clip.cap < n) n = tp.clip.cap;             // trimmed (fail-soft)
-    if (tp_st()) {
-        int r2 = bank_alloc(&tp.clip_r, n);
-        if (r2 < 0) { bank_free(&tp.clip); tp.clip_len = 0; return -2; }
-        if (tp.clip_r.cap < n) { n = tp.clip_r.cap; r = 1; }
-        for (uint32_t i = 0; i < n; i++) bank_wr(&tp.clip_r, i, tp_rdc(1, tp.in_pt + i));
-    }
-    for (uint32_t i = 0; i < n; i++) bank_wr(&tp.clip, i, tp_rd(tp.in_pt + i));
-    tp.clip_len = n;
-    return r;
-}
-
-// refuses unless the WHOLE crop reached the clipboard: closing the gap over a
-// trimmed copy deleted the remainder for good (review #97)
-TP_EDIT(int, tape_cut)
-{
-    if (!tp_can_edit()) return -1;
-    crop_clamp();
-    uint32_t n = tp.out_pt - tp.in_pt;
-    // stage the cut in a fresh bank: a refused Cut used to have replaced the
-    // clipboard already (G2-8). Only when the old clipboard is what's in the
-    // way is it given up for one more try.
-    static tp_bank_t nb, nbr;
-    const bool st = tp_st();
-    #define TP_CUT_GET() (bank_alloc(&nb, n) == 0 && (!st || bank_alloc(&nbr, n) == 0))
-    if (!TP_CUT_GET()) {
-        bank_free(&nb); bank_free(&nbr);
-        if (!tp.clip_len) return -1;
-        bank_free(&tp.clip); bank_free(&tp.clip_r); tp.clip_len = 0;
-        if (!TP_CUT_GET()) { bank_free(&nb); bank_free(&nbr); return -1; }
-    }
-    #undef TP_CUT_GET
-    bank_free(&tp.clip); bank_free(&tp.clip_r);
-    tp.clip = nb; tp.clip_r = nbr;
-    memset(&nb, 0, sizeof(nb));                       // the blocks belong to clip now
-    memset(&nbr, 0, sizeof(nbr));
-    for (uint32_t i = 0; i < n; i++) bank_wr(&tp.clip, i, tp_rd(tp.in_pt + i));
-    if (st) for (uint32_t i = 0; i < n; i++) bank_wr(&tp.clip_r, i, tp_rdc(1, tp.in_pt + i));
-    tp.clip_len = n;
-    for (int c = 0, nch = TP_NCH; c < nch; c++)
-    for (uint32_t i = tp.out_pt; i < tp.len; i++)     // close the gap (forward)
-        tp_wrc(c, i - n, tp_rdc(c, i));
-    tp.len -= n;
-    tp.tape_bf = 0.0f; tp.stamp_src = TPST_NONE;       // the splice moved every beat after it: the stamp no longer fits
-    tp.out_pt = tp.in_pt;                             // collapse: splice point
-    if (tp.len) {
-        if (tp.out_pt >= tp.len) tp.out_pt = tp.len;
-        if (tp.out_pt == tp.in_pt) tp.out_pt = tp.in_pt + 64 <= tp.len ? tp.in_pt + 64 : tp.len;
-        crop_clamp();
-    } else tp.in_pt = tp.out_pt = 0;
-    if (tp.pos > (double)tp.len) tp.pos = 0;
-    tp_edited();
-    tape_rebuild_peaks(true);
-    return 0;
-}
-
-TP_EDIT(int, tape_paste)
-{
-    if (!tp_stopped() || tp.save_busy || tp.clip_len == 0 || tp.tape.nblk == 0) return -1;
-    uint32_t n = tp.clip_len;
-    if (tp.len + n > tp.cap) n = tp.cap - tp.len;     // clamp: paste what fits
-    if (n == 0) return -2;
-    uint32_t at = tp.len ? tp.in_pt : 0;
-    for (int c = 0, nch = TP_NCH; c < nch; c++) {
-        // a mono clipboard pastes onto both sides
-        const tp_bank_t *cb = (c && tp.clip_r.nblk) ? &tp.clip_r : &tp.clip;
-        for (uint32_t i = tp.len; i > at; i--)            // shift right (backward)
-            tp_wrc(c, i - 1 + n, tp_rdc(c, i - 1));
-        for (uint32_t i = 0; i < n; i++)
-            tp_wrc(c, at + i, bank_rd(cb, i));
-    }
-    tp.len += n;
-    tp.tape_bf = 0.0f; tp.stamp_src = TPST_NONE;       // (as Cut)
-    tp.in_pt = at;
-    tp.out_pt = at + n;                               // crop = the pasted material
-    tp_edited();
-    tape_rebuild_peaks(true);
-    return 0;
+    static const int8_t F[TPL_N][5] = {
+        { TSS_BEATS, TSH_KEEP,    TLF_AUTO,  TLL_ODD,  TLQ_NOW  },
+        { TSS_BEATS, TSH_RESTART, TLF_HEAD,  TLL_EVEN, TLQ_16TH },
+        { TSS_LOOP,  TSH_KEEP,    TLF_START, TLL_EVEN, TLQ_BEAT },
+    };
+    if (feel < 0 || feel >= TPL_N) feel = TPL_SLIDE;
+    tp.feel = (int8_t)feel;
+    tp.scrub_step = F[feel][0]; tp.scrub_head = F[feel][1]; tp.len_from = F[feel][2];
+    tp.len_left = F[feel][3]; tp.loop_q = F[feel][4];
 }
 
 void tape_crop_beats(int beats)
@@ -2352,9 +2272,7 @@ static esp_err_t tape_start(void)
     tp.len_sel = 1;                            // 30 s default
     tp.tr_play = 8; tp.tr_rec = 9;            // TR1 play, TR2 record unless the preset says otherwise
     tp.level = 0.9f;
-    tp.cutoff = 16000.0f;
     tp.res01 = 0.1f;
-    tp.flt_mode = TPF_DJ;                      // on the output, the Filter knob around noon: low-pass left, high-pass right
     tp.dj_k = 0.5f; tp.ovr_keep = 1.0f;
     tp.monitor = true;
     tp.sync = true; tp.tape_bf = 0.0f; tp.speed = 1.0f; tp.play_cue = false; tp.rec_target_b = 0.0f;
@@ -2397,9 +2315,6 @@ static void tape_stop(void)
     configSetStringSetting("tapelast", tp.len > 1 ? tp.restore_id : "");
     bank_free(&tp.tape);
     bank_free(&tp.tape_r);
-    bank_free(&tp.clip);
-    bank_free(&tp.clip_r);
-    tp.clip_len = 0;
     tp.cap = 0; tp.len = 0;
     reverb_free(&tp.rv);
     fxdelay_free(&tp.dly);
@@ -2414,15 +2329,9 @@ static cJSON *tape_preset_save(void)
     cJSON_AddBoolToObject(o, "ovm", tp.ovr_mix);
     cJSON_AddNumberToObject(o, "ovk", tp.ovr_keep);
     cJSON_AddNumberToObject(o, "skn", tp.scrub_knob);
-    cJSON_AddNumberToObject(o, "sst", tp.scrub_step);
-    cJSON_AddNumberToObject(o, "shd", tp.scrub_head);
-    cJSON_AddNumberToObject(o, "lfr", tp.len_from);
-    cJSON_AddNumberToObject(o, "llf", tp.len_left);
-    cJSON_AddNumberToObject(o, "lcq", tp.loop_q);
+    cJSON_AddNumberToObject(o, "feel", tp.feel);
     cJSON_AddNumberToObject(o, "ptr", tp.tr_play);
     cJSON_AddNumberToObject(o, "rtr", tp.tr_rec);
-    cJSON_AddNumberToObject(o, "flt", tp.flt_mode);
-    cJSON_AddNumberToObject(o, "cut", tp.cutoff);
     cJSON_AddNumberToObject(o, "djk", tp.dj_k);
     cJSON_AddNumberToObject(o, "res", tp.res01);
     cJSON_AddNumberToObject(o, "drv", tp.drive);
@@ -2432,7 +2341,6 @@ static cJSON *tape_preset_save(void)
     cJSON_AddNumberToObject(o, "rsrc", tp.rec_src);
     cJSON_AddNumberToObject(o, "rmode", tp.rec_mode);
     cJSON_AddNumberToObject(o, "rdest", tp.rec_dest);
-    cJSON_AddNumberToObject(o, "rquant", tp.rec_quant);
     cJSON_AddBoolToObject(o, "sync", tp.sync);
     cJSON_AddBoolToObject(o, "mon", tp.monitor);
     cJSON_AddNumberToObject(o, "fxr2", tp.fx_route);  // FX route
@@ -2453,11 +2361,7 @@ static void tape_preset_load(const cJSON *node)
     cJSON *j;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "ovm")) && cJSON_IsBool(j)) tp.ovr_mix = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "skn")) && cJSON_IsNumber(j)) tp.scrub_knob = (int8_t)tp_clampi(j->valueint, 0, TSK_N - 1);
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "sst")) && cJSON_IsNumber(j)) tp.scrub_step = (int8_t)tp_clampi(j->valueint, 0, TSS_N - 1);
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "shd")) && cJSON_IsNumber(j)) tp.scrub_head = (int8_t)tp_clampi(j->valueint, 0, TSH_N - 1);
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "lfr")) && cJSON_IsNumber(j)) tp.len_from = (int8_t)tp_clampi(j->valueint, 0, TLF_N - 1);
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "llf")) && cJSON_IsNumber(j)) tp.len_left = (int8_t)tp_clampi(j->valueint, 0, TLL_N - 1);
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "lcq")) && cJSON_IsNumber(j)) tp.loop_q = (int8_t)tp_clampi(j->valueint, 0, TLQ_N - 1);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "feel")) && cJSON_IsNumber(j)) tape_set_feel(j->valueint);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "ovk")) && cJSON_IsNumber(j)) tp.ovr_keep = tp_clampf((float)j->valuedouble, 0.5f, 1.0f);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "st")) && cJSON_IsBool(j)) tape_set_stereo(cJSON_IsTrue(j));
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "lsel")) && cJSON_IsNumber(j)) {
@@ -2469,8 +2373,6 @@ static void tape_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "ptr"))  && cJSON_IsNumber(j)) tp.tr_play = (j->valueint == 9) ? 9 : 8;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "rtr"))  && cJSON_IsNumber(j)) tp.tr_rec  = (j->valueint == 8) ? 8 : 9;
     if (tp.tr_rec == tp.tr_play) tp.tr_rec = tp.tr_play == 8 ? 9 : 8;        // one gate cannot be both
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "flt"))  && cJSON_IsNumber(j)) tp.flt_mode = tp_clampi(j->valueint, 0, TPF_N - 1);
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "cut"))  && cJSON_IsNumber(j)) tp.cutoff = tp_clampf((float)j->valuedouble, 30, 16000);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "djk"))  && cJSON_IsNumber(j)) tp.dj_k = tp_clampf((float)j->valuedouble, 0, 1);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "res"))  && cJSON_IsNumber(j)) tp.res01 = tp_clampf((float)j->valuedouble, 0, 1);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "drv"))  && cJSON_IsNumber(j)) tp.drive = tp_clampf((float)j->valuedouble, 0, 1);
@@ -2480,13 +2382,13 @@ static void tape_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "rsrc")) && cJSON_IsNumber(j)) tp.rec_src = j->valueint == TPS_TAPE ? TPS_TAPE : TPS_INPUT;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "rmode")) && cJSON_IsNumber(j)) tp.rec_mode = j->valueint == TPR_MOMENTARY ? TPR_MOMENTARY : TPR_PUNCH;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "rdest")) && cJSON_IsNumber(j)) tp.rec_dest = j->valueint == TPD_CARD ? TPD_CARD : TPD_TAPE;
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "rquant")) && cJSON_IsNumber(j)) tp.rec_quant = tp_clampi(j->valueint, 0, TPQ_N - 1);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "sync")) && cJSON_IsBool(j))   tp.sync = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "mon"))  && cJSON_IsBool(j))   tp.monitor = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "fxr2")) && cJSON_IsNumber(j))
         tp.fx_route = (j->valueint >= 0 && j->valueint < TPFX_N) ? j->valueint : TPFX_PRE;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "osht")) && cJSON_IsBool(j))   tp.play_oneshot = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "ptm")) && cJSON_IsNumber(j) && j->valueint >= 0 && j->valueint < TPT_N) tp.play_trig = (int8_t)j->valueint;
+    if (tp.play_oneshot) tp.play_trig = TPT_RETRIG;   // one row now: one-shot = every press plays it once from the start
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "lbid")) && cJSON_IsString(j)) strlcpy(tp.lb_id, j->valuestring, sizeof(tp.lb_id));
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "lbf")) && cJSON_IsNumber(j)) tp.lb_bf = (j->valuedouble >= 2000.0 && j->valuedouble <= 2000000.0) ? (float)j->valuedouble : 0.0f;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "setbeats")) && cJSON_IsNumber(j)) tape_set_loop_beats(j->valueint);   // remote: the tape is n beats
