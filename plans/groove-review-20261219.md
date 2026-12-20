@@ -179,3 +179,14 @@ Left as they are, on purpose:
   value up only after it has been turned (2 % of travel) and has reached or passed the value. On for the drum
   grid's knobs and the mixer's. Simulator: knobs parked on the values with jitter, parked away, or nudged 1.5 %
   leave BD Level / Tone / Decay / Tune alone; a knob swept through the value takes it.
+
+## Status, 2026-12-19 late: F16-F19 (Arlo's answers)
+
+Flashed, pushed. Renders identical to the reference (the suite runs with the wander on or the arranger off).
+- F16: Knob Wander is the one thing that moves a 303's knobs; OFF means still. The 16-bar cutoff LFO that ran
+  whenever the wander was off is gone. The pad line's opening and the drum highpass before a rise are unchanged.
+- F17: the 303 page's four knobs catch (turned, and reached the pot's value), as the drum page and the mixer do.
+- F18: "Beat Density" (was "New Beat Density") redoes the playing beat at once, from the same place on the
+  map, when it is a generated beat nobody has edited since. A bank beat or an edited one is left alone.
+- F19: `tune` is no longer saved in a preset. POSTing it still works and holds until the machine restarts.
+Idea (Arlo, not built): a loop in Groove like Tracker's and the decks'. See the session notes.
