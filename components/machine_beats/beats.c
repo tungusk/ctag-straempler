@@ -223,6 +223,8 @@ static void bt_fill(int kit, int step)
     if (kit) drum909_trigger(bt.k909, t, vel); else drum808_trigger(bt.k808, t, vel);
 }
 
+static bool s_subfire;                             // bt_fire is re-firing a step for a host's sub-step loop
+static int s_sub_left, s_sub_wait, s_sub_per, s_step_frames;
 static void bt_fire(int kit, int step, long idx)
 {
     int ps = step;                                   // the pattern step that sounds
@@ -231,7 +233,7 @@ static void bt_fire(int kit, int step, long idx)
     uint16_t m = (uint16_t)(1u << ps);
     bt.play_step = (int8_t)ps;
     if (!lp && bt.host_cut_from && step >= bt.host_cut_from) { bt.step = step; if (bt.host_step) bt.host_step(-1, idx); return; }
-    if (bt.host_step) bt.host_step(step, idx);
+    if (bt.host_step && !s_subfire) bt.host_step(step, idx);
     if (!lp) bt_fill(kit, step);                     // a loop repeats the pattern: no fill or build over it
     if (bt.host_noseq) { bt.step = step; return; }
     const uint8_t (*const k_tier)[BT_TRACKS] = bt_tier;
@@ -372,6 +374,7 @@ MACHINE_HOT void bt_engine_block(float *l, float *r, const machine_io_t *io, boo
     if (bt.run && bt_clock_16(&pos, &inc)) {
         // swing: an off 16th (odd step) is due only once the clock is `sw` of a step past it
         const double sw = (double)BT_SWING_EFF() * 0.005;
+        { static double s_for; if (inc != s_for) { s_for = inc; s_step_frames = (int)(1.0 / inc); } }
         if (!bt.have_idx) bt.host_idx_off = 0;
         pos += (double)bt.host_idx_off;               // (a host's "stays" release moved the bar)
         if (!bt.have_idx) {
@@ -398,6 +401,22 @@ MACHINE_HOT void bt_engine_block(float *l, float *r, const machine_io_t *io, boo
             if (bt.silent) { bt.step = (int)(((idx % BT_STEPS) + BT_STEPS) % BT_STEPS); continue; }
             if (f > done) { bt_render(kit, l + done, r + done, rev + done, dly + done, f - done); done = f; }
             bt_fire(kit, (int)(((idx % BT_STEPS) + BT_STEPS) % BT_STEPS), (long)idx);
+            s_sub_left = 0;
+            if (bt.host_loop_n == 1 && bt.host_loop_sub > 1) {            // a host's sub-step loop: retrigger inside the step
+                s_sub_per = s_step_frames / bt.host_loop_sub; s_sub_left = bt.host_loop_sub - 1; s_sub_wait = f + s_sub_per;
+            }
+        }
+        if (s_sub_left && (bt.host_loop_n != 1 || bt.host_loop_sub < 2 || bt.silent || s_sub_per < N)) s_sub_left = 0;
+        if (s_sub_left) {
+            if (s_sub_wait < N) {
+                const int f = s_sub_wait;
+                if (f > done) { bt_render(kit, l + done, r + done, rev + done, dly + done, f - done); done = f; }
+                s_subfire = true;
+                bt_fire(kit, (int)(((bt.last_idx % BT_STEPS) + BT_STEPS) % BT_STEPS), (long)bt.last_idx);
+                s_subfire = false;
+                s_sub_left--; s_sub_wait += s_sub_per;
+            }
+            s_sub_wait -= N;
         }
     } else {
         bt.have_idx = false;

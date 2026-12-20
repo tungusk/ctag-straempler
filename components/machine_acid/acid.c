@@ -318,6 +318,8 @@ MACHINE_HOT void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, b
     float tmp[N];
     int ev[N];                                       // step to fire at frame f, -1 = none
     int evl[N];                                      // ...and the step a LOOPED line plays there (a host's loop)
+    static int s_sub_left, s_sub_wait, s_sub_per;    // a host's sub-step loop: retriggers inside the step
+    int subf = -1;                                   // the frame of a retrigger in this block (looped lines only)
     for (int f = 0; f < N; f++) ev[f] = -1;
     double pos, inc;
     if (ac.run && ac_clock_16(&pos, &inc)) {
@@ -353,8 +355,20 @@ MACHINE_HOT void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, b
                 int64_t k = (idx - ac.host_loop_i0) % ac.host_loop_n; if (k < 0) k += ac.host_loop_n;
                 evl[f] = (ac.host_loop_s0 + (int)k) & (AC_STEPS - 1);
             }
+            s_sub_left = 0;
+            if (ac.host_loop_n == 1 && ac.host_loop_sub > 1) {
+                s_sub_per = ac.step_frames / ac.host_loop_sub; s_sub_left = ac.host_loop_sub - 1; s_sub_wait = f + s_sub_per;
+            }
         }
         ac.idx16 = (uint32_t)ac.last_idx;
+        if (s_sub_left && (ac.host_loop_n != 1 || ac.host_loop_sub < 2 || s_sub_per < N)) s_sub_left = 0;
+        if (s_sub_left) {
+            if (s_sub_wait < N) {
+                if (ev[s_sub_wait] < 0) { subf = s_sub_wait; ev[subf] = (int)(((ac.last_idx % AC_STEPS) + AC_STEPS) % AC_STEPS); evl[subf] = ac.host_loop_s0 & (AC_STEPS - 1); }
+                s_sub_left--; s_sub_wait += s_sub_per;
+            }
+            s_sub_wait -= N;
+        }
     } else if (ac.have_idx) {                        // the clock went away: let go of held notes
         ac.have_idx = false;
         for (int v = 0; v < AC_VOICES; v++) { if (ac.sounding[v]) v_off(v); ac.sounding[v] = false; ac.off_in[v] = 0; }
@@ -370,7 +384,7 @@ MACHINE_HOT void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, b
         }
         int done = 0;
         for (int f = 0; f < N; f++) {
-            if (ev[f] >= 0) {
+            if (ev[f] >= 0 && !(f == subf && !((ac.host_loop_mask >> v) & 1))) {
                 if (f > done) { v_render(v, tmp + done, f - done); done = f; }
                 const int sv = (ac.host_loop_n && ((ac.host_loop_mask >> v) & 1)) ? evl[f] : ev[f];
                 ac_fire(v, sv);

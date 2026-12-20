@@ -144,7 +144,8 @@ extern groove_state_t gv;
 #define GV_DSRC() (gv.arr_dsrc ? gv.arr_dsrc : gv.dsrc)     // what the drums are right now
 
 void gv_beat_redens(void);       // AUDIO TASK: the playing generated beat again, at the density now set
-#define GV_SL_N 7
+#define GV_SL_N 11
+extern const uint8_t gv_sl_sub[GV_SL_N];          // retriggers a step for the sub-step cells (8 4 3 2), 1 for the rest
 extern const uint8_t gv_sl_len[GV_SL_N];          // steps: 1 2 3 4 6 8 16
 extern const char *const gv_sl_name[GV_SL_N];
 void gv_new_beat(void);          // AUDIO TASK (the UI asks with gv_bank_ask(gv_bank_n()))

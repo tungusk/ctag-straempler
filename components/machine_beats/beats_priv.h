@@ -79,6 +79,7 @@ typedef struct {
     // bar count, arranger and screen positions are untouched), so letting go lands where the song has got to.
     uint8_t host_loop_n, host_loop_s0; int64_t host_loop_i0;
     int32_t host_idx_off;           // a host's "stays" loop release: whole steps added to the clock's 16th count (0 again at a start)
+    uint8_t host_loop_sub;          // with a ONE-step window: that step is re-fired this many times a step (2 = 1/32 .. 8 = 1/128), 0/1 = no
     uint8_t host_borrow;            // CV channels (bit n = CV n+1) the host has borrowed: knobs on them are held
     volatile int8_t play_step;      // the pattern step last PLAYED (= step unless a loop is on), for the grid cursor
     uint8_t host_cut_from;          // a host's ANTI-FILL: from this step (1..15) to the bar line the drums say nothing; 0 = no cut
