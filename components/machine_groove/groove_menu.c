@@ -371,10 +371,14 @@ void gv_btn_line(int y, bool force)
     else if (!lk)  { snprintf(a, sizeof(a), "NO CLOCK"); ca = 3; }          // running, and nothing is moving it
     else           { snprintf(a, sizeof(a), "RESTART"); ca = 1; }
     const int li = gv.sl_li < GV_SL_N ? gv.sl_li : 3;
-    static const char *const k_tg[4] = { "all", "drm", "A", "B" };
-    snprintf(b, sizeof(b), "LOOP %s %s", gv_sl_name[li], k_tg[gv.sl_tgt & 3]);
-    if (gv.sl_on) cb = 1;
-    if (gv.sl_on)                   { snprintf(r, sizeof(r), "K6pos K7len"); cr = 0; }   // the two knobs it borrows
+    // TR2: what a tap does (the loop, at this length), then what a HOLD does (step what it holds) with what
+    // that is now. While the loop is on the word is a filled amber badge, on every page.
+    static const char *const k_tg[4] = { "ALL", "DRUMS", "LINE A", "LINE B" };
+    char h2[16];
+    snprintf(b, sizeof(b), "LOOP %s", gv_sl_name[li]);
+    snprintf(h2, sizeof(h2), gv.sl_on ? "%s" : "hold %s", k_tg[gv.sl_tgt & 3]);
+    if (gv.sl_on) cb = 3;
+    if (gv.sl_on)                   { snprintf(r, sizeof(r), "K6 K7"); cr = 0; }         // the two knobs it borrows (window, length)
     if (gv.rec == GV_REC_ARMED)       { snprintf(r, sizeof(r), "REC ARMED"); cr = 3; }
     else if (gv.rec == GV_REC_ON)     snprintf(r, sizeof(r), "REC %d", (int)gv.rec_bars);
     else if (gv.rec == GV_REC_ENDING) { snprintf(r, sizeof(r), "REC ENDS"); cr = 3; }
@@ -382,6 +386,8 @@ void gv_btn_line(int y, bool force)
     for (const char *q = a; *q; q++) sig = (sig ^ (unsigned char)*q) * 16777619u;
     for (const char *q = b; *q; q++) sig = (sig ^ (unsigned char)*q) * 16777619u;
     for (const char *q = r; *q; q++) sig = (sig ^ (unsigned char)*q) * 16777619u;
+    for (const char *q = h2; *q; q++) sig = (sig ^ (unsigned char)*q) * 16777619u;
+    sig += (unsigned)cb * 31u;
     if (!force && sig == s_sig && y == s_y) return;
     s_sig = sig; s_y = y;
     const color_t fg0 = _fg, bg0 = _bg;
@@ -392,9 +398,15 @@ void gv_btn_line(int y, bool force)
     _fg = lab; TFT_print("TR1", x, y); x += TFT_getStringWidth("TR1") + 6;
     _fg = COL[ca]; TFT_print(a, x, y); x += TFT_getStringWidth(a) + 6;
     if (bt.run) { _fg = (color_t){84, 88, 102}; TFT_print("hold STOP", x, y); }
-    x = 162;
+    x = 142;
     _fg = lab; TFT_print("TR2", x, y); x += TFT_getStringWidth("TR2") + 6;
-    _fg = COL[cb]; TFT_print(b, x, y);
+    if (gv.sl_on) {                                           // the badge: black on amber
+        const int w = TFT_getStringWidth(b) + 6;
+        TFT_fillRect(x - 3, y, w, TFT_getfontheight() + 1, COL[3]);
+        _bg = COL[3]; _fg = TFT_BLACK; TFT_print(b, x, y); _bg = TFT_BLACK;
+    } else { _fg = COL[cb]; TFT_print(b, x, y); }
+    x += TFT_getStringWidth(b) + 8;
+    _fg = gv.sl_on ? COL[3] : (color_t){84, 88, 102}; TFT_print(h2, x, y);
     if (r[0]) { _fg = COL[cr]; TFT_print(r, _width - 4 - TFT_getStringWidth(r), y); }
     TFT_setFont(DEFAULT_FONT, NULL);
     _fg = fg0; _bg = bg0;

@@ -282,9 +282,20 @@ static void draw_lane(int v)
 static void draw_head(void)
 {
     int st = ac.step;
+    // A HOST'S LOOP IS SHOWN: the steps of its window are amber along the cursor strip (when it holds a line)
+    const int ln = (ac.host_loop_n && ac.host_loop_mask) ? ac.host_loop_n : 0, l0 = ac.host_loop_s0;
+    #define AC_HEAD_BASE(s) ((ln && (((s) - l0) & 15) < ln) ? (color_t){235, 170, 30} : (color_t){30, 31, 35})
+    static unsigned s_lsig;
+    const unsigned ls = ln ? (unsigned)ln * 32u + (unsigned)l0 + 1u : 0u;
+    if (ls != s_lsig || (s_head < 0 && ls)) {
+        s_lsig = ls;
+        for (int s = 0; s < 16; s++) TFT_fillRect(GX + s * CW + 1, LANE_Y0 - 6, CW - 2, 3, AC_HEAD_BASE(s));
+        s_head = -1;
+    }
     if (st == s_head) return;
-    if (s_head >= 0) TFT_fillRect(GX + s_head * CW + 1, LANE_Y0 - 6, CW - 2, 3, (color_t){30, 31, 35});
+    if (s_head >= 0) TFT_fillRect(GX + s_head * CW + 1, LANE_Y0 - 6, CW - 2, 3, AC_HEAD_BASE(s_head));
     if (st >= 0)     TFT_fillRect(GX + st * CW + 1, LANE_Y0 - 6, CW - 2, 3, (color_t){0, 255, 0});
+    #undef AC_HEAD_BASE
     s_head = st;
 }
 
