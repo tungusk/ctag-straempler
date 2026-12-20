@@ -349,7 +349,7 @@ void gv_strip_cells(void *cells)
     const int li = gv.sl_li < GV_SL_N ? gv.sl_li : 10;
     const int s0 = (gv.sl_tgt == 2 || gv.sl_tgt == 3) ? ac.host_loop_s0 : bt.host_loop_s0;
     memset(&c[1], 0, sizeof(c[1])); memset(&c[2], 0, sizeof(c[2]));
-    snprintf(c[1].label, sizeof(c[1].label), "Window");
+    snprintf(c[1].label, sizeof(c[1].label), "Pos");
     snprintf(c[1].val, sizeof(c[1].val), "%d", (s0 & 15) + 1);
     c[1].v01 = c[1].knob01 = (float)(s0 & 15) / 15.0f; c[1].live = true;
     snprintf(c[2].label, sizeof(c[2].label), "Length");
