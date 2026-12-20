@@ -645,11 +645,12 @@ static void render_task(void *pv)
 const char *const trk_mtx_labels[TRKM_N] = {
     "Loop Pos", "Filter", "Loop Len", "Reso"
 };
-// K5 = 4, K6 = 5, K7 = 6, K8 = 7. Each job keeps ONE of the two homes it used
-// to share: Filter stays on K6 (the noon-neutral middle knob, bypass at 12) and
-// Loop Len stays on K7; Loop Pos moves out to K5 and Reso to K8.
+// TAPE'S ORDER (Arlo 12-19), shared by the sample players (Tape, Deck,
+// DoubleDecker): K6 loop position, K7 loop length, K8 filter. Resonance is a
+// Setup row (still a matrix row, unassigned, for anyone who wants it on a
+// knob or a jack); K5 is free.
 static const int8_t trk_mtx_defaults[TRKM_N] = {
-    /* LPOS */ 4, /* FILT */ 5, /* LLEN */ 6, /* RESO */ 7
+    /* LPOS */ 5, /* FILT */ 7, /* LLEN */ 6, /* RESO */ -1
 };
 
 static esp_err_t tracker_start(void)
@@ -942,6 +943,8 @@ static cJSON *tracker_preset_save(void)
     cJSON_AddBoolToObject(o, "show_text", trk.show_text);
     cJSON_AddBoolToObject(o, "loop_freeze", trk.loop_freeze);
     cvmtx_save(&trk.mtx, o);                // "mxs"/"mxa"/"mxm"
+    cJSON_AddNumberToObject(o, "cvv", 2);   // knob-map version: 2 = Tape's order
+    cJSON_AddNumberToObject(o, "res", trk.flt_res_cv);
     return o;
 }
 
@@ -955,13 +958,23 @@ static void tracker_preset_load(const cJSON *node)
         trk.show_text = false;      // the sample-name panel is opt-in now (Arlo):
                                     // the play bar is the page, not a caption block
         trk.loop_freeze = false;
+        trk.flt_res_cv = 0;
         trk.file[0] = 0;
         cvmtx_reset_defaults(&trk.mtx);
         return;
     }
     cJSON *j;
-    cvmtx_load(&trk.mtx, node);
-    cvmtx_rearm(&trk.mtx);         // knobs recapture against the loaded values
+    // a map saved before the Tape order is dropped (the defaults apply); the
+    // web page sends "cvv" along with a matrix edit
+    j = cJSON_GetObjectItemCaseSensitive(node, "cvv");
+    if (j && cJSON_IsNumber(j) && j->valueint >= 2) {
+        cvmtx_load(&trk.mtx, node);
+        cvmtx_rearm(&trk.mtx);     // knobs recapture against the loaded values
+    }
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "res")) && cJSON_IsNumber(j)) {
+        int r = j->valueint;
+        trk.flt_res_cv = r < 0 ? 0 : r > 4095 ? 4095 : r;
+    }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "loop")))  trk.loop  = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "sync")))  trk.sync  = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "amiga"))) trk.amiga = cJSON_IsTrue(j);

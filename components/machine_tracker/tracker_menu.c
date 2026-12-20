@@ -385,6 +385,7 @@ static const setup_item_t trk_setup_items[] = {
     {"Clock",       ST_RANGE},
     {"Info Text",   ST_TOGGLE},
     {"Loop Freeze", ST_TOGGLE},
+    {"Resonance",   ST_RANGE},    // the filter's (K8); was a knob
     {"CV Matrix",   ST_ACTION},   // -> M_TRACKER_MATRIX
 };
 
@@ -398,6 +399,7 @@ static void trk_setup_render(int i, char *v, size_t n){
         case 5: snprintf(v, n, "%s", clock_ui_ppq_name()); break;
         case 6: snprintf(v, n, "%s", trk.show_text ? "ON" : "OFF"); break;
         case 7: snprintf(v, n, "%s", trk.loop_freeze ? "ON" : "OFF"); break;
+        case 8: snprintf(v, n, "%d%%", (trk.flt_res_cv * 100 + 2047) / 4095); break;
     }
 }
 
@@ -412,6 +414,12 @@ static void trk_setup_adj(int i, int dir){
         case 5: clock_ui_cycle_ppq(dir); break;   // core clock pulses-per-beat
         case 6: trk.show_text = !trk.show_text; break;
         case 7: trk.loop_freeze = !trk.loop_freeze; break;
+        case 8: {                                   // 5% steps
+            int pc = (trk.flt_res_cv * 100 + 2047) / 4095 + dir * 5;
+            pc = pc < 0 ? 0 : pc > 100 ? 100 : pc;
+            trk.flt_res_cv = pc * 4095 / 100;
+            break;
+        }
     }
 }
 
@@ -423,13 +431,13 @@ static int tracker_matrix_handler(int it_id, int event, void *ev_data)
 }
 
 static int trk_setup_action(int i){
-    if (i == 8) return M_TRACKER_MATRIX;   // the assignable CV matrix
+    if (i == 9) return M_TRACKER_MATRIX;   // the assignable CV matrix
     if (i == 0){ refresh_mods(); s_load_ret = M_TRACKER_SETUP; return M_TRACKER_LOAD; }
     return 0;
 }
 
 static setup_menu_t trk_setup = {
-    .items = trk_setup_items, .n = 9, .title = "Tracker Setup",
+    .items = trk_setup_items, .n = 10, .title = "Tracker Setup",
     .aff_label = "Machine", .aff_target = M_MORE, .live_target = M_TRACKER_LIVE,
     .render = trk_setup_render, .adjust = trk_setup_adj, .action = trk_setup_action,
 };
