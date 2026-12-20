@@ -211,12 +211,7 @@ static void ac_fire(int v, int step)
         }
         // A HOST'S DENSITY PUSH: which steps go first (or come in first) is fixed by the line's seed, so a slow
         // CV thins and fills the SAME line. The one stays until the very end; an added step plays the root.
-        if (ac.host_dens[v]) {
-            const int p = (int)((((bp->gen.seed ^ ((uint32_t)step * 0x85EBCA6Bu)) * 2246822519u) >> 16) % 100u);
-            const int dn = ac.host_dens[v];
-            if (dn < 0 && gate != G_REST && p < -dn && (step || dn <= -95)) gate = G_REST;
-            else if (dn > 0 && gate == G_REST && p < dn) gate = G_NOTE;
-        }
+        gate = ac_dens_gate(v, step, gate);
     }
     if (gate == G_REST) {
         if (ac.sounding[v]) v_off(v);

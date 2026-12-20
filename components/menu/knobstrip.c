@@ -43,7 +43,7 @@ void kstrip_draw(kstrip_t *st, int y, const kstrip_cell_t cells[KSTRIP_N], color
         st->sig[i] = sig;
         int x = i * cw;
         TFT_fillRect(x, y, cw, KSTRIP_H, TFT_BLACK);
-        TFT_fillRect(x + 2, y, cw - 4, 1, (color_t){48, 50, 56});
+        // (a thin rule sat along the top of each cell until 12-20: Arlo, not needed under a button line)
         if (!c->label[0]) continue;
         TFT_setFont(DEF_SMALL_FONT, NULL);
         _bg = TFT_BLACK;

@@ -126,6 +126,7 @@ static unsigned line_sig(int v)
     }
     unsigned h = ac.line[v].gen.seed * 31u + ((ac.host_mute >> v) & 1u) * 0x51u + (ac.mute[v] ? 7u : 0u) + (v == ac.sel ? 3u : 0u) + (unsigned)ac.eng[v] * 11u;
     for (int s = 0; s < AC_STEPS; s++) h = h * 33u + ac.line[v].step[s].note * 4u + ac.line[v].step[s].flags;
+    if (ac.host_dens[v]) for (int s = 0; s < AC_STEPS; s++) h = h * 3u + (unsigned)ac_dens_gate(v, s, bstep_gate(&ac.line[v].step[s]));   // a host's density: redraw when a step comes or goes
     return h;
 }
 
@@ -183,6 +184,15 @@ static void draw_lane(int v)
 {
     int y0 = LANE_Y0 + v * (LANE_H + LANE_GAP);
     const bpart_t *bp = &ac.line[v];
+    static bpart_t s_eff;                                       // the line as it PLAYS under a host's density push (UI task only)
+    if (ac.host_dens[v] && !AC_IS_PAD(ac.eng[v])) {
+        s_eff = *bp;
+        for (int s = 0; s < AC_STEPS; s++) {
+            const int g0 = bstep_gate(&s_eff.step[s]), g1 = ac_dens_gate(v, s, g0);
+            if (g1 != g0) s_eff.step[s].flags = (uint8_t)(g1 == G_REST ? G_REST : G_NOTE);
+        }
+        bp = &s_eff;
+    }
     int lo = 127, hi = 0;
     for (int s = 0; s < AC_STEPS; s++)
         if (bstep_gate(&bp->step[s]) != G_REST) { int n = bp->step[s].note; if (n < lo) lo = n; if (n > hi) hi = n; }

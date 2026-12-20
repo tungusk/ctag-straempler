@@ -80,4 +80,15 @@ extern const char *const ac_mtx_labels[ACM_N];
 void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, bool knobs);   // for a host machine
 void ac_pad_chord(int v, int pos, int n[3]);   // a pad line's chord `pos`, MIDI notes
 int  ac_pad_pos(int v, int *at, int *of);     // the chord playing (0..3) and how far through it, in 16ths
+// A host's density push on line v (ac.host_dens): the gate step `step` has under it. Which steps go first (or
+// come in first) is fixed by the line's seed; the one stays until the very end. Engine and screen both use it.
+static inline int ac_dens_gate(int v, int step, int gate)
+{
+    const int dn = ac.host_dens[v];
+    if (!dn) return gate;
+    const int p = (int)((((ac.line[v].gen.seed ^ ((uint32_t)step * 0x85EBCA6Bu)) * 2246822519u) >> 16) % 100u);
+    if (dn < 0 && gate != G_REST && p < -dn && (step || dn <= -95)) return G_REST;
+    if (dn > 0 && gate == G_REST && p < dn) return G_NOTE;
+    return gate;
+}
 void ac_new_line(int v);            // new seed -> new line (UI side: queued for the audio task)
