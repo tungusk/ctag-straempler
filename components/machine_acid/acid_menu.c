@@ -1,6 +1,7 @@
 // Acid UI — Live = the two lines as note bars over 16 steps (height = pitch,
 // white cap = accent, tail = slide) with the playhead; Setup = the selected
 // line's generator settings and 303 pots.
+#include "ui_call.h"
 #include <stdio.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
@@ -398,6 +399,7 @@ static int acid_live_handler(int it_id, int event, void *ev_data)
         }
         case EV_TIMER_REPEATING_FAST:
         case EV_TIMER_REPEATING_SLOW:
+            if (event == EV_TIMER_REPEATING_FAST) ui_fast_tick_request(40);   // the playhead (beats_menu.c)
             for (int v = 0; v < AC_VOICES; v++) if (line_sig(v) != s_line_sig[v]) draw_lane(v);
             for (int v = 0; v < AC_VOICES; v++) draw_pad_prog(v, false);
             draw_head();

@@ -2,6 +2,7 @@
 // Setup = the pots of one track at a time. First cut: the encoder walks the
 // grid a step at a time and wraps on to the next track; press cycles a step
 // off > on > accent.
+#include "ui_call.h"
 #include <stdio.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
@@ -267,6 +268,7 @@ static int beats_live_handler(int it_id, int event, void *ev_data)
             break;
         }
         case EV_TIMER_REPEATING_FAST:
+            ui_fast_tick_request(40);     // the playhead: a 16th is 125 ms at 120, the normal 300 ms tick skipped steps (12-20)
             { static uint32_t seen; if (bt.redraw_seq != seen) { seen = bt.redraw_seq; live_full_redraw(); } }
             draw_rests(); draw_head(); draw_strip(); if (bt.host_line) bt.host_line(LINE_Y, false); break;
         case EV_TIMER_REPEATING_SLOW:
