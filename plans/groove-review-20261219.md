@@ -204,3 +204,8 @@ release matches a render that never looped; regression renders identical except 
 Unit: 460 us a block while looping, on time. Not heard.
 Not done: drums-only / 303-only loop; a "stays" release; with the arranger on, a pattern change under the loop
 changes what the window plays; a one-step window on a tied 303 step holds that note.
+
+F16, corrected (Arlo 12-19 late: "keep the sweep, drop the wander"): the arranger's 16-bar cutoff sweep on the 303
+lines is back and is the one thing that moves their knobs; hub row "Filter Sweep" ON / OFF (saved `sweep`, default
+on). Knob Wander is gone from the hub, the web card and the preset; `gv.wander` is held at 0, which switches off the
+drift, its LFO bursts and its build bias. That code is still in groove.c, unused: to be cut out.

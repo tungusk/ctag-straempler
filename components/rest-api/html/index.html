@@ -3571,7 +3571,7 @@ function gvDraw(){
   h+='<div class="gvrow"><span class="l">Arrange</span>'+gvSel([[0,'Off'],[8,'8 bars'],[16,'16 bars'],[32,'32 bars'],[64,'64 bars']],arr,'gvKey(\'arr\',+this.value)')
     +'<label><input type="checkbox"'+(d.evolve?' checked':'')+' onchange="gvKey(\'evolve\',this.checked)">next tracks</label>'
     +'<label><input type="checkbox"'+(d.sfx?' checked':'')+' onchange="gvKey(\'sfx\',this.checked)">SFX</label></div>';
-  h+='<div class="gvrow"><span class="l">Knob wander</span>'+gvSel(GV_LVL,d.wander|0,'gvKey(\'wander\',+this.value)')
+  h+='<div class="gvrow"><span class="l">Filter sweep</span><label><input type="checkbox"'+(d.sweep?' checked':'')+' onchange="gvKey(\'sweep\',this.checked)">on</label>'
     +'<span class="l" style="flex:0 0 auto;margin-left:8px">Drum FX</span>'+gvSel(GV_LVL,d.dfx|0,'gvKey(\'dfx\',+this.value)')+'</div>';
   // (as the panel shows it: 50 % straight .. 75 %)
   h+='<div class="gvrow"><span class="l">Swing</span><input type="range" min="0" max="100" step="4" value="'+(d.drums.swing|0)+'" oninput="gvHold=Date.now();this.nextSibling.textContent=(50+(this.value>>2))+\'%\'" onchange="gvSwing(\'swing\',+this.value)"><span class="v">'+(50+((d.drums.swing|0)>>2))+'%</span></div>';

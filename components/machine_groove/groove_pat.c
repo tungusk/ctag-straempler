@@ -445,7 +445,7 @@ void gv_pat_save(cJSON *o)
     cJSON_AddNumberToObject(o, "chain", gv.chain_len);
     cJSON_AddNumberToObject(o, "arr", gv.arr_bars);
     cJSON_AddBoolToObject(o, "sfx", !gv.sfx_off);
-    cJSON_AddNumberToObject(o, "wander", gv.wander);
+    cJSON_AddBoolToObject(o, "sweep", gv.sweep);
     cJSON_AddNumberToObject(o, "dfx", gv.dfx);
     // "tune" (the engineering numbers) is NOT saved any more (12-19): a bench tool. POST it to /remote/params to
     // try a value; it holds until the machine restarts.
@@ -498,7 +498,7 @@ void gv_pat_load(const cJSON *node)
           if ((j = cJSON_GetObjectItemCaseSensitive(t, gv_tune[i].key)) && cJSON_IsNumber(j))
               gv.tn[i] = (int16_t)(j->valueint < gv_tune[i].lo ? gv_tune[i].lo : j->valueint > gv_tune[i].hi ? gv_tune[i].hi : j->valueint); }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "dfx")) && cJSON_IsNumber(j)) gv.dfx = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 3 ? 3 : j->valueint);
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "wander")) && cJSON_IsNumber(j)) gv.wander = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 3 ? 3 : j->valueint);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "sweep")) && cJSON_IsBool(j)) gv.sweep = cJSON_IsTrue(j);      // ("wander" is ignored: gone 12-19)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "arrloop")) && cJSON_IsBool(j)) gv.arr_noloop = !cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "evolve")) && cJSON_IsBool(j)) gv.arr_fixed = !cJSON_IsTrue(j);
     const cJSON *arr = cJSON_GetObjectItemCaseSensitive(node, "pats");
