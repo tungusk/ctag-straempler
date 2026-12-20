@@ -105,7 +105,10 @@ const char *const synth_mtx_labels[SYM_N] = {
 // the panel knobs as ABSOLUTE matrix entries: K5 timbre, K6 cutoff, K7 reso,
 // K8 env>cut (CV5..8 = 4..7). Built units have all four; this dev unit's K5/K8
 // are weak, which is what the takeover (default holds until moved) is for.
-const int8_t synth_mtx_defaults[SYM_N] = { 5, 6, 4, 7, -1, -1, -1, -1 };
+// 12-19 (Arlo): the module's knob order. K8 is the filter on every machine,
+// resonance sits beside it on K7.
+//   K5 timbre   K6 env>cut   K7 resonance   K8 cutoff
+const int8_t synth_mtx_defaults[SYM_N] = { 7, 6, 4, 5, -1, -1, -1, -1 };
 
 static void synth_process(int32_t out[MACHINE_BLOCK],
                           const int32_t in[MACHINE_BLOCK],
@@ -330,6 +333,7 @@ static cJSON *synth_preset_save(void)
     cJSON_AddNumberToObject(o, "pcv", sy.pitch_src);
     cJSON_AddNumberToObject(o, "gtr", sy.gate_src);
     cvmtx_save(&sy.mtx, o);                  // matrix ("mxs"/"mxa")
+    cJSON_AddNumberToObject(o, "cvv", 2);
     return o;
 }
 
@@ -383,7 +387,12 @@ static void synth_preset_load(const cJSON *node)
     }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "pcv")) && cJSON_IsNumber(j)) sy.pitch_src = (int8_t)(j->valueint & 7);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "gtr")) && cJSON_IsNumber(j)) sy.gate_src = (j->valueint == 9) ? 9 : 8;
-    cvmtx_load(&sy.mtx, node);   // "mxs"/"mxa", with the legacy "msrc"/"mamt" fallback
+    {   // a knob map saved before the module-wide knob order (12-19) is dropped
+        const cJSON *cvv = cJSON_GetObjectItemCaseSensitive(node, "cvv");
+        if (cvv && cJSON_IsNumber(cvv) && cvv->valueint >= 2) {
+            cvmtx_load(&sy.mtx, node);
+        }
+    }
 }
 
 // ---- named patch files: usr/synth/PAT_NNN.jsn (shared preset_store) --------

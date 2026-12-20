@@ -49,7 +49,10 @@ const char *const keys_mtx_labels[ISM_N] = {
 };
 // the panel knobs as ABSOLUTE matrix entries: K5 start offset, K6 cutoff,
 // K7 reso, K8 env>cut (CV5..8 = 4..7); takeover lives in cvmtx
-const int8_t keys_mtx_defaults[ISM_N] = { 5, 6, 7, -1, -1, 4, -1, -1 };
+// 12-19 (Arlo): the module's knob order. K8 is the filter on every machine,
+// resonance sits beside it on K7.
+//   K5 start   K6 env>cut   K7 resonance   K8 cutoff
+const int8_t keys_mtx_defaults[ISM_N] = { 7, 6, 5, -1, -1, 4, -1, -1 };
 
 // PSRAM is a 4 MB HARDWARE ceiling shared with the FX slabs (delay ~690 KB,
 // flanger ~90 KB, reverb tank ~170 KB) and with Tape, which wants up to 3.62 MB —
@@ -764,6 +767,7 @@ static cJSON *keys_preset_save(void)
     cJSON_AddNumberToObject(o, "pcv", inst.pitch_src);
     cJSON_AddNumberToObject(o, "gtr", inst.gate_src);
     cvmtx_save(&inst.mtx, o);                // matrix ("mxs"/"mxa")
+    cJSON_AddNumberToObject(o, "cvv", 2);
     // DIAGNOSTIC, read-only: how many zones are loaded and which one the last
     // note actually chose. Inferring zone selection from the outside does not
     // work — pitch is right from ANY zone because varispeed corrects it, and
@@ -912,8 +916,13 @@ static void keys_preset_load(const cJSON *node)
                                    // zone loads, see the ordering note above
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "pcv")) && cJSON_IsNumber(j)) inst.pitch_src = (int8_t)(j->valueint & 7);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "gtr")) && cJSON_IsNumber(j)) inst.gate_src = (j->valueint == 9) ? 9 : 8;
-    cvmtx_load(&inst.mtx, node);   // "mxs"/"mxa", with the legacy "msrc"/"mamt" fallback
-    cvmtx_rearm(&inst.mtx);   // re-arm knob takeover against the loaded values
+    {   // a knob map saved before the module-wide knob order (12-19) is dropped
+        const cJSON *cvv = cJSON_GetObjectItemCaseSensitive(node, "cvv");
+        if (cvv && cJSON_IsNumber(cvv) && cvv->valueint >= 2) {
+            cvmtx_load(&inst.mtx, node);
+            cvmtx_rearm(&inst.mtx);   // re-arm knob takeover against the loaded values
+        }
+    }
 }
 
 // ---- named patch files: usr/keys/PAT_NNN.jsn (shared preset_store) ---------

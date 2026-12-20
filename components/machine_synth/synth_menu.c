@@ -198,16 +198,16 @@ static void k5_desc(const char **lab, char *val, size_t vn, float *v01)
     else                          { *lab = "shape";  *v01 = sy.shape;           snprintf(val, vn, "%.0f%%", sy.shape * 100.0f); }
 }
 
-// four macro dials: K5 timbre / K6 cutoff / K7 resonance / K8 env>cut.
+// four macro dials, in knob order: K5 timbre / K6 env>cut / K7 resonance / K8 cutoff.
 // Each is drawn on its own so a knob move repaints ONE dial (~5k px), not four.
 static unsigned dial_sig(int i)
 {
     switch (i) {
         case 0: { float k5 = sy.engine == ENG_FM ? sy.fm_index : sy.engine == ENG_WT ? sy.fold : sy.shape;
                   return (unsigned)(k5 * 1000.0f) * 17u + (unsigned)sy.engine * 7u + (sy.mtx.live[SYM_TIMBRE] ? 1u : 0u) + (unsigned)slive_focus(1) * 3u; }
-        case 1:   return (unsigned)(sy.cutoff_base) * 131u + (sy.mtx.live[SYM_CUTOFF] ? 2u : 0u) + (unsigned)slive_focus(2) * 3u;
+        case 3:   return (unsigned)(sy.cutoff_base) * 131u + (sy.mtx.live[SYM_CUTOFF] ? 2u : 0u) + (unsigned)slive_focus(4) * 3u;
         case 2:   return (unsigned)(sy.res01 * 1000.0f) * 29u + (sy.mtx.live[SYM_RES] ? 4u : 0u) + (unsigned)slive_focus(3) * 3u;
-        default:  return (unsigned)(sy.env_to_cut * 1000.0f) * 41u + (sy.mtx.live[SYM_ENVCUT] ? 8u : 0u) + (unsigned)slive_focus(4) * 3u;
+        default:  return (unsigned)(sy.env_to_cut * 1000.0f) * 41u + (sy.mtx.live[SYM_ENVCUT] ? 8u : 0u) + (unsigned)slive_focus(2) * 3u;
     }
 }
 static void draw_dial(int i)
@@ -223,20 +223,20 @@ static void draw_dial(int i)
             dial(cx[0], cy, r, n0, l0, val, sy.mtx.live[SYM_TIMBRE], slive_focus(1));
             break;
         }
-        case 1: {                                          // K6 cutoff (invert the log map -> 0..1)
+        case 3: {                                          // K8 cutoff (invert the log map -> 0..1)
             float cv = logf(sy.cutoff_base / 10.0f) / logf(600.0f);
             if (sy.cutoff_base >= 1000.0f) snprintf(val, sizeof(val), "%.1fk", sy.cutoff_base / 1000.0f);
             else                           snprintf(val, sizeof(val), "%.0f", sy.cutoff_base);
-            dial(cx[1], cy, r, cv, "cut", val, sy.mtx.live[SYM_CUTOFF], slive_focus(2));
+            dial(cx[3], cy, r, cv, "cut", val, sy.mtx.live[SYM_CUTOFF], slive_focus(4));
             break;
         }
         case 2:                                            // K7 resonance
             snprintf(val, sizeof(val), "%.0f%%", sy.res01 * 100.0f);
             dial(cx[2], cy, r, sy.res01, "res", val, sy.mtx.live[SYM_RES], slive_focus(3));
             break;
-        default:                                           // K8 env>cut
+        default:                                           // K6 env>cut
             snprintf(val, sizeof(val), "%.0f%%", sy.env_to_cut * 100.0f);
-            dial(cx[3], cy, r, sy.env_to_cut, "env>f", val, sy.mtx.live[SYM_ENVCUT], slive_focus(4));
+            dial(cx[1], cy, r, sy.env_to_cut, "env>f", val, sy.mtx.live[SYM_ENVCUT], slive_focus(2));
             break;
     }
     s_sig_dial[i] = dial_sig(i);
@@ -412,9 +412,9 @@ static void slive_edit(int dir)
             else if (sy.engine == ENG_WT) sy.fold     = sclampf(sy.fold + d * 0.05f, 0.0f, 1.0f);
             else                          sy.shape    = sclampf(sy.shape + d * 0.05f, 0.0f, 1.0f);
             break;
-        case 2: sy.cutoff_base = sclampf(sy.cutoff_base * (dir > 0 ? 1.06f : 0.94f), 30.0f, 12000.0f); break;
+        case 4: sy.cutoff_base = sclampf(sy.cutoff_base * (dir > 0 ? 1.06f : 0.94f), 30.0f, 12000.0f); break;
         case 3: sy.res01       = sclampf(sy.res01 + d * 0.05f, 0.0f, 1.0f); break;
-        case 4: sy.env_to_cut  = sclampf(sy.env_to_cut + d * 0.05f, 0.0f, 1.0f); break;
+        case 2: sy.env_to_cut  = sclampf(sy.env_to_cut + d * 0.05f, 0.0f, 1.0f); break;
         default: break;
     }
     if (s_live_sel >= slive_param0()) {

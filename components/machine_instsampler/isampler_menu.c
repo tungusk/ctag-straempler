@@ -411,9 +411,9 @@ static unsigned dial_sig(int i)
 {
     switch (i) {
         case 0:  return (unsigned)(inst.start_frac * 1000.0f) * 17u + (inst.mtx.live[ISM_START]  ? 1u : 0u) + (unsigned)klive_focus(1) * 3u;
-        case 1:  return (unsigned)(inst.cutoff_base) * 131u          + (inst.mtx.live[ISM_CUTOFF] ? 2u : 0u) + (unsigned)klive_focus(2) * 3u;
+        case 3:  return (unsigned)(inst.cutoff_base) * 131u          + (inst.mtx.live[ISM_CUTOFF] ? 2u : 0u) + (unsigned)klive_focus(4) * 3u;
         case 2:  return (unsigned)(inst.res01 * 1000.0f) * 29u       + (inst.mtx.live[ISM_RES]    ? 4u : 0u) + (unsigned)klive_focus(3) * 3u;
-        default: return (unsigned)(inst.env_to_cut * 1000.0f) * 41u  + (inst.mtx.live[ISM_ENVCUT] ? 8u : 0u) + (unsigned)klive_focus(4) * 3u;
+        default: return (unsigned)(inst.env_to_cut * 1000.0f) * 41u  + (inst.mtx.live[ISM_ENVCUT] ? 8u : 0u) + (unsigned)klive_focus(2) * 3u;
     }
 }
 // one dial on its own, so a knob move repaints ONE dial (~5k px), not four
@@ -427,11 +427,11 @@ static void draw_dial(int i)
             snprintf(v, sizeof(v), "%.0f%%", inst.start_frac * 100.0f);
             dial(cx[0], cy, r, inst.start_frac, "start", v, inst.mtx.live[ISM_START], klive_focus(1));
             break;
-        case 1: {
+        case 3: {                                  // K8 cutoff
             float cv = logf(inst.cutoff_base / 10.0f) / logf(600.0f);
             if (inst.cutoff_base >= 1000.0f) snprintf(v, sizeof(v), "%.1fk", inst.cutoff_base / 1000.0f);
             else                             snprintf(v, sizeof(v), "%.0f", inst.cutoff_base);
-            dial(cx[1], cy, r, cv, "cut", v, inst.mtx.live[ISM_CUTOFF], klive_focus(2));
+            dial(cx[3], cy, r, cv, "cut", v, inst.mtx.live[ISM_CUTOFF], klive_focus(4));
             break;
         }
         case 2:
@@ -440,7 +440,7 @@ static void draw_dial(int i)
             break;
         default:
             snprintf(v, sizeof(v), "%.0f%%", inst.env_to_cut * 100.0f);
-            dial(cx[3], cy, r, inst.env_to_cut, "env>f", v, inst.mtx.live[ISM_ENVCUT], klive_focus(4));
+            dial(cx[1], cy, r, inst.env_to_cut, "env>f", v, inst.mtx.live[ISM_ENVCUT], klive_focus(2));
             break;
     }
     s_sig_dial[i] = dial_sig(i);
@@ -611,9 +611,9 @@ static void klive_edit(int dir)
     float d = (float)dir;
     switch (s_live_sel) {
         case 1: inst.start_frac  = clampf(inst.start_frac + d * 0.02f, 0.0f, 0.99f); break;
-        case 2: inst.cutoff_base = clampf(inst.cutoff_base * (dir > 0 ? 1.06f : 0.94f), 30.0f, 12000.0f); break;
+        case 4: inst.cutoff_base = clampf(inst.cutoff_base * (dir > 0 ? 1.06f : 0.94f), 30.0f, 12000.0f); break;
         case 3: inst.res01       = clampf(inst.res01 + d * 0.05f, 0.0f, 1.0f); break;
-        case 4: inst.env_to_cut  = clampf(inst.env_to_cut + d * 0.05f, 0.0f, 1.0f); break;
+        case 2: inst.env_to_cut  = clampf(inst.env_to_cut + d * 0.05f, 0.0f, 1.0f); break;
         case KL_SAMPLE: break;            // the browser opens on press; turning does nothing
         case KL_BOTTOM: break;            // header: press switches view, turning does nothing
         default: {

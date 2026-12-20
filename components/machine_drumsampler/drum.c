@@ -113,7 +113,10 @@ static void voice_setup(dr_pad_t *p, dr_voice_t *v)
 const char *const dr_mtx_labels[DRM_N] = {
     "Pad level", "Pad decay", "Filter", "Resonance",
 };
-static const int8_t dr_mtx_defaults[DRM_N] = { 5, 6, 4, 7 };
+// 12-19 (Arlo): the module's knob order. K8 is the filter on every machine,
+// resonance sits beside it on K7.
+//   K5 pad level   K6 pad decay   K7 resonance   K8 filter
+static const int8_t dr_mtx_defaults[DRM_N] = { 4, 5, 7, 6 };
 
 static esp_err_t drum_start(void)
 {
@@ -742,6 +745,7 @@ static cJSON *drum_preset_save(void)
     cJSON_AddBoolToObject(o, "flton", dr.flt_on);     // ...and is engaged
     cJSON_AddNumberToObject(o, "fcv", dr.flt_cv);     // sweep + resonance knob
     cJSON_AddNumberToObject(o, "fres", dr.flt_res_cv);
+    cJSON_AddNumberToObject(o, "cvv", 2);
     cvmtx_save(&dr.mtx, o);           // "mxs"/"mxa"/"mxm"// positions (knob pickup
                                                       // holds them until moved)
     cJSON_AddNumberToObject(o, "sens", dr.sens);
@@ -805,8 +809,13 @@ static void drum_preset_load(const cJSON *node)
     }
     // no migration needed: the level/decay/filter channels were hard-wired, never
     // stored, so a pre-matrix preset simply keeps the defaults
-    cvmtx_load(&dr.mtx, node);
-    cvmtx_rearm(&dr.mtx);      // knobs recapture against the loaded values
+    {   // a knob map saved before the module-wide knob order (12-19) is dropped
+        const cJSON *cvv = cJSON_GetObjectItemCaseSensitive(node, "cvv");
+        if (cvv && cJSON_IsNumber(cvv) && cvv->valueint >= 2) {
+            cvmtx_load(&dr.mtx, node);
+            cvmtx_rearm(&dr.mtx);      // knobs recapture against the loaded values
+        }
+    }
     dr.knob_last[0] = dr.knob_last[1] = -1;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "sens")) && cJSON_IsNumber(j)) {
         dr.sens = j->valueint;
