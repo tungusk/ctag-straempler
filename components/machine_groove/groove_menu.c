@@ -407,27 +407,36 @@ void gv_btn_line(int y, bool force)
     if (!force && sig == s_sig && y == s_y) return;
     s_sig = sig; s_y = y;
     const color_t fg0 = _fg, bg0 = _bg;
-    TFT_setFont(UBUNTU16_FONT, NULL);
-    const int fh = TFT_getfontheight();
-    if (y + fh > 240 - KSTRIP_H) y = 240 - KSTRIP_H - fh;         // never into the knob strip under it
-    _bg = TFT_BLACK; TFT_fillRect(0, y - 1, _width, fh + 1, TFT_BLACK);
-    const color_t lab = {110, 114, 130};
-    const int mid = _width / 2;
-    int x = 4;
-    _fg = lab; TFT_print("TR1", x, y); x += TFT_getStringWidth("TR1") + 7;
-    _fg = COL[ca]; TFT_print(a, x, y);
-    TFT_fillRect(mid - 3, y, 1, fh - 2, (color_t){84, 88, 102});       // the divider between the two buttons
-    x = mid + 3;
-    _fg = lab; TFT_print("TR2", x, y); x += TFT_getStringWidth("TR2") + 7;
-    if (gv.sl_on && !(held & 2)) {                                 // the badge: black on amber
-        TFT_fillRect(x - 3, y - 1, TFT_getStringWidth(b) + 6, fh, COL[3]);
-        _bg = COL[3]; _fg = TFT_BLACK; TFT_print(b, x, y); _bg = TFT_BLACK;
-    } else { _fg = COL[cb]; TFT_print(b, x, y); }
-    if (r[0]) {                                                    // the recorder: small, at the right end
+    // Like Tape's cells (Arlo 12-20): a small "TR1" / "TR2" label and the hint big beside it, the pair centred
+    // in its half of the screen. No divider. The hint takes the largest of two fonts that fits its half.
+    TFT_setFont(DEJAVU18_FONT, NULL);
+    const int fh = TFT_getfontheight(), top = 240 - KSTRIP_H;
+    if (y + fh > top) y = top - fh;                               // never into the knob strip under it
+    _bg = TFT_BLACK; TFT_fillRect(0, y - 1, _width, top - (y - 1), TFT_BLACK);
+    int rw = 0;
+    if (r[0]) {                                                   // the recorder: small, at the right end
         TFT_setFont(DEF_SMALL_FONT, NULL);
-        const int w = TFT_getStringWidth(r);
-        TFT_fillRect(_width - 6 - w, y - 1, w + 6, fh + 1, TFT_BLACK);
-        _fg = COL[cr]; TFT_print(r, _width - 4 - w, y + 3);
+        rw = TFT_getStringWidth(r) + 8;
+        _fg = COL[cr]; TFT_print(r, _width - 4 - (rw - 8), y + (fh - TFT_getfontheight()) / 2);
+    }
+    for (int c = 0; c < 2; c++) {
+        const char *txt = c ? b : a;
+        const int x0 = c * (_width / 2), wmax = _width / 2 - (c ? rw : 0);
+        TFT_setFont(DEF_SMALL_FONT, NULL);
+        const int lw = TFT_getStringWidth("TR1") + 5, lh = TFT_getfontheight();
+        int font = DEJAVU18_FONT;
+        TFT_setFont(font, NULL);
+        if (lw + TFT_getStringWidth((char *)txt) > wmax - 6) { font = UBUNTU16_FONT; TFT_setFont(font, NULL); }
+        const int tw = TFT_getStringWidth((char *)txt), th = TFT_getfontheight();
+        int x = x0 + (wmax - (lw + tw)) / 2; if (x < x0 + 2) x = x0 + 2;
+        const int ty = y + (fh - th) / 2;
+        const bool badge = c && gv.sl_on && !(held & 2);          // the loop is on: black on amber
+        if (badge) TFT_fillRect(x + lw - 4, ty - 1, tw + 8, th + 1, COL[3]);
+        _bg = badge ? COL[3] : TFT_BLACK; _fg = badge ? TFT_BLACK : COL[c ? cb : ca];
+        TFT_print((char *)txt, x + lw, ty);
+        _bg = TFT_BLACK;
+        TFT_setFont(DEF_SMALL_FONT, NULL);
+        _fg = (color_t){110, 114, 130}; TFT_print(c ? "TR2" : "TR1", x, y + fh - lh - 2);
     }
     TFT_setFont(DEFAULT_FONT, NULL);
     _fg = fg0; _bg = bg0;
