@@ -253,3 +253,15 @@ of the view, grid lines and playhead no longer one row below the strip, a knob's
 effect cycled on the Live page.
 Still open, by choice: the Setup table onto ptab; `wave_col_desc` recomputing the window per
 column; function statics surviving a machine switch; the mix overdub row (returns with mix overdub).
+
+## Status, 2026-12-19 late (the tidying, and overdub back)
+
+Done, flashed, pushed `b497b09`; renders bit-identical, Setup and Live screens checked in the simulator.
+- Setup rows are one table on ptab (`tape_rows[]`, indexed by `TR_*`): label, value, adjust and action of a
+  row side by side. The row numbers are gone. The preset stays hand-written in tape.c.
+- Overdub (replace by default / mix) and Dub Keep are Setup rows again (Arlo: build it, default replace).
+  Dub Keep is dim unless Overdub is mix. Setup is 23 rows.
+- Waveform: window, view span and grid spacing are worked out once per repaint (`wview_t`), not per column.
+- The engine's function statics are one struct (`rt`), reset in `tape_start` with the file-level de-click,
+  crossfade and timeline state. Nothing of the last session survives a machine switch.
+Left: four small UI caches in tape_menu.c are still function statics (harmless: one stale column at most).
