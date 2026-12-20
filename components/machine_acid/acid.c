@@ -188,7 +188,7 @@ static void ac_fire(int v, int step)
     if (ac.mute[v] || ac.silent || (ac.host_mute & (1u << v))) gate = G_REST;
     else if (!AC_IS_PAD(s_eng[v])) {
         // a FILL: the last beat or two are 16ths around the line's first note
-        if (ac.host_fill && !ac.host_loop_n && step >= 16 - 4 * (ac.host_fill > 1 ? 2 : 1)) {
+        if (ac.host_fill && !(ac.host_loop_n && ((ac.host_loop_mask >> v) & 1)) && step >= 16 - 4 * (ac.host_fill > 1 ? 2 : 1)) {
             static const int8_t k_f[4][8] = {
                 { 0, 0, 0, 12, 0, 0, 12, 12 }, { 0, 12, 0, 12, 0, 12, 7, 12 },
                 { 0, 0, 7, 7, 12, 12, 19, 24 }, { 12, 0, 0, 12, 0, 12, 12, 24 } };
@@ -317,10 +317,13 @@ MACHINE_HOT void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, b
 
     float tmp[N];
     int ev[N];                                       // step to fire at frame f, -1 = none
+    int evl[N];                                      // ...and the step a LOOPED line plays there (a host's loop)
     for (int f = 0; f < N; f++) ev[f] = -1;
     double pos, inc;
     if (ac.run && ac_clock_16(&pos, &inc)) {
         { static double s_for; static int s_sf; if (inc != s_for) { s_for = inc; s_sf = (int)(1.0 / inc); } ac.step_frames = s_sf; }
+        if (!ac.have_idx) ac.host_idx_off = 0;
+        pos += (double)ac.host_idx_off;               // (a host's "stays" loop release moved the bar: beats.c)
         if (!ac.have_idx) {
             if (ac.rebar) {                              // a restart: let go of what is held, and the step under the press plays now
                 for (int v = 0; v < AC_VOICES; v++) { v_all_off(v); ac.sounding[v] = false; ac.off_in[v] = 0; }
@@ -345,9 +348,10 @@ MACHINE_HOT void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, b
             if (idx < ac.last_idx && ac.last_idx - idx < 8) continue;
             ac.last_idx = idx;
             ev[f] = (int)(((idx % AC_STEPS) + AC_STEPS) % AC_STEPS);
-            if (ac.host_loop_n) {                       // a host's loop: the lines read a window of steps
+            evl[f] = ev[f];
+            if (ac.host_loop_n) {                       // a host's loop: the held lines read a window of steps
                 int64_t k = (idx - ac.host_loop_i0) % ac.host_loop_n; if (k < 0) k += ac.host_loop_n;
-                ev[f] = (ac.host_loop_s0 + (int)k) & (AC_STEPS - 1);
+                evl[f] = (ac.host_loop_s0 + (int)k) & (AC_STEPS - 1);
             }
         }
         ac.idx16 = (uint32_t)ac.last_idx;
@@ -368,8 +372,9 @@ MACHINE_HOT void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, b
         for (int f = 0; f < N; f++) {
             if (ev[f] >= 0) {
                 if (f > done) { v_render(v, tmp + done, f - done); done = f; }
-                ac_fire(v, ev[f]);
-                if (v == 0) ac.step = ev[f];
+                const int sv = (ac.host_loop_n && ((ac.host_loop_mask >> v) & 1)) ? evl[f] : ev[f];
+                ac_fire(v, sv);
+                if (v == 0) ac.step = sv;
             } else if (ac.off_in[v] > 0 && --ac.off_in[v] == 0) {      // the gate falls after this frame
                 v_render(v, tmp + done, f + 1 - done); done = f + 1;
                 v_off(v); ac.sounding[v] = false;

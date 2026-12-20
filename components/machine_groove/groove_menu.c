@@ -33,7 +33,7 @@
 #define GV_LOOP_UI 0
 enum { H_CLK = 0, H_BPM, H_RUN, H_PAT, H_CHAIN, H_ARRPG, H_KIT, H_SWING, H_DON, H_AON, H_TOOLS, H_REC, H_INLVL, H_INGATE, H_MASTER, H_MATRIX, H_DSETUP, H_ASETUP,
        H_ARR, H_EVO, H_SFX, H_DFX, H_WANDER, H_ALOOP,
-       H_COPY, H_PASTE, H_CLEAR, H_NEWBEAT, H_DENS,
+       H_COPY, H_PASTE, H_CLEAR, H_NEWBEAT, H_DENS, H_SLTGT, H_SLREL,
        H_DSRC, H_LOOP1, H_LOOP2, H_LOOP3, H_LOOP4, H_LPLAY, H_N };
 static const struct { const char *label; uint8_t kind; } k_row[H_N] = {
     [H_CLK] = {"Clock", ST_TOGGLE}, [H_BPM] = {"Tempo", ST_RANGE}, [H_RUN] = {"Run", ST_TOGGLE},
@@ -45,11 +45,12 @@ static const struct { const char *label; uint8_t kind; } k_row[H_N] = {
     [H_ARR] = {"Section Length", ST_RANGE}, [H_EVO] = {"New Track Each Round", ST_TOGGLE}, [H_SFX] = {"Sound Effects", ST_TOGGLE},
     [H_DFX] = {"Drum Moves", ST_TOGGLE}, [H_WANDER] = {"Filter Sweep", ST_TOGGLE}, [H_ALOOP] = {"Arrange Loops", ST_TOGGLE},
     [H_COPY] = {"Copy Pattern", ST_ACTION}, [H_PASTE] = {"Paste Pattern", ST_ACTION}, [H_CLEAR] = {"Clear Pattern", ST_ACTION},
+    [H_SLTGT] = {"Loop Holds", ST_TOGGLE}, [H_SLREL] = {"Loop Release", ST_TOGGLE},
     [H_NEWBEAT] = {"New Beat", ST_ACTION}, [H_DENS] = {"Beat Density", ST_RANGE},
     [H_DSRC] = {"Drums From", ST_TOGGLE}, [H_LOOP1] = {"Loop 1", ST_ACTION}, [H_LOOP2] = {"Loop 2", ST_ACTION}, [H_LOOP3] = {"Loop 3", ST_ACTION},
     [H_LOOP4] = {"Loop 4", ST_ACTION}, [H_LPLAY] = {"Loop Play", ST_TOGGLE},
 };
-static const uint8_t k_hub[] = { H_CLK, H_BPM, H_RUN, H_PAT, H_CHAIN, H_ARRPG, H_KIT, H_SWING, H_DON, H_AON, H_TOOLS, H_REC, H_INLVL, H_INGATE,
+static const uint8_t k_hub[] = { H_CLK, H_BPM, H_RUN, H_PAT, H_CHAIN, H_ARRPG, H_KIT, H_SWING, H_DON, H_AON, H_SLTGT, H_SLREL, H_TOOLS, H_REC, H_INLVL, H_INGATE,
 #if GV_LOOP_UI
     H_DSRC, H_LOOP1, H_LOOP2, H_LOOP3, H_LOOP4, H_LPLAY,
 #endif
@@ -96,6 +97,8 @@ static void gv_val(int i, char *v, size_t n)
         case H_EVO:   snprintf(v, n, "%s", gv.arr_fixed ? "OFF" : "ON"); break;
         case H_ALOOP: snprintf(v, n, "%s", gv.arr_noloop ? "OFF" : "ON"); break;
         case H_DENS:  snprintf(v, n, "%d", gv.beat_dens); break;
+        case H_SLTGT: { static const char *const k_t[4] = { "all", "drums", "line A", "line B" }; snprintf(v, n, "%s", k_t[gv.sl_tgt & 3]); } break;
+        case H_SLREL: snprintf(v, n, "%s", gv.sl_stay ? "stays" : "catches up"); break;
         case H_LPLAY: snprintf(v, n, "%s", gv.loop_tape ? "Tape" : "Slice"); break;
         case H_INLVL: if (gv.level[GVM_IN]) snprintf(v, n, "%d", gv.level[GVM_IN]); else snprintf(v, n, "OFF"); break;
         case H_INGATE: { static const char *const k_ig[GV_IG_N] = { "Open", "Kick Duck", "Closed Hat", "Open Hat", "Line A", "Line B" };
@@ -125,6 +128,8 @@ static void gv_adj(int i, int dir)
             if (!gv.arr_bars && c) c = 3;               // switching on starts at 32
             gv.arr_bars = k[c]; gv.arr_count = 0; gv_pat_tag(); machine_state_dirty(); break; }
         case H_WANDER: gv.sweep = !gv.sweep; machine_state_dirty(); break;
+        case H_SLTGT: if (!gv.sl_on) { gv.sl_tgt = (uint8_t)((gv.sl_tgt + dir + 4) & 3); machine_state_dirty(); } break;   // (while it is on: the long TR2 press)
+        case H_SLREL: gv.sl_stay = !gv.sl_stay; machine_state_dirty(); break;
         case H_DFX: gv.dfx = (uint8_t)((gv.dfx + dir + 4) & 3); machine_state_dirty(); break;
         case H_EVO:   gv.arr_fixed = !gv.arr_fixed; machine_state_dirty(); break;
         case H_ALOOP: gv.arr_noloop = !gv.arr_noloop; if (gv.arr_noloop) gv.arr_dsrc = 0; gv_bank_tag(); machine_state_dirty(); break;
@@ -366,8 +371,9 @@ void gv_btn_line(int y, bool force)
     else if (!lk)  { snprintf(a, sizeof(a), "NO CLOCK"); ca = 3; }          // running, and nothing is moving it
     else           { snprintf(a, sizeof(a), "RESTART"); ca = 1; }
     const int li = gv.sl_li < GV_SL_N ? gv.sl_li : 3;
-    if (gv.sl_on) { snprintf(b, sizeof(b), "LOOP %s", gv_sl_name[li]); cb = 1; }
-    else            { snprintf(b, sizeof(b), "LOOP %s", gv_sl_name[li]); }
+    static const char *const k_tg[4] = { "all", "drm", "A", "B" };
+    snprintf(b, sizeof(b), "LOOP %s %s", gv_sl_name[li], k_tg[gv.sl_tgt & 3]);
+    if (gv.sl_on) cb = 1;
     if (gv.sl_on)                   { snprintf(r, sizeof(r), "K6pos K7len"); cr = 0; }   // the two knobs it borrows
     if (gv.rec == GV_REC_ARMED)       { snprintf(r, sizeof(r), "REC ARMED"); cr = 3; }
     else if (gv.rec == GV_REC_ON)     snprintf(r, sizeof(r), "REC %d", (int)gv.rec_bars);

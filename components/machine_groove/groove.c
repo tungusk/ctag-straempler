@@ -69,29 +69,48 @@ const char *const gv_sl_name[GV_SL_N] = { "1/16", "1/8", "3/16", "1/4", "3/8", "
 // hold and the knob medians carried over).
 static struct {
     int8_t rstep, ls; uint8_t ctl, wt, prev, acc_n; uint16_t hold; int32_t owed;
-    int16_t k6, k7, c6, c7; bool m6, m7; uint16_t tr2_held;     // the loop: K6 / K7 now, where they were when it came on, moved since
+    int16_t k6, k7, c6, c7; bool m6, m7; uint16_t tr2_held; int64_t p_bi, p_ai;     // the loop: K6 / K7 now, where they were when it came on, moved since
     uint32_t wr, lr, rt, acc[4];
     cvmed_t med[8];
     float cyc, tr[2], tg[2]; int key;
 } gst;
 
-// audio task. On: the window starts on the length's own grid at the step that is playing (so the loop carries
-// straight on from it); a length that does not divide the bar (3, 6 steps) starts at the step itself.
-static void gv_sl_set(bool on)
+// audio task. Which engines hold the window, from the target (all / drums / line A / line B)
+static void gv_sl_apply(void)
+{
+    const uint8_t n = gv.sl_on ? gv_sl_len[gv.sl_li < GV_SL_N ? gv.sl_li : 3] : 0, t = gv.sl_tgt & 3;
+    bt.host_loop_n = (t == 0 || t == 1) ? n : 0;
+    ac.host_loop_n = (t != 1) ? n : 0;
+    ac.host_loop_mask = t == 0 ? 3 : t == 2 ? 1 : t == 3 ? 2 : 0;
+}
+// audio task. On: the window starts on the length's own grid at the step that was playing when TR2 went down
+// (bi / ai, the engines' 16th counts then), so the loop carries straight on from it; a length that does not
+// divide the bar (3, 6 steps) starts at that step itself.
+static void gv_sl_set(bool on, int64_t bi, int64_t ai)
 {
     if (on && !(bt.run && bt.have_idx)) return;              // nothing is playing: nothing to hold
     if (on) {
         const int n = gv_sl_len[gv.sl_li < GV_SL_N ? gv.sl_li : 3];
-        const int64_t bi = bt.last_idx, ai = ac.have_idx ? ac.last_idx : bt.last_idx;
         const int bs = (int)(((bi % 16) + 16) % 16), as = (int)(((ai % 16) + 16) % 16);
         const int bo = (16 % n == 0) ? bs % n : 0, ao = (16 % n == 0) ? as % n : 0;
         bt.host_loop_s0 = (uint8_t)(bs - bo); bt.host_loop_i0 = bi - bo;
         ac.host_loop_s0 = (uint8_t)(as - ao); ac.host_loop_i0 = ai - ao;
-        bt.host_loop_n = ac.host_loop_n = (uint8_t)n;
         gst.c6 = gst.k6; gst.c7 = gst.k7; gst.m6 = gst.m7 = false;
-    } else bt.host_loop_n = ac.host_loop_n = 0;
+    } else if (gv.sl_on && gv.sl_stay && (gv.sl_tgt & 3) == 0 && bt.host_loop_n) {
+        // STAYS (everything held): the song goes on from where the loop is. The bar moves by whole steps, in both
+        // engines; the arranger's bar count is not wound back.
+        const int n = bt.host_loop_n;
+        { int64_t k = (bt.last_idx - bt.host_loop_i0) % n; if (k < 0) k += n;
+          const int d = ((bt.host_loop_s0 + (int)k) - (int)(((bt.last_idx % 16) + 16) % 16)) & 15;
+          bt.host_idx_off += d; bt.last_idx += d; }
+        if (ac.have_idx) {
+          int64_t k = (ac.last_idx - ac.host_loop_i0) % n; if (k < 0) k += n;
+          const int d = ((ac.host_loop_s0 + (int)k) - (int)(((ac.last_idx % 16) + 16) % 16)) & 15;
+          ac.host_idx_off += d; ac.last_idx += d; }
+    }
     bt.host_borrow = ac.host_borrow = on ? 0x60 : 0;         // CV6 and CV7: the page's knobs there wait
     gv.sl_on = on ? 1 : 0;
+    gv_sl_apply();
 }
 static void gs_reset(void)
 {
@@ -219,7 +238,7 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
                 const float x = (float)gst.k7 * ((float)GV_SL_N / 4096.0f), dx = x - ((float)gv.sl_li + 0.5f);
                 if (dx > 0.65f || dx < -0.65f) {
                     int li = (int)x; li = li < 0 ? 0 : li >= GV_SL_N ? GV_SL_N - 1 : li;
-                    if (li != gv.sl_li) { gv.sl_li = (uint8_t)li; bt.host_loop_n = ac.host_loop_n = gv_sl_len[li]; machine_state_dirty(); }
+                    if (li != gv.sl_li) { gv.sl_li = (uint8_t)li; gv_sl_apply(); machine_state_dirty(); }
                 }
             }
             if (gst.m6) {
@@ -405,12 +424,18 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         uint8_t pressed = gst.prev & (~io->trig_level) & 0x03;
         gst.prev = io->trig_level;
         // TR2 IS THE LOOP on every page (Arlo 12-19; a new line is the encoder press, a new beat the hub row).
-        // A tap turns it on and the next tap off; held longer than 0.4 s it lasts as long as the hold.
+        // A tap turns it on and the next tap off (on the release, but the window is where the PRESS was).
+        // Held half a second it steps what the loop holds instead: all > drums > line A > line B.
         ac.host_tr2_off = true;
-        if (!bt.run && gv.sl_on) gv_sl_set(false);
-        if (pressed & 2) { gst.tr2_held = 0; gv_sl_set(!gv.sl_on); }
-        else if (!(io->trig_level & 2)) { if (gst.tr2_held < 60000) gst.tr2_held++; }
-        else { if (gst.tr2_held > 550 && gv.sl_on) gv_sl_set(false); gst.tr2_held = 0; }
+        if (!bt.run && gv.sl_on) gv_sl_set(false, 0, 0);
+        if (pressed & 2) { gst.tr2_held = 1; gst.p_bi = bt.last_idx; gst.p_ai = ac.have_idx ? ac.last_idx : bt.last_idx; }
+        else if (gst.tr2_held && !(io->trig_level & 2)) {
+            if (gst.tr2_held < 60000) gst.tr2_held++;
+            if (gst.tr2_held == 690) { gv.sl_tgt = (uint8_t)((gv.sl_tgt + 1) & 3); gv_sl_apply(); machine_state_dirty(); }
+        } else if (gst.tr2_held) {
+            if (gst.tr2_held < 690) gv_sl_set(!gv.sl_on, gst.p_bi, gst.p_ai);
+            gst.tr2_held = 0;
+        }
     }
     // AN EXTERNAL CLOCK IS THE TRANSPORT (Arlo 12-11): Groove starts when a patched
     // clock locks and stops when it goes quiet. Run / TR1 still work by hand in
@@ -632,6 +657,8 @@ static cJSON *groove_preset_save(void)
     cJSON_AddNumberToObject(o, "pmp", gv.level[GVM_PUMP]);
     cJSON_AddNumberToObject(o, "bdens", gv.beat_dens);
     cJSON_AddNumberToObject(o, "lpn", gv.sl_li);
+    cJSON_AddNumberToObject(o, "lpt", gv.sl_tgt);
+    cJSON_AddBoolToObject(o, "lps", gv.sl_stay);
     cJSON_AddNumberToObject(o, "lpon", gv.sl_on);          // read-only: is the loop on
     { int t[MST_NPARAMS]; for (int i = 0; i < MST_NPARAMS; i++) t[i] = gv.mst_want[i] >= 0 ? gv.mst_want[i] : gv.mst.pot[i]; cJSON_AddItemToObject(o, "mst", cJSON_CreateIntArray(t, MST_NPARAMS)); }
     gv_pat_save(o);
@@ -678,6 +705,8 @@ static void groove_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "don")) && cJSON_IsBool(j)) gv.part_on[0] = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "aon")) && cJSON_IsBool(j)) gv.part_on[1] = cJSON_IsTrue(j);
     cvmtx_load(&gv.cmtx, node);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "lpt")) && cJSON_IsNumber(j)) gv.sl_tgt = (uint8_t)(j->valueint & 3);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "lps")) && cJSON_IsBool(j)) gv.sl_stay = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "lpn")) && cJSON_IsNumber(j)) gv.sl_li = (uint8_t)(j->valueint < 0 ? 0 : j->valueint >= GV_SL_N ? GV_SL_N - 1 : j->valueint);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "bdens")) && cJSON_IsNumber(j)) { const uint8_t was = gv.beat_dens; gv.beat_dens = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 100 ? 100 : j->valueint); if (gv.beat_dens != was) gv.dens_ask = true; }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "mst")) && cJSON_IsArray(j))
@@ -734,7 +763,7 @@ static int gv_inputs(machine_input_t *o, int max)
 {
     int n = 0;
     MI_ADD(mi("start / restart, hold = stop", 8));
-    MI_ADD(mi("loop (hold: while held)", 9));
+    MI_ADD(mi("loop (hold: what it loops)", 9));
     return n;
 }
 

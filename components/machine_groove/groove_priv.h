@@ -107,6 +107,8 @@ typedef struct {
     // THE LOOP (Arlo 12-19): TR2 holds the drums and both lines in a window of steps. K6 moves the window and
     // K7 sets its length while it is on (borrowed from the page). The song carries on underneath.
     volatile uint8_t sl_on;       // audio task writes
+    uint8_t sl_tgt;                 // what it holds: 0 all, 1 drums, 2 line A, 3 line B (saved "lpt"; a long TR2 press steps it)
+    uint8_t sl_stay;                // release: 0 = the song is where it would have been, 1 = it goes on from the loop (saved "lps")
     uint8_t sl_li;                // length, an index into gv_sl_len[] (saved "lpn")
     uint8_t beat_dens;              // the beat generator's density, 0..100
     // master bus (X0X): compressor + pump, filter, limiter

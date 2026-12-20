@@ -372,6 +372,8 @@ MACHINE_HOT void bt_engine_block(float *l, float *r, const machine_io_t *io, boo
     if (bt.run && bt_clock_16(&pos, &inc)) {
         // swing: an off 16th (odd step) is due only once the clock is `sw` of a step past it
         const double sw = (double)BT_SWING_EFF() * 0.005;
+        if (!bt.have_idx) bt.host_idx_off = 0;
+        pos += (double)bt.host_idx_off;               // (a host's "stays" release moved the bar)
         if (!bt.have_idx) {
             // (after a restart the step under the press plays now if the press was a hair late; later than
             // that it would flam against what the clock follows, so the pattern joins in place instead: 12-12)

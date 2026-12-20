@@ -209,3 +209,12 @@ F16, corrected (Arlo 12-19 late: "keep the sweep, drop the wander"): the arrange
 lines is back and is the one thing that moves their knobs; hub row "Filter Sweep" ON / OFF (saved `sweep`, default
 on). Knob Wander is gone from the hub, the web card and the preset; `gv.wander` is held at 0, which switches off the
 drift, its LFO bursts and its build bias. That code is still in groove.c, unused: to be cut out.
+
+The loop, second round (Arlo 12-19 late): a long TR2 press (half a second) steps what the loop holds, all > drums >
+line A > line B (`gv.sl_tgt`, saved `lpt`, hub row Loop Holds); it replaces hold-to-loop. A tap acts on the release,
+with the window placed where the press was. Hub row Loop Release: catches up / stays (`lps`). Stays moves the bar by
+whole steps in both engines (`host_idx_off`) so the song goes on from the loop; only when everything is held, and the
+arranger's bar count is not wound back. Simulator: drums-only loops the kicks and line-A-only leaves them, a 0.8 s hold
+steps the target without starting the loop, a stays release shifts the bar by the loop's offset. Unit: all of it
+registers, on time. Not heard. Asked, not answered: whether the arranger changing the pattern under a loop, and a
+one-step window holding a tied note, are to be kept or changed.
