@@ -24,7 +24,9 @@
 #define CW 18
 #define LANE_Y0 22
 #define LANE_H  76                  // (82 until 12-19: room for a host's status line under the lanes)
-#define LINE_Y (LANE_Y0 + 2 * LANE_H + LANE_GAP + 3)
+// (centred in the gap between the lanes and the strip's labels at 240 - KSTRIP_H + 5, now the strip has no rule: 12-20)
+#define LINE_BOT (LANE_Y0 + 2 * LANE_H + LANE_GAP)
+#define LINE_Y (LINE_BOT + (240 - KSTRIP_H + 5 - LINE_BOT - 12) / 2)
 #define LANE_GAP 6
 #define STRIP_Y (240 - KSTRIP_H)
 

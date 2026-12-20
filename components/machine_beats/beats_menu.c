@@ -25,7 +25,8 @@
 #define GY 20
 #define CW 18
 #define RH 15                       // (16 until 12-19: the eleven rows gave up a pixel each for a host's status line)
-#define LINE_Y (GY + BT_TRACKS * RH + 2)
+#define LINE_BOT (GY + BT_TRACKS * RH)
+#define LINE_Y (LINE_BOT + (240 - KSTRIP_H + 5 - LINE_BOT - 12) / 2)      // centred between the grid and the strip's labels (acid_menu.c)
 #define STRIP_Y (240 - KSTRIP_H)
 
 // SATURATED RGB (Arlo 12-11): every colour on these pages has one channel full and
