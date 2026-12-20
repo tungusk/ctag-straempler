@@ -104,3 +104,48 @@ button line. Fixing both copies first would be done twice.
 2. T1: should a start, and the lock, land the track's beat on the clock's beat (counted from the core's pulses, as Tape does)?
 3. Name of the merged machine, and whether "Deck" and "DoubleDecker" both stay in the machine list as two entries of one engine.
 4. Two-deck mode: K7 is the fader, so half/double speed moves to a per-deck Setup row (Feel). OK?
+
+## Status, 2026-12-19 evening: merged, timed, flashed
+
+Arlo: "go with your recommendations on all four, start the merge." Done in that order.
+
+**One engine.** `components/machine_dualdeck` runs both machine entries: "Deck" (one deck) and "DoubleDecker" (two).
+`components/machine_deck` is out of the build (`EXCLUDE_COMPONENTS`), code kept. One deck: K7 is Speed (x0.5 / x1 / x2
+while synced, free with Sync off), the encoder nudges the phase (locked) or scrubs a bar (not locked), and Setup has
+Track, Sync, Loop Release, Track Loop, Feel, BPM, Grid Nudge, Analyze, Auto BPM. Two decks: as before, plus Feel per deck,
+Loop Release, Track Loop and the BPM / Grid / Analyze rows for the selected deck. TR1 in both: tap = start on the bar,
+hold = stop on the bar. Dropped: Clk Scale (the clock's own setting and Feel cover it). Deck's old saved state loads its
+track; its old CV map does not (different slots), so the knob defaults apply.
+
+**Timing** (`deck_time_test`, simulator, GREEN; figures against the module's aim point, see T5):
+- T1 done. The lock is counted in beats from the core clock's pulse count. Settled offset -0.3 ms (sd 0.1) at clock
+  120 / 126 / 100 / 104.5 / 131 and after a 120 -> 126 step; it was +117, +143, -7, +222 ms depending on the tempo.
+- T2 done. The beat length stays fractional everywhere; loop and wrap positions are rounded from it.
+- T3 done. The analysis goes back to the audio around 48 beats and fits grid and tempo: tempo within 1 ppm, grid
+  within 0.2 ms on the five click tracks (was up to 19 ppm and 5.3 ms).
+- T4 done. Feel (x0.5 / x1 / x2) per deck in both machines; the bench accepts a half-tempo find and says so.
+- Loops: engage, shrink to 1/2 beat, grow to 64, move, release and four track wraps all stay within 0.5 ms, no silent
+  or doubled beat. Fixed on the way: a resize forgot how many passes a short window had made (could come back half a
+  beat off); a resize still waiting at the reader bent the pitch; the seam fade ate the attack at the loop start (it
+  now sits before the wrap); back from a scrub or a catch-up release the cursor steps onto the beat.
+- Two decks at different tempos: both within 0.6 ms.
+- **T5 open, needs hands.** The lock aims 6.8 ms ahead of the clock to cancel the unit's output delay. That figure was
+  tuned by capture on 07-13; the output buffer went from 2.9 ms to 8.7 ms on 07-27, so the real unit may now be several
+  ms late. Measuring it needs the clock and the unit's output on two Scarlett inputs at once.
+
+**Bugs**: D2 fixed (scrub reads the position first). D3 fixed (a refill in flight no longer unmutes a waiting seek).
+D4, D12, D13 do not exist in this engine. X1 fixed (remap under the reader's commit lock). X2 fixed. X3 / D6 fixed
+(32.32 fixed-point cursor: two decks 447 -> 302 us a block on the unit). X4, X5 fixed (core pulse count; the bar edge
+was also one pulse late). X6: the two-deck sum is soft-clipped while both decks sound. X7: the pre-matrix CV map keys
+are no longer read. X8 fixed. D10 measured: the reader has 1920 bytes of its 4096 free. Not checked: D8. Left: D9.
+
+**Screens**: one line for TR1 / TR2 on every layout (START / STARTS ON BAR / RESTART + hold STOP / STOPS ON BAR;
+LOOP n / LOOP n ON / NO GRID / FINDING BEAT n%; LOCK / NO CLOCK / FREE / HALF / DOUBLE). Knob strip (K5..K8: job, value,
+and a tick where a knob has not caught its value) under the one deck and under the side-by-side tiles; the stacked
+two-deck layout has no room for it. One deck: taller bar, no number badge. M2 (BPM and grid edits are written to the
+sidecar once they rest), M3 (grid nudge stays inside one beat, 2 ms steps), M6, M7, M8, M9 (a focus change repaints the
+two decks, not the screen), M10 (back from CV Matrix / the browser lands on the row that opened it), M11 fixed.
+The loop-length knob and the Setup row are one value now.
+
+**On the unit** (.85): Deck 266 us a block, DoubleDecker 302 us, 1378.2 blocks a second, locked, no starves, no reboot.
+Not heard. Not done: playability 3 (a bumped encoder moves the selection) and 9 (per-deck level).

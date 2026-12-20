@@ -19,6 +19,7 @@
 #include "bpm_analysis.h"
 #include "dualdeck_priv.h"
 #include "worker.h"
+#include "fxchain.h"
 
 static const char *TAG = "DDECK";
 
@@ -142,7 +143,7 @@ static void reader_serve(dd_deck_t *v, FILE **fp, char *cur, uint32_t *cur_ff,
             if (*fp) v->file_frames = v->sf.frames;
             sd_lock_give();
             if (!*fp) { ESP_LOGE(TAG, "open %s failed", path); v->file_frames = 0; }
-            v->wpos = 0; v->rpos_i = 0; v->rpos_f = 0;
+            v->wpos = 0; v->rpos_i = 0; v->rpos_q = 0;
             v->map_p0 = 0; v->map_f0 = 0;
             *cur_ff = (uint32_t)-1;
             v->wf_state = (*fp && v->file_frames) ? 1 : 0;
@@ -159,6 +160,13 @@ static void reader_serve(dd_deck_t *v, FILE **fp, char *cur, uint32_t *cur_ff,
                 v->loading = false;
                 v->seek_req = false;
             }
+        } else {
+            // an EMPTY name unloads the deck. It used to leave `loading` up for
+            // good, which also kept the analyser waiting behind this deck.
+            v->file_frames = 0;
+            v->wf_state = 0;
+            v->loading = false;
+            v->seek_req = false;
         }
     }
     if (*fp && v->seek_req) {
@@ -172,7 +180,8 @@ static void reader_serve(dd_deck_t *v, FILE **fp, char *cur, uint32_t *cur_ff,
         v->map_p0 = base;
         v->map_f0 = to;
         v->rpos_i = base;                 // reader is the ONLY seek-writer of rpos
-        v->rpos_f = 0;
+        v->rpos_q = 0;
+        v->loading = true;                // muted until this refill is done (see below)
         v->wpos = base;
         *cur_ff = (uint32_t)-1;           // force a file seek on the next fill
     }
@@ -246,10 +255,12 @@ static void reader_serve(dd_deck_t *v, FILE **fp, char *cur, uint32_t *cur_ff,
                 portEXIT_CRITICAL(&s_wpos_mux);
                 if (!kept) *cur_ff = (uint32_t)-1;
             }
-            if (v->loading && v->wpos - v->rpos_i >= DD_LOW_WATER) v->loading = false;
+            // a seek or a load asked for meanwhile is still waiting: this pass must
+            // not unmute old audio ahead of it
+            if (v->loading && !v->seek_req && !v->track_req && v->wpos - v->rpos_i >= DD_LOW_WATER) v->loading = false;
             return;                        // keep filling on the next pass
         }
-        if (v->loading && !lp && ff >= v->file_frames) v->loading = false;
+        if (v->loading && !v->seek_req && !v->track_req && !lp && ff >= v->file_frames) v->loading = false;
 
         // waveform thumbnail, one column per idle pass once the ring is warm
         if (v->wf_state == 1 && v->file_frames) {
@@ -280,9 +291,11 @@ static void reader_task(void *pv)
     char cur[2][DD_NAME_LEN] = {"", ""};
     uint32_t cur_ff[2] = {(uint32_t)-1, (uint32_t)-1};   // file frame each handle sits at
     int16_t *chunk = s_chunk, *tail = s_tail;   // owned by start/stop
+    unsigned pass = 0;
     while (s_rd.run) {
         reader_serve(&dd.d[0], &f[0], cur[0], &cur_ff[0], chunk, tail);
-        reader_serve(&dd.d[1], &f[1], cur[1], &cur_ff[1], chunk, tail);
+        if (dd.ndecks == 2) reader_serve(&dd.d[1], &f[1], cur[1], &cur_ff[1], chunk, tail);
+        if ((++pass & 63) == 0) dd.rd_stack_min = (uint32_t)uxTaskGetStackHighWaterMark(NULL);
         vTaskDelay(1);   // >=1 tick (100 Hz): shorter is a busy-spin
     }
     for (int i = 0; i < 2; i++)
@@ -517,6 +530,18 @@ void dualdeck_set_feel(int deck, float f)
     sd_lock_give();
 }
 
+// a BPM or grid set by hand in Setup: keep it with the track (it used to live
+// only until the next load). UI task; the feel and anything else stay.
+void dualdeck_stamp_save(int deck)
+{
+    dd_deck_t *v = &dd.d[deck & 1];
+    if (!v->track[0] || v->bpm_raw <= 20.0f) return;
+    bpm_result_t r = { .bpm = v->bpm_raw, .grid = v->grid_offset, .conf = 1.0f };
+    sd_lock_take();
+    dd_write_sidecar(v->track, &r);
+    sd_lock_give();
+}
+
 // manual re-analysis (Setup > Analyze). Stopped decks only: the analyser yields
 // the card to a playing deck, so on a playing one it would never finish.
 void dualdeck_analyze(int deck)
@@ -617,23 +642,26 @@ static void dd_loop_remap(dd_deck_t *v, uint32_t new_start, uint32_t new_len)
 {
     if (!v->loop_active || !new_len) return;
     if (new_start + new_len > v->file_frames) return;
-    uint32_t at = v->wpos;                        // first frame the reader writes
-    // PHASE MUST COME FROM THE LIVE MAPPING. Deriving it from the COMMITTED one
-    // while a move is still pending anchors the new window on stale phase — two
-    // knob moves inside one ring-lead used to land the second one wrong (a click
-    // or a jump). If rm_at is set, the pending window IS the mapping from there on.
     uint32_t base_len = v->rm_at ? v->rm_len : v->loop_len_fr;
     if (!base_len) return;
+    // Under the lock the reader COMMITS a chunk under: read the frontier and
+    // write the new window in one step. Without it the reader could commit a
+    // chunk of the OLD window between the two, and that chunk then played as
+    // the new one (a wrong slice of audio at every such move).
+    portENTER_CRITICAL(&s_wpos_mux);
+    uint32_t at = v->wpos;                        // first frame the reader writes
     // WHERE in the new window: where a loop of the NEW length would be by now
     // had it been running since the engage. Taking the offset from the previous
     // window instead forgot how many passes a short window had made, so going
     // 4 beats -> 1/2 beat -> 4 beats could come back half a beat off the clock
     // (lengths are a ladder of doublings, so every rung stays on the anchor).
     uint32_t off = (at - v->loop_anchor) % new_len;
+    v->rm_at = 0;                                 // nothing half-written is ever "pending"
     v->rm_start = new_start;
     v->rm_len = new_len;
     v->rm_p0 = at - off;                          // phase carries across the switch
     v->rm_at = at ? at : 1;                       // 0 means "none"
+    portEXIT_CRITICAL(&s_wpos_mux);
 }
 // the window in force for CONTROL purposes: the pending one if a move is
 // scheduled. Comparing knobs against the COMMITTED window makes CV6 reschedule
@@ -719,6 +747,9 @@ void dualdeck_loop_toggle(int deck)
         uint32_t off = (p - lp0) % llen;
         uint32_t ff = lst + off;
         uint32_t valid_to = p + (llen - off);   // the next seam
+        // a move still waiting ahead of the cursor: the ring past its switch point
+        // already holds THAT window's audio, which a linear rebase would play as ours
+        if (!pend && v->rm_at && (int32_t)(valid_to - v->rm_at) > 0) valid_to = v->rm_at;
         v->map_p0 = p;
         v->map_f0 = ff;
         v->rm_at = 0;
@@ -920,7 +951,7 @@ static bool dd_lock_err(dd_deck_t *v, float m, double *e_out, float *pf_out, flo
     double beat = dd_beat_d(v), cb;
     float pf, ppb;
     if (beat < 1.0 || !dd_clock_beats(&cb, &pf, &ppb)) return false;
-    double tb = ((double)dd_map(v, v->rpos_i) + v->rpos_f - (double)v->grid_offset)
+    double tb = ((double)dd_map(v, v->rpos_i) + (double)v->rpos_q * (1.0 / 4294967296.0) - (double)v->grid_offset)
                 / (beat * (double)m);
     double e = cb - tb - (double)(v->phase_offset / ppb) + (double)(DD_LAG_LEAD_FR / pf / ppb);
     // the lock repeats every clock beat — or every half beat at double speed,
@@ -1257,6 +1288,7 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
                 if (nl && cs + nl <= v->file_frames) {
                     s_len_idx[i] = ni;
                     v->loop_beats = dd_loop_q[ni];
+                    if (dd.loop_len_beats != dd_loop_q[ni]) { dd.loop_len_beats = dd_loop_q[ni]; machine_state_dirty(); }
                     dd_loop_remap(v, cs, nl);
                 }
             } else if (ni == s_len_idx[i]) s_mv7[i] = 0;
@@ -1393,6 +1425,22 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
     float ga = cosf(dd.xf * (float)M_PI_2);
     float gb = sinf(dd.xf * (float)M_PI_2);
 
+    // ---- for the screen: where the knobs sit and which of them are live
+    {
+        for (int k = 0; k < 8; k++) dd.ui_cv[k] = (int16_t)cvv[k];
+        float kk;
+        unsigned live = 0;
+        if (cvmtx_abs(&dd.mtx, DDM_FILT, &kk)) live |= 1;
+        if (nd == 1) { if (cvmtx_abs(&dd.mtx, DDM_SPEED, &kk)) live |= 2; }
+        else if (dd.manual && !s_xf_pick && !fad_taken) live |= 2;
+        for (int i = 0; i < nd; i++) {
+            if (dd.d[i].loop_active && s_cv6_ref[i] == -2) live |= 4u << (2 * i);
+            if (dd.d[i].loop_active && s_cv7_ref[i] == -2) live |= 8u << (2 * i);
+            dd.ui_len_idx[i] = (int8_t)s_len_idx[i];
+        }
+        dd.ui_live = live;
+    }
+
     // ---- per-deck DJ filter on CV6 (Arlo: two independent filters, one per deck).
     // CV6 sweeps the FOCUSED deck's cutoff; the other deck's filter FREEZES at its
     // last value. PICKUP: after a loop release OR a focus switch the knob is inert
@@ -1443,10 +1491,22 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
     // ---- per-deck rate for this block
     float rate[2] = {1.0f, 1.0f};
     for (int i = 0; i < nd; i++) rate[i] = deck_rate(&dd.d[i]);
+    // RESYNC catch-up: bleed the shift in as a capped rate bend (rate >= 0.25
+    // and |sl| <= 0.15, so playback never runs backwards). One step per block.
+    float sl[2] = {0, 0};
+    uint64_t inc[2] = {0, 0};
+    int played[2] = {0, 0};
+    for (int i = 0; i < nd; i++) {
+        sl[i] = dd.d[i].sync_slew * DD_SLEW_GAIN;
+        if (sl[i] > DD_SLEW_MAX) sl[i] = DD_SLEW_MAX;
+        else if (sl[i] < -DD_SLEW_MAX) sl[i] = -DD_SLEW_MAX;
+        inc[i] = (uint64_t)((double)(rate[i] + sl[i]) * 4294967296.0);
+    }
 
     // ---- render
     float (*last)[2] = s_last_out;  // per-deck declick tails (file-static: reset on start)
     bool starved[2] = {false, false};
+    const bool soft = (nd == 2 && ga > 0.05f && gb > 0.05f && dd.d[0].playing && dd.d[1].playing);
     for (int fno = 0; fno < frames; fno++) {
         float mix_l = 0, mix_r = 0;
         for (int i = 0; i < nd; i++) {
@@ -1480,26 +1540,22 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
             } else {
                 uint32_t i0 = v->rpos_i % DD_RING_FRAMES;
                 uint32_t i1 = (i0 + 1) % DD_RING_FRAMES;
-                float fr = (float)v->rpos_f;
+                float fr = (float)v->rpos_q * (1.0f / 4294967296.0f);
                 l = (float)v->ring[i0 * 2]     + ((float)v->ring[i1 * 2]     - (float)v->ring[i0 * 2])     * fr;
                 r = (float)v->ring[i0 * 2 + 1] + ((float)v->ring[i1 * 2 + 1] - (float)v->ring[i0 * 2 + 1]) * fr;
                 last[i][0] = l * v->out_gain;
                 last[i][1] = r * v->out_gain;
                 l = last[i][0]; r = last[i][1];
-                // RESYNC catch-up: bleed the shift in as a capped rate bend
-                // (rate >= 0.25 and |sl| <= 0.15, so playback never runs backwards)
-                float sl = v->sync_slew * DD_SLEW_GAIN;
-                if (sl > DD_SLEW_MAX) sl = DD_SLEW_MAX;
-                else if (sl < -DD_SLEW_MAX) sl = -DD_SLEW_MAX;
-                v->sync_slew -= sl;
-                v->rpos_f += rate[i] + sl;
-                // playback counter: NEVER wraps. The loop lives in the MAPPING
-                // (the reader wraps its own file reads and crossfades the seam),
-                // so there is no engine-side cursor wrap any more.
-                while (v->rpos_f >= 1.0) {
-                    v->rpos_f -= 1.0; v->rpos_i++;
-                    if (v->loop_active) v->loop_adv++;    // feeds the catch-up release
-                }
+                // the cursor: a 32.32 fixed-point step (it was a DOUBLE add, compare
+                // and subtract per sample per deck — all software on this chip).
+                // The playback counter NEVER wraps: the loop lives in the MAPPING
+                // (the reader wraps its own file reads and crossfades the seam).
+                uint64_t acc = (uint64_t)v->rpos_q + inc[i];
+                uint32_t adv = (uint32_t)(acc >> 32);
+                v->rpos_q = (uint32_t)acc;
+                v->rpos_i += adv;
+                if (v->loop_active) v->loop_adv += adv;   // feeds the catch-up release
+                played[i]++;
             }
             // per-deck DJ filter on THIS deck's signal, BEFORE the crossfade sum
             if (dd.flt_mode[i]) {
@@ -1515,13 +1571,21 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
             mix_l += l * g;
             mix_r += r * g;
         }
-        if (mix_l > 32767) mix_l = 32767;
-        if (mix_l < -32768) mix_l = -32768;
-        if (mix_r > 32767) mix_r = 32767;
-        if (mix_r < -32768) mix_r = -32768;
+        if (soft) {
+            // two decks at once can add up past full scale: round the top off
+            // instead of chopping it (one deck alone is left exactly as it is)
+            mix_l = fx_softclip1(mix_l);
+            mix_r = fx_softclip1(mix_r);
+        } else {
+            if (mix_l > 32767) mix_l = 32767;
+            if (mix_l < -32768) mix_l = -32768;
+            if (mix_r > 32767) mix_r = 32767;
+            if (mix_r < -32768) mix_r = -32768;
+        }
         out[fno * 2]     = ((int32_t)mix_l) << 16;
         out[fno * 2 + 1] = ((int32_t)mix_r) << 16;
     }
+    for (int i = 0; i < nd; i++) dd.d[i].sync_slew -= sl[i] * (float)played[i];
     if (starved[0]) dd.d[0].dbg_starve++;
     if (starved[1]) dd.d[1].dbg_starve++;
 
@@ -1615,21 +1679,6 @@ static void dualdeck_preset_load(const cJSON *node)
     cJSON *cvv = cJSON_GetObjectItemCaseSensitive(node, "cvv");
     if (!(cvv && cJSON_IsNumber(cvv) && cvv->valueint >= 1)) goto cv_map_done;
     cvmtx_load(&dd.mtx, node);
-    // MIGRATION: presets written before the matrix carry the six CV Map keys.
-    // cvmtx_load leaves the defaults when there is no "mxs", so read them over
-    // the top — otherwise a saved map silently reverts to the new defaults.
-    if (dd.ndecks == 2 && !cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(node, "mxs"))) {
-        static const struct { const char *k; int8_t d; } old[] = {
-            {"cvf", DDM_FILT},   {"cvx", DDM_XFADE},
-            {"cvp0", DDM_LWIN_A}, {"cvl0", DDM_LLEN_A},
-            {"cvp1", DDM_LWIN_B}, {"cvl1", DDM_LLEN_B},
-        };
-        for (unsigned k = 0; k < sizeof(old)/sizeof(old[0]); k++)
-            if ((j = cJSON_GetObjectItemCaseSensitive(node, old[k].k)) && cJSON_IsNumber(j)) {
-                dd.mtx.src[old[k].d] = (int8_t)(j->valueint & 7);
-                dd.mtx.mode[old[k].d] = CVM_ABS;
-            }
-    }
     cvmtx_rearm(&dd.mtx);      // knobs recapture against the loaded values
 cv_map_done:;
     // track loads only when the value actually changes — preset_load also runs

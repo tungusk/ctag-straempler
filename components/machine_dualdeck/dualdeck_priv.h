@@ -77,7 +77,7 @@ typedef struct {
     int16_t *ring;                 // PSRAM, DD_RING_FRAMES * 2
     volatile uint32_t wpos;
     volatile uint32_t rpos_i;
-    double   rpos_f;
+    uint32_t rpos_q;               // fraction of a frame, 32-bit fixed point
     volatile uint32_t file_frames;
     volatile bool playing;
     volatile bool loading;         // reader (re)filling after seek/track change
@@ -162,6 +162,11 @@ typedef struct {
     volatile bool loop_freeze;     // loop release: stay (true) / catch up (false)
     volatile int  pitch_cv;        // one-deck speed knob, 0..4095
     volatile float speed_mult;     // x0.5 / x1 / x2 while synced (UI)
+    // for the screen (written by the audio task once a block)
+    volatile int16_t ui_cv[8];     // the eight inputs, median-filtered
+    volatile unsigned ui_live;     // bit0 filter, bit1 speed/fader, then window+length per deck (bits 2..5)
+    volatile int8_t ui_len_idx[2]; // loop-length rung per deck
+    volatile uint32_t rd_stack_min;// reader task: least free stack seen (bytes)
     volatile int  an_last;         // last analysis: 0 none, 1 done, 2 failed
     volatile float an_bpm;         // ... and what it found
 
@@ -259,5 +264,6 @@ void dualdeck_loop_toggle(int deck);   // TR2 grammar; safe from UI too
 void dualdeck_resync(int deck);
 void dualdeck_seek_beats(int deck, int beats);   // scrub on the grid
 void dualdeck_set_feel(int deck, float f);       // x0.5/1/2 + sidecar (UI task)
+void dualdeck_stamp_save(int deck);              // hand-set BPM / grid -> sidecar (UI task)
 void dualdeck_analyze(int deck);                 // manual re-analysis, stopped deck only
 #define DD_NUDGE_STEP 0.01f   // phase nudge per detent (~1.25 ms at 4 PPQN, 120 bpm)        // BOTH-TRIG gesture: the beat lands NOW

@@ -23,6 +23,7 @@
 #include "menu_config.h"
 #include "dualdeck_priv.h"
 #include "clock_ui.h"
+#include "knobstrip.h"
 
 static const color_t COL_ARM  = {230, 170, 0};
 static int s_load_ret;
@@ -151,7 +152,7 @@ static void draw_big_bpm(void){
 // =====================================================================
 #define V_TB_X   8
 #define V_TB_W   (_width - 16)
-#define V_TB_H   36
+#define V_TB_H   (dd.ndecks == 1 ? 56 : 36)   // one deck has the room for a taller bar
 #define V_TB_BW  3                       // fat state border (deck idiom)
 #define V_NAME_H 30                      // the big track-name row (DEJAVU24)
 #define V_A_NAME 34
@@ -183,7 +184,7 @@ static void v_paint_slice(int i, int x, int w){
             TFT_fillRect(px, wy + (wh - h) / 2, 2, h, WF_GREY);
         }
     }
-    if (i == dd.focus){            // SELECTED track: thin white centre line
+    if (i == dd.focus && dd.ndecks == 2){   // SELECTED track: thin white centre line (two decks only)
         int cwx = V_TB_X + V_TB_BW, cww = V_TB_W - 2 * V_TB_BW;
         int lx = x > cwx ? x : cwx;
         int lr = (x + w) < (cwx + cww) ? (x + w) : (cwx + cww);
@@ -268,7 +269,7 @@ static void v_hdr(int i, bool full){
     if (dd.an_running && dd.an_deck == i)
         snprintf(info, sizeof(info), "analyzing %d%%", dd.an_progress);
     const char *tn = v->track[0] ? v->track : "(empty)";
-    snprintf(nm, sizeof(nm), "%.10s", tn);
+    snprintf(nm, sizeof(nm), dd.ndecks == 1 ? "%.16s" : "%.10s", tn);
     snprintf(sig, sizeof(sig), "%d|%s|%s", focus ? 1 : 0, nm, info);
     if (!full && strcmp(sig, s_last_hdr[i]) == 0) return;
     strlcpy(s_last_hdr[i], sig, sizeof(s_last_hdr[i]));
@@ -294,6 +295,12 @@ static void v_hdr(int i, bool full){
     // the OUTER edges ("move the 2 to the right, following the track name")
     int boxx = right ? (V_TB_X + V_TB_W - boxw) : V_TB_X;
     int namex = right ? (V_TB_X + V_TB_W - boxw - 10 - namew) : (V_TB_X + boxw + 10);
+    if (dd.ndecks == 1){               // one deck: nothing to tell apart, no badge
+        _fg = TFT_WHITE;
+        TFT_print(nm, V_TB_X, ny);
+        cfont = f;
+        goto info;
+    }
 
     // FOCUSED: black on a filled WHITE plate. UNFOCUSED: blue numeral in a blue
     // OUTLINE on black (Arlo) — same square either way, so the two decks read as
@@ -312,7 +319,7 @@ static void v_hdr(int i, bool full){
     _fg = focus ? TFT_WHITE : (color_t){95, 105, 135};
     TFT_print(nm, namex, ny);
     cfont = f;
-
+info:;
     int fh = TFT_getfontheight();
     CLEAR_RECT(0, iy - 1, _width, fh + 2);
     _fg = (color_t){120, 130, 160};
@@ -392,13 +399,34 @@ static void h_panel(int i, bool full){
     int pw = h_pw(), px = h_px(i);
     bool focus = (i == dd.focus);
     char nm[32], info[48], sig[96];
-    snprintf(nm, sizeof(nm), "%c %.11s", i == 0 ? 'A' : 'B',
+    snprintf(nm, sizeof(nm), "%c %.11s", i == 0 ? '1' : '2',
              v->track[0] ? v->track : "(empty)");
-    deck_info_str(i, info, sizeof(info), false);   // panels: both read normally
-    snprintf(sig, sizeof(sig), "%d|%s|%s|%d|%d", focus ? 1 : 0, nm, info,
-             v->wf_state == 2 ? 1 : 0, loop_key(i));
+    // the tile is half a screen wide: state and tempo only (the long line ran
+    // out of the tile), and "analyzing" where "no grid" would sit
+    {
+        char st[32];
+        deck_info_str(i, st, sizeof(st), false);
+        char *cut = strstr(st, "  ");                       // "PLAY  124.0  5:12" -> "PLAY"
+        if (cut) *cut = 0;
+        if (dd.an_running && dd.an_deck == i) snprintf(info, sizeof(info), "analyzing %d%%", dd.an_progress);
+        else if (!v->file_frames) snprintf(info, sizeof(info), "%s", st);
+        else if (v->track_bpm > 0) snprintf(info, sizeof(info), "%s  %.1f", st, v->track_bpm);
+        else snprintf(info, sizeof(info), "%s  no grid", st);
+    }
+    snprintf(sig, sizeof(sig), "%d|%s|%s|%d", focus ? 1 : 0, nm, info,
+             v->wf_state == 2 ? 1 : 0);
     bool repaint = full || strcmp(sig, s_last_hdr[i]) != 0;
-    if (!repaint){ h_playhead(i); return; }
+    if (!repaint){
+        // a loop window that moved repaints the bar strip, not the whole tile
+        if (loop_key(i) != s_loop_key[i]){
+            s_loop_key[i] = loop_key(i);
+            h_bar_slice(i, h_px(i) + 3, h_pw() - 6);
+            s_last_barx[i] = -1;
+        }
+        h_playhead(i);
+        return;
+    }
+    s_loop_key[i] = loop_key(i);
     strlcpy(s_last_hdr[i], sig, sizeof(s_last_hdr[i]));
 
     _bg = PANEL_BG;
@@ -439,6 +467,143 @@ static void draw_xfade(bool full){
     _bg = TFT_BLACK;
 }
 
+// =====================================================================
+//  Shared: what the four knobs and the two buttons do RIGHT NOW
+// =====================================================================
+static kstrip_t s_ks;
+static const color_t KS_ACCENT = {40, 200, 90};
+
+// K5..K8, left to right, each showing the job the CV matrix gives it for the
+// SELECTED deck. A knob that has not picked its value up yet shows where it
+// sits (the strip's white tick), so "turn it until it catches" is visible.
+static void knob_cells(kstrip_cell_t c[KSTRIP_N]){
+    int f = dd.focus & 1;
+    dd_deck_t *v = &dd.d[f];
+    int clk = clock_core_src();
+    unsigned live = dd.ui_live;
+    memset(c, 0, sizeof(kstrip_cell_t) * KSTRIP_N);
+    for (int k = 0; k < KSTRIP_N; k++){
+        int ch = 4 + k;
+        if (ch == clk) continue;                       // that knob is the clock input
+        c[k].knob01 = (float)dd.ui_cv[ch] / 4095.0f;
+        c[k].live = true;
+        if (cvmtx_src(&dd.mtx, DDM_FILT) == ch){
+            int fcv = dd.filt_cv[f];
+            snprintf(c[k].label, sizeof(c[k].label), "Filter");
+            snprintf(c[k].val, sizeof(c[k].val), "%s", fcv < 2048 - 150 ? "low" : fcv > 2048 + 150 ? "high" : "off");
+            c[k].v01 = (float)fcv / 4095.0f;
+            c[k].live = (live & 1) != 0;
+        } else if (cvmtx_src(&dd.mtx, DDM_XFADE) == ch){
+            if (dd.ndecks == 1){
+                snprintf(c[k].label, sizeof(c[k].label), "Speed");
+                if (dd.sync) snprintf(c[k].val, sizeof(c[k].val), "%s", dd.pitch_cv < 1024 ? "x0.5" : dd.pitch_cv > 3072 ? "x2" : "x1");
+                else snprintf(c[k].val, sizeof(c[k].val), "%.2f", v->rate);
+                c[k].v01 = (float)dd.pitch_cv / 4095.0f;
+            } else {
+                snprintf(c[k].label, sizeof(c[k].label), "Fader");
+                int pc = (int)(dd.xf * 100.0f + 0.5f);
+                if (pc <= 1) snprintf(c[k].val, sizeof(c[k].val), "1");
+                else if (pc >= 99) snprintf(c[k].val, sizeof(c[k].val), "2");
+                else { char t[28]; snprintf(t, sizeof(t), "%d:%d", 100 - pc, pc); strlcpy(c[k].val, t, sizeof(c[k].val)); }
+                c[k].v01 = dd.xf;
+            }
+            c[k].live = (live & 2) != 0;
+        } else if (cvmtx_src(&dd.mtx, DDM_LWIN(f)) == ch){
+            snprintf(c[k].label, sizeof(c[k].label), "Window");
+            if (v->loop_active && v->file_frames && v->track_bpm > 20.0f){
+                double beat = 60.0 * DD_RATE / (double)v->track_bpm;
+                int b = (int)(((double)v->ui_lstart - (double)v->grid_offset) / beat + 0.5);
+                char t[16];
+                snprintf(t, sizeof(t), "@%d", b + 1);
+                strlcpy(c[k].val, t, sizeof(c[k].val));
+                c[k].v01 = (float)v->ui_lstart / (float)v->file_frames;
+                c[k].live = (live & (4u << (2 * f))) != 0;
+            } else snprintf(c[k].val, sizeof(c[k].val), "-");
+        } else if (cvmtx_src(&dd.mtx, DDM_LLEN(f)) == ch){
+            char bt[8];
+            snprintf(c[k].label, sizeof(c[k].label), "Length");
+            int q = v->loop_active ? v->loop_beats : dd.loop_len_beats;
+            dd_fmt_beats(q, bt, sizeof(bt));
+            snprintf(c[k].val, sizeof(c[k].val), "%s", bt);
+            int idx = 0;
+            for (int r = 0; r < DD_LOOP_STEPS; r++) if (dd_loop_q[r] == q) idx = r;
+            c[k].v01 = (float)idx / (float)(DD_LOOP_STEPS - 1);
+            if (v->loop_active) c[k].live = (live & (8u << (2 * f))) != 0;
+        }
+    }
+}
+// where the strip goes: under the one deck, under the side-by-side tiles; the
+// stacked two-deck layout has no room for it (-1)
+static int ks_y(void){
+    if (dd.ndecks == 1) return V_BAR_A + V_TB_H + 14;
+    if (dd.layout == DD_LAY_H) return H_XF_Y + 12;
+    return -1;
+}
+static void draw_knobs(void){
+    int y = ks_y();
+    if (y < 0) return;
+    kstrip_cell_t c[KSTRIP_N];
+    knob_cells(c);
+    kstrip_draw(&s_ks, y, c, KS_ACCENT);
+    _bg = TFT_BLACK;
+}
+
+// ONE LINE for the two buttons (Groove's): what TR1 and TR2 will do if pressed
+// now, in the colour of what is going on — waiting for the bar, playing,
+// refusing. It replaces a hint line that was wrong half the time.
+static void btn_line(bool force){
+    static const color_t COL[] = { {150, 155, 172}, {40, 210, 95}, {240, 70, 55}, {235, 180, 50} };   // plain, play, stop/refuse, waiting
+    static unsigned s_sig;
+    int f = dd.focus & 1;
+    dd_deck_t *v = &dd.d[f];
+    char a[16], h[12] = "", b[20], r[14] = "";
+    uint8_t ca = 0, cb = 0, cr = 0;
+    const bool lk = clock_core()->clk.locked && clock_core_src() != CLK_SRC_OFF;
+    const bool follows = (dd.ndecks == 2 || dd.sync);
+    if (v->resync_armed)      { snprintf(a, sizeof(a), "RESYNC"); snprintf(h, sizeof(h), "let go on 1"); ca = 3; }
+    else if (!v->track[0])    { snprintf(a, sizeof(a), "NO TRACK"); }
+    else if (v->arm_stop)     { snprintf(a, sizeof(a), "STOPS ON BAR"); ca = 3; }
+    else if (v->arm_start)    { snprintf(a, sizeof(a), "%s ON BAR", v->playing ? "RESTARTS" : "STARTS"); ca = 3; }
+    else if (v->loading && v->playing) { snprintf(a, sizeof(a), "LOADING"); ca = 3; }
+    else if (v->playing)      { snprintf(a, sizeof(a), "RESTART"); snprintf(h, sizeof(h), "hold STOP"); ca = 1; }
+    else                      { snprintf(a, sizeof(a), "START"); }
+    if (dd.an_running && dd.an_deck == f) { snprintf(b, sizeof(b), "FINDING BEAT %d%%", dd.an_progress); cb = 3; }
+    else if (!v->track[0])    { snprintf(b, sizeof(b), "-"); }
+    else if (v->track_bpm <= 20.0f) { snprintf(b, sizeof(b), "NO GRID"); cb = 2; }   // why TR2 does nothing
+    else {
+        char bt[8];
+        dd_fmt_beats(v->loop_active ? v->loop_beats : dd.loop_len_beats, bt, sizeof(bt));
+        if (v->loop_active)   { snprintf(b, sizeof(b), "LOOP %s ON", bt); cb = 1; }
+        else if (!v->playing) { snprintf(b, sizeof(b), "loop %s", bt); }
+        else                  { snprintf(b, sizeof(b), "LOOP %s", bt); }
+    }
+    if (!follows)             { snprintf(r, sizeof(r), "FREE"); }
+    else if (!lk)             { snprintf(r, sizeof(r), "NO CLOCK"); cr = 3; }
+    else if (dd.ndecks == 1 && dd.speed_mult != 1.0f) { snprintf(r, sizeof(r), "%s", dd.speed_mult < 1.0f ? "HALF" : "DOUBLE"); cr = 1; }
+    else                      { snprintf(r, sizeof(r), "LOCK"); cr = 1; }
+    unsigned sig = 2166136261u + ca + cb * 5u + cr * 25u + (unsigned)f * 125u;
+    for (const char *q = a; *q; q++) sig = (sig ^ (unsigned char)*q) * 16777619u;
+    for (const char *q = b; *q; q++) sig = (sig ^ (unsigned char)*q) * 16777619u;
+    for (const char *q = r; *q; q++) sig = (sig ^ (unsigned char)*q) * 16777619u;
+    if (!force && sig == s_sig) return;
+    s_sig = sig;
+    const color_t fg0 = _fg, bg0 = _bg;
+    TFT_setFont(DEF_SMALL_FONT, NULL);
+    int y = _height - TFT_getfontheight() - 1;
+    _bg = TFT_BLACK; TFT_fillRect(0, y, _width, TFT_getfontheight() + 1, TFT_BLACK);
+    const color_t lab = {110, 114, 130};
+    int x = 4;
+    _fg = lab; TFT_print("TR1", x, y); x += TFT_getStringWidth("TR1") + 6;
+    _fg = COL[ca]; TFT_print(a, x, y); x += TFT_getStringWidth(a) + 6;
+    if (h[0]) { _fg = (color_t){84, 88, 102}; TFT_print(h, x, y); }
+    x = 150;
+    _fg = lab; TFT_print("TR2", x, y); x += TFT_getStringWidth("TR2") + 6;
+    _fg = COL[cb]; TFT_print(b, x, y);
+    _fg = COL[cr]; TFT_print(r, _width - 4 - TFT_getStringWidth(r), y);
+    TFT_setFont(DEFAULT_FONT, NULL);
+    _fg = fg0; _bg = bg0;
+}
+
 static void live_full_redraw(void){
     TFT_resetclipwin();
     TFT_fillScreen(TFT_BLACK);
@@ -464,22 +629,24 @@ static void live_full_redraw(void){
     s_last_focus = dd.focus;
     if (dd.ndecks == 2) draw_xfade(true);
     s_skip_clear = false;
-    _bg = TFT_BLACK; _fg = (color_t){90, 90, 90};
-    TFT_setFont(DEF_SMALL_FONT, NULL);
-    {
-        // The hint tells you what the knobs mean in THIS context — the whole point of
-        // contextual mode is that it changes, so a static legend would be a lie.
-        char h[128];   // sized generously: a truncating snprintf is a stack smash
-        if (dd.ndecks == 1)
-            snprintf(h, sizeof(h), "turn:scrub/nudge  press:load  hold:setup");
-        else if (dd.knob_mode == DD_KNOB_CTX && dd.d[dd.focus].loop_active)
-            snprintf(h, sizeof(h), "turn:focus  press:load  hold:setup   deck %d LOOP: CV6 window  CV7 %s",
-                     dd.focus + 1, dd.fader_lock ? "(fader locked)" : "length");
-        else
-            snprintf(h, sizeof(h), "turn:focus  press:load  hold:setup   CV6 filter  CV7 fader");
-        TFT_print(h, 6, _height - TFT_getfontheight() - 1);
+    kstrip_reset(&s_ks);
+    draw_knobs();
+    btn_line(true);
+    _bg = TFT_BLACK;
+}
+
+// the encoder moved the selection to the other deck: repaint what shows it
+// (both headers, both bars), not the whole screen
+static void live_focus_redraw(void){
+    for (int i = 0; i < dd.ndecks; i++){
+        s_bar_state[i] = -1;
+        s_last_hdr[i][0] = 0;
+        if (dd.layout == DD_LAY_V){ v_hdr(i, true); v_bar(i); }
+        else h_panel(i, true);
     }
-    TFT_setFont(DEFAULT_FONT, NULL);
+    s_last_focus = dd.focus;
+    draw_knobs();
+    btn_line(false);
 }
 
 static void live_tick(void){
@@ -490,6 +657,8 @@ static void live_tick(void){
     }
     s_last_focus = dd.focus;
     if (dd.ndecks == 2) draw_xfade(false);
+    draw_knobs();
+    btn_line(false);
 }
 
 static int dd_live_handler(int it_id, int event, void *ev_data){
@@ -502,8 +671,8 @@ static int dd_live_handler(int it_id, int event, void *ev_data){
             if (dd.layout != s_last_layout){ live_full_redraw(); break; }
             live_tick();
             if (event == EV_TIMER_REPEATING_SLOW){
-                char dbg[64];
-                snprintf(dbg, sizeof(dbg), "A%c s%lu E%+d | B%c s%lu E%+d | x%d p%lu L%d",
+                char dbg[96];
+                snprintf(dbg, sizeof(dbg), "A%c s%lu E%+d | B%c s%lu E%+d | x%d p%lu L%d k%lu",
                          dd.d[0].loop_active ? 'L' : (dd.d[0].playing ? 'P' : 's'),
                          (unsigned long)dd.d[0].dbg_starve,
                          (int)(dd.d[0].phase_err * 100),
@@ -512,7 +681,8 @@ static int dd_live_handler(int it_id, int event, void *ev_data){
                          (int)(dd.d[1].phase_err * 100),
                          (int)(dd.xf * 100),
                          (unsigned long)(clock_core()->clk.period / 44),
-                         (int)clock_core()->clk.locked);
+                         (int)clock_core()->clk.locked,
+                         (unsigned long)dd.rd_stack_min);   // reader task: least free stack
                 audio_status_set_voices(dd.ndecks == 1 ? "deck" : "doubledecker", dbg);
             }
             break;
@@ -530,7 +700,7 @@ static int dd_live_handler(int it_id, int event, void *ev_data){
                 break;
             }
             dd.focus = 1 - dd.focus;
-            live_full_redraw();      // focus lives in the frame/accent: repaint
+            live_focus_redraw();
             break;
         case EV_SHORT_PRESS:
             // no reloading a track onto a PLAYING deck (Arlo) — the press is a
@@ -545,6 +715,7 @@ static int dd_live_handler(int it_id, int event, void *ev_data){
     return 0;
 }
 
+static void setup_back_track(void);
 // ---- Load browser: the shared two-level widget (folders -> big-name list) --
 static int dd_load_handler(int it_id, int event, void *ev_data){
     if (event == EV_ENTERED_MENU){
@@ -555,8 +726,11 @@ static int dd_load_handler(int it_id, int event, void *ev_data){
         return 0;
     }
     int r = sample_browser_event(event);
-    if (r == 1){ dualdeck_load_track(dd.focus, (char*)sample_browser_selected()); return s_load_ret; }
-    if (r == 2) return s_load_ret;
+    if (r == 1) dualdeck_load_track(dd.focus, (char*)sample_browser_selected());
+    if (r == 1 || r == 2){
+        if (s_load_ret == M_DD_SETUP) setup_back_track();
+        return s_load_ret;
+    }
     return 0;
 }
 
@@ -597,6 +771,7 @@ static setup_item_t s_items[R_N];
 static const uint8_t *s_rows = k_rows2;
 static int s_ui_nd = 2;                 // which machine's pages are registered
 
+static int s_stamp_wait[2];             // slow ticks until a hand-edited BPM / grid is written to the card
 static const char *feel_str(float f){ return f == 0.5f ? "x0.5" : f == 2.0f ? "x2" : "x1"; }
 
 static void setup_value_str(int i, char *v, size_t n){
@@ -632,7 +807,7 @@ static void setup_value_str(int i, char *v, size_t n){
             if (fv->track_bpm > 0) snprintf(v, n, "%s%.1f", pf, fv->track_bpm);
             else snprintf(v, n, "%s?", pf);
             break;
-        case R_GRID: snprintf(v, n, "%s%lums", pf, (unsigned long)(fv->grid_offset * 1000 / DD_RATE)); break;
+        case R_GRID: snprintf(v, n, "%s%lu ms", pf, (unsigned long)(fv->grid_offset * 1000 / DD_RATE)); break;
         case R_ANALYZE:
             if (dd.an_running) snprintf(v, n, "%d: %d%%", dd.an_deck + 1, dd.an_progress);
             else if (!fv->track[0]) snprintf(v, n, "no track");
@@ -700,12 +875,20 @@ static void setup_adj(int i, int dir){
             if (b > 240) b = 240;
             fv->track_bpm = b;
             fv->bpm_raw = b / (fv->feel > 0 ? fv->feel : 1.0f);
+            s_stamp_wait[dd.focus & 1] = 3;      // kept in the track's sidecar once the edit rests
             break;
         }
         case R_GRID: {
-            int32_t g = (int32_t)fv->grid_offset + dir * (DD_RATE / 100);   // +/-10 ms
-            if (g < 0) g = 0;
+            if (!fv->track[0]) break;
+            // the grid repeats every beat: nudge WITHIN one beat (it had no upper
+            // limit, and the readout ran off the row). 2 ms steps: 10 was coarser
+            // than what the nudge is for.
+            int32_t beat = (fv->track_bpm > 20.0f) ? (int32_t)(60.0f * DD_RATE / fv->track_bpm) : DD_RATE;
+            int32_t g = (int32_t)fv->grid_offset + dir * (DD_RATE / 500);
+            while (g < 0) g += beat;
+            while (g >= beat) g -= beat;
             fv->grid_offset = (uint32_t)g;
+            s_stamp_wait[dd.focus & 1] = 3;
             break;
         }
         case R_AUTOBPM: dd.auto_an = !dd.auto_an; break;
@@ -734,6 +917,18 @@ static setup_menu_t dd_setup = {
     .action      = dd_setup_action,
 };
 
+static void setup_back_to(int row_id){
+    for (int k = 0; k < dd_setup.n; k++) if (s_rows[k] == row_id) setup_menu_enter_at(&dd_setup, k);
+}
+
+static void setup_back_track(void){ setup_back_to(R_TRACK); }
+
+// every slow tick, on any page: write a rested BPM / grid edit to the sidecar
+void dualdeck_ambient(void){
+    for (int d = 0; d < 2; d++)
+        if (s_stamp_wait[d] > 0 && --s_stamp_wait[d] == 0) dualdeck_stamp_save(d);
+}
+
 static int dd_setup_handler(int it_id, int event, void *ev_data){
     (void)it_id; (void)ev_data;
     return setup_menu_event(&dd_setup, event);
@@ -748,8 +943,10 @@ static int dd_setup_handler(int it_id, int event, void *ev_data){
 static int dd_cv_handler(int it_id, int event, void *ev_data)
 {
     (void)it_id; (void)ev_data;
-    return cvmtx_menu_event(&dd.mtx, event, s_ui_nd == 1 ? "Deck CV Matrix" : "DoubleDecker CV Matrix",
-                            M_DD_SETUP, M_DD_LIVE);
+    int r = cvmtx_menu_event(&dd.mtx, event, s_ui_nd == 1 ? "Deck CV Matrix" : "DoubleDecker CV Matrix",
+                             M_DD_SETUP, M_DD_LIVE);
+    if (r == M_DD_SETUP) setup_back_to(R_CVMAP);      // back on the row that opened it
+    return r;
 }
 
 static void dd_register_n(void *menusys, int nd){
@@ -783,6 +980,7 @@ const machine_ui_t deck1_menu_ui = {
     .main_targets = dd_main_targets,
     .n_main = 2,
     .register_pages = deck1_register_pages,
+    .ambient = dualdeck_ambient,
     .boot_target = M_DD_LIVE,
     .setup = &dd_setup,
     .caps = MC_CLOCK | MC_MATRIX,
@@ -793,6 +991,7 @@ const machine_ui_t dualdeck_menu_ui = {
     .main_targets = dd_main_targets,
     .n_main = 2,
     .register_pages = dd_register_pages,
+    .ambient = dualdeck_ambient,
     .boot_target = M_DD_LIVE,
     .setup = &dd_setup,
     .caps = MC_CLOCK | MC_MATRIX,
