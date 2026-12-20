@@ -94,11 +94,12 @@ static void spawn_grain(void)
 }
 
 // ---- lifecycle ------------------------------------------------------------
-// CV1 level   CV5 grain size   CV6 position   CV7 pitch   CV8 density
 const char *const gr_mtx_labels[GRM_N] = {
     "Position", "Pitch", "Grain size", "Density", "Level",
 };
-static const int8_t gr_mtx_defaults[GRM_N] = { 5, 6, 4, 7, 0 };
+// 12-19 (Arlo): the module's knob order, for now: K5 pitch, K6 position,
+// K7 grain size, K8 density (no filter here); level stays on CV1
+static const int8_t gr_mtx_defaults[GRM_N] = { 5, 4, 6, 7, 0 };
 
 static esp_err_t granular_start(void)
 {
@@ -249,6 +250,7 @@ static cJSON *granular_preset_save(void)
     cJSON_AddNumberToObject(o, "level", gr.level);
     cJSON_AddStringToObject(o, "sample", gr.sample);
     cvmtx_save(&gr.mtx, o);
+    cJSON_AddNumberToObject(o, "cvv", 2);
     return o;
 }
 
@@ -271,8 +273,13 @@ static void granular_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "sample")) && cJSON_IsString(j) && j->valuestring[0] &&
         (!gr.len || strcmp(gr.sample, j->valuestring) != 0))
         granular_load(j->valuestring);
-    cvmtx_load(&gr.mtx, node);
-    cvmtx_rearm(&gr.mtx);      // knobs recapture against the loaded values
+    {   // a knob map saved before the module-wide knob order (12-19) is dropped
+        const cJSON *cvv = cJSON_GetObjectItemCaseSensitive(node, "cvv");
+        if (cvv && cJSON_IsNumber(cvv) && cvv->valueint >= 2) {
+            cvmtx_load(&gr.mtx, node);
+            cvmtx_rearm(&gr.mtx);      // knobs recapture against the loaded values
+        }
+    }
 }
 
 extern const machine_ui_t granular_menu_ui;

@@ -385,9 +385,11 @@ const char *const slicer_mtx_labels[SLM_N] = {
 // playback speed at 12 and varispeeds either way. K8 takes resonance, where 0
 // at full-left IS the neutral. K5 is deliberately free.
 //   CV3 = 2, K6 = 5, K7 = 6, K8 = 7
+// 12-19 (Arlo): the module's knob order, for now: K5 speed, K6 slice, K7
+// resonance, K8 filter. Slice on K6 still takes a CV at that jack.
 static const int8_t slicer_mtx_defaults[SLM_N] = {
-    /* Slice */ 2, /* Speed */ 6, /* Level */ -1, /* Pitch */ -1,
-    /* Filter */ 5, /* Reso */ 7
+    /* Slice */ 5, /* Speed */ 4, /* Level */ -1, /* Pitch */ -1,
+    /* Filter */ 7, /* Reso */ 6
 };
 
 static esp_err_t slicer_start(void)
@@ -686,6 +688,7 @@ static cJSON *slicer_preset_save(void)
     cJSON_AddNumberToObject(o, "rvmx", (int)(sl.fx_rvmix * 100.0f + 0.5f));
     cJSON_AddBoolToObject(o, "otoff", sl.ot_off);
     cvmtx_save(&sl.mtx, o);                 // "mxs"/"mxa"/"mxm"
+    cJSON_AddNumberToObject(o, "cvv", 2);
     return o;
 }
 
@@ -720,8 +723,13 @@ static void slicer_preset_load(const cJSON *node)
         strlcpy(sl.ot_off_for, cJSON_IsString(sj) && sj->valuestring[0] ? sj->valuestring : sl.sample,
                 sizeof(sl.ot_off_for));
     }
-    cvmtx_load(&sl.mtx, node);
-    cvmtx_rearm(&sl.mtx);          // knobs recapture against the loaded values
+    {   // a knob map saved before the module-wide knob order (12-19) is dropped
+        const cJSON *cvv = cJSON_GetObjectItemCaseSensitive(node, "cvv");
+        if (cvv && cJSON_IsNumber(cvv) && cvv->valueint >= 2) {
+            cvmtx_load(&sl.mtx, node);
+            cvmtx_rearm(&sl.mtx);      // knobs recapture against the loaded values
+        }
+    }
     // a web Apply posts the loaded sample back: reload only a CHANGED one, and
     // re-slice in place when only the slicing settings moved (#163)
     j = cJSON_GetObjectItemCaseSensitive(node, "sample");

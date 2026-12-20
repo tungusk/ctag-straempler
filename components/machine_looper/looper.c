@@ -77,10 +77,11 @@ static void lp_k_cutoff(float k) { lp.tr[lp.sel].cutoff = 295 + (uint16_t)(k * 3
 static void lp_k_reso(float k)   { lp.tr[lp.sel].res    = 900 + (uint16_t)(k * 3000.0f); }
 
 const pt_dest_t lp_dests[LPM_N] = {
-    [LPM_LEVEL]  = { "Track level", 5, .apply = lp_k_level  },
-    [LPM_PAN]    = { "Track pan",   6, .apply = lp_k_pan    },
-    [LPM_CUTOFF] = { "Cutoff",      0, .apply = lp_k_cutoff, .when = LPS_FILTER },
-    [LPM_RESO]   = { "Resonance",   1, .apply = lp_k_reso,   .when = LPS_FILTER },
+    // 12-19 (Arlo): the module's knob order, for now: K5 level, K6 pan, K7 resonance, K8 cutoff
+    [LPM_LEVEL]  = { "Track level", 4, .apply = lp_k_level  },
+    [LPM_PAN]    = { "Track pan",   5, .apply = lp_k_pan    },
+    [LPM_CUTOFF] = { "Cutoff",      7, .apply = lp_k_cutoff, .when = LPS_FILTER },
+    [LPM_RESO]   = { "Resonance",   6, .apply = lp_k_reso,   .when = LPS_FILTER },
 };
 
 uint16_t lp_state(void)
@@ -563,6 +564,7 @@ static cJSON *looper_preset_save(void)
     cJSON *o = cJSON_CreateObject();
     ptab_save(&lp_tab, o);     // sync / bars / monitor / filter — the keyed rows
     cvmtx_save(&lp.mtx, o);
+    cJSON_AddNumberToObject(o, "cvv", 2);
     return o;
 }
 
@@ -573,8 +575,13 @@ static void looper_preset_load(const cJSON *node)
     // module-wide setting now and a preset must not silently repoint it. "bars"
     // is clamped to its Setup row's range by the table (#109).
     ptab_load(&lp_tab, node);
-    cvmtx_load(&lp.mtx, node);
-    cvmtx_rearm(&lp.mtx);      // knobs recapture against the loaded values
+    {   // a knob map saved before the module-wide knob order (12-19) is dropped
+        const cJSON *cvv = cJSON_GetObjectItemCaseSensitive(node, "cvv");
+        if (cvv && cJSON_IsNumber(cvv) && cvv->valueint >= 2) {
+            cvmtx_load(&lp.mtx, node);
+            cvmtx_rearm(&lp.mtx);      // knobs recapture against the loaded values
+        }
+    }
 }
 
 extern const machine_ui_t looper_menu_ui;
