@@ -316,8 +316,9 @@ MACHINE_HOT void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, b
     if ((pressed & 2) && !ac.host_tr2_off) ac.regen |= (uint8_t)(1u << (ac.sel & 1));
 
     float tmp[N];
-    int ev[N];                                       // step to fire at frame f, -1 = none
-    int evl[N];                                      // ...and the step a LOOPED line plays there (a host's loop)
+    // (static: the audio task's stack is small, and 12-20 it OVERFLOWED on the unit under Groove; one caller only)
+    static int8_t ev[N];                             // step to fire at frame f, -1 = none
+    static int8_t evl[N];                                      // ...and the step a LOOPED line plays there (a host's loop)
     static int s_sub_left, s_sub_wait, s_sub_per;    // a host's sub-step loop: retriggers inside the step
     int subf = -1;                                   // the frame of a retrigger in this block (looped lines only)
     for (int f = 0; f < N; f++) ev[f] = -1;

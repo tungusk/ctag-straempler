@@ -218,3 +218,10 @@ arranger's bar count is not wound back. Simulator: drums-only loops the kicks an
 steps the target without starting the loop, a stays release shifts the bar by the loop's offset. Unit: all of it
 registers, on time. Not heard. Asked, not answered: whether the arranger changing the pattern under a loop, and a
 one-step window holding a tied note, are to be kept or changed.
+
+12-20: retrigger lengths below one step (1/32 .. 1/256: a one-step window whose step is fired again 2..16 times,
+`host_loop_sub`), the window drawn as a thin amber line under a white playhead, Beat Density a CV Matrix
+destination on CV3 by default (middle of the source = no change, ends -+50).
+THE AUDIO TASK'S STACK OVERFLOWED on the unit under Groove (4096 bytes; the unit hung without a reboot, or
+restarted after a bar or two). Stack now 6144, the 303 engine's per-block step arrays are static, and /sysinfo
+reports `astk` (bytes never used): 2300 with Groove playing, looping at 1/256 and density moving.

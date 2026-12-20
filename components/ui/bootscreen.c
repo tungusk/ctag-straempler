@@ -11,6 +11,15 @@
 #define MARGIN 6
 #define ROW    12                                   // SMALL_FONT is 8x12, fixed
 
+// every line ends at the right margin (Arlo 12-20); `pad` leaves room after it (the cursor)
+static int rj(const char *t, int y, int pad)
+{
+    int x = _width - MARGIN - pad - TFT_getStringWidth((char *)t);
+    if (x < 0) x = 0;
+    TFT_print((char *)t, x, y);
+    return x;
+}
+
 void bootscreen_draw(const char *version, const char *const *lines, int n){
     TFT_fillScreen(TFT_BLACK);
     _bg = TFT_BLACK;
@@ -21,8 +30,8 @@ void bootscreen_draw(const char *version, const char *const *lines, int n){
     _fg = TFT_CYAN;
     const char *name = "STRAMPLER";
     int fh = TFT_getfontheight();
-    int x = MARGIN, y = 10;
-    TFT_print((char *)name, x, y);
+    int y = 10;
+    int x = rj(name, y, 0);
     int cx = x + TFT_getStringWidth("STR") + TFT_getStringWidth("A") / 2;   // over the A
     int d  = fh / 7;
     TFT_fillRect(cx - d - d / 2 - 1, y - d - 2, d, d, _fg);
@@ -36,15 +45,15 @@ void bootscreen_draw(const char *version, const char *const *lines, int n){
     char *sp = strchr(tag, ' ');
     if (sp) *sp = 0;
     _fg = TFT_WHITE;
-    TFT_print(tag, x, y); y += ROW;
+    rj(tag, y, 0); y += ROW;
     _fg = TFT_LIGHTGREY;
     for (int i = 0; i < n && y < _height - 3 * ROW; i++, y += ROW)
-        TFT_print((char *)lines[i], x, y);
+        rj(lines[i], y, 0);
 
     // the quip, with the cursor a verbose boot leaves blinking
     _fg = TFT_GREEN;
     y = _height - 2 * ROW - MARGIN;
-    TFT_print("wrover, wanderer, nomad, vagabond,", x, y); y += ROW;
-    TFT_print("call me what you will", x, y);
-    TFT_fillRect(TFT_X + 2, y + 2, 7, ROW - 3, _fg);
+    rj("wrover, wanderer, nomad, vagabond,", y, 0); y += ROW;
+    rj("call me what you will", y, 10);
+    TFT_fillRect(_width - MARGIN - 7, y + 2, 7, ROW - 3, _fg);
 }

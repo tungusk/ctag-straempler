@@ -44,7 +44,7 @@ static const int8_t k_mix_defaults[GVM_N] = { 4, 5, 7, -1, 6, -1 };    // K5 Dru
 static const char *const k_cv_labels[GC_N] = {
     "A Cutoff", "A Reso", "A EnvMod", "A Decay", "B Cutoff",
     "BD Decay", "BD Tune", "SD Tone", "Hat Decay",
-    "Swing", "Drum Lvl", "303 Lvl", "Beat", "Transpose",
+    "Swing", "Drum Lvl", "303 Lvl", "Beat", "Transpose", "Density",
 };
 // drum destinations by NAME, so they follow the kit: {matrix dest, track, pot}
 static const struct { uint8_t d; const char *trk, *pot; } k_drum_dest[BT_MODS] = {
@@ -62,9 +62,9 @@ static void gv_drum_step(int step, long idx)             // audio task, from the
     gv_loop_step(d - 1, (uint32_t)(idx >> 4), step, bpm);
 }
 
-const uint8_t gv_sl_len[GV_SL_N] = { 1, 1, 1, 1, 1, 2, 3, 4, 6, 8, 16 };
-const uint8_t gv_sl_sub[GV_SL_N] = { 8, 4, 3, 2, 1, 1, 1, 1, 1, 1, 1 };       // (below one step: the step is retriggered)
-const char *const gv_sl_name[GV_SL_N] = { "1/128", "1/64", "1/48", "1/32", "1/16", "1/8", "3/16", "1/4", "3/8", "1/2", "1bar" };
+const uint8_t gv_sl_len[GV_SL_N] = { 1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 6, 8, 16 };
+const uint8_t gv_sl_sub[GV_SL_N] = { 16, 12, 8, 6, 4, 3, 2, 1, 1, 1, 1, 1, 1, 1 };       // (below one step: the step is retriggered)
+const char *const gv_sl_name[GV_SL_N] = { "1/256", "1/192", "1/128", "1/96", "1/64", "1/48", "1/32", "1/16", "1/8", "3/16", "1/4", "3/8", "1/2", "1bar" };
 // groove_process's own state between blocks. One struct, zeroed with the machine: as function statics these
 // outlived a machine switch (a phantom restart on the first block, a held TR2 remembered, the load guard's
 // hold and the knob medians carried over).
@@ -79,8 +79,8 @@ static struct {
 // audio task. Which engines hold the window, from the target (all / drums / line A / line B)
 static void gv_sl_apply(void)
 {
-    const uint8_t n = gv.sl_on ? gv_sl_len[gv.sl_li < GV_SL_N ? gv.sl_li : 7] : 0, t = gv.sl_tgt & 3;
-    const uint8_t sub = gv_sl_sub[gv.sl_li < GV_SL_N ? gv.sl_li : 7];
+    const uint8_t n = gv.sl_on ? gv_sl_len[gv.sl_li < GV_SL_N ? gv.sl_li : 10] : 0, t = gv.sl_tgt & 3;
+    const uint8_t sub = gv_sl_sub[gv.sl_li < GV_SL_N ? gv.sl_li : 10];
     bt.host_loop_sub = ac.host_loop_sub = sub;
     bt.host_loop_n = (t == 0 || t == 1) ? n : 0;
     ac.host_loop_n = (t != 1) ? n : 0;
@@ -93,7 +93,7 @@ static void gv_sl_set(bool on, int64_t bi, int64_t ai)
 {
     if (on && !(bt.run && bt.have_idx)) return;              // nothing is playing: nothing to hold
     if (on) {
-        const int n = gv_sl_len[gv.sl_li < GV_SL_N ? gv.sl_li : 7];
+        const int n = gv_sl_len[gv.sl_li < GV_SL_N ? gv.sl_li : 10];
         const int bs = (int)(((bi % 16) + 16) % 16), as = (int)(((ai % 16) + 16) % 16);
         const int bo = (16 % n == 0) ? bs % n : 0, ao = (16 % n == 0) ? as % n : 0;
         bt.host_loop_s0 = (uint8_t)(bs - bo); bt.host_loop_i0 = bi - bo;
@@ -154,9 +154,10 @@ static esp_err_t groove_start(void)
     gv.mtx.catch_move = true;
     gv.settle = 90;
     cvmtx_init(&gv.cmtx, k_cv_labels, GC_N, NULL);
+    gv.cmtx.src[GC_DENS] = 2; gv.cmtx.amt[GC_DENS] = 1.0f;      // Beat Density on CV3 from the start (Arlo 12-20), an offset
     gv.part_on[0] = gv.part_on[1] = true;
     gv.mod_kit = -1;
-    gv.pat_next = -1; gv.chain_len = 1; gv.prev_step = -1; gv.beat_dens = 50; gv.sl_li = 7; gv.sweep = 1; gv.wander = 0;
+    gv.pat_next = -1; gv.chain_len = 1; gv.prev_step = -1; gv.beat_dens = 50; gv.sl_li = 10; gv.sweep = 1; gv.wander = 0;
     master_init(&gv.mst);
     master_set(&gv.mst, MST_LIMIT, 0);          // the rack's soft limiter follows; this one costs a look-ahead
     master_set(&gv.mst, MST_PUMPSRC, PUMP_BOTH);
@@ -401,6 +402,14 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         }
         for (int m = 0; m < BT_MODS; m++) bt.mod[m].off = cv[k_drum_dest[m].d] * 0.5f + dmv[m];
         bt.swing_off = (int8_t)(cv[GC_SWING] * 50.0f);
+        // Beat Density: the source's MIDDLE is no change (0 V on a +-5 V jack, noon on a knob), its ends -+50.
+        // A change of 4 or more redoes the beat, at most every 50 ms (beat_build is not free).
+        {   static uint8_t s_wait; int off = 0;
+            const int sc = cvmtx_src(&gv.cmtx, GC_DENS);
+            if (sc >= 0 && sc != gv.cmtx.skip_src && gv.cmtx.mode[GC_DENS] != CVM_ABS) off = (int)(gv.cmtx.amt[GC_DENS] * (cvmtx_cv01(&gv.cmtx, cvm, sc) - 0.5f) * 100.0f);
+            if (s_wait) s_wait--;
+            else if (off - gv.dens_off >= 4 || gv.dens_off - off >= 4 || (sc < 0 && gv.dens_off)) { gv.dens_off = (int8_t)off; gv.dens_ask = true; s_wait = 17; }
+        }
         gv.lvl_off[0] = cv[GC_DRUM_LVL] * 100.0f;
         gv.lvl_off[1] = cv[GC_ACID_LVL] * 100.0f;
         // Transpose: +-100% = +-2 octaves, in semitones, on the next note of both lines
@@ -708,6 +717,10 @@ static void groove_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "don")) && cJSON_IsBool(j)) gv.part_on[0] = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "aon")) && cJSON_IsBool(j)) gv.part_on[1] = cJSON_IsTrue(j);
     cvmtx_load(&gv.cmtx, node);
+    {   // a map saved before Density was a destination: it starts on CV3, as a new one does
+        const cJSON *ms = cJSON_GetObjectItemCaseSensitive(node, "mxs");
+        if (cJSON_IsArray(ms) && cJSON_GetArraySize(ms) <= GC_DENS) { gv.cmtx.src[GC_DENS] = 2; gv.cmtx.amt[GC_DENS] = 1.0f; }
+    }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "lpt")) && cJSON_IsNumber(j)) gv.sl_tgt = (uint8_t)(j->valueint & 3);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "lps")) && cJSON_IsBool(j)) gv.sl_stay = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "lpn")) && cJSON_IsNumber(j)) gv.sl_li = (uint8_t)(j->valueint < 0 ? 0 : j->valueint >= GV_SL_N ? GV_SL_N - 1 : j->valueint);

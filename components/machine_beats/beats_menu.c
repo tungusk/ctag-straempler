@@ -78,16 +78,16 @@ static void draw_head(void)
     int st = bt.host_loop_n ? bt.play_step : bt.step;    // (a host's loop: the cursor shows what is playing)
     // A HOST'S LOOP IS SHOWN: the steps of its window are amber along the cursor strip
     const int ln = bt.host_loop_n, l0 = bt.host_loop_s0;
-    #define BT_HEAD_BASE(s) ((ln && (((s) - l0) & 15) < ln) ? (color_t){120, 74, 0} : (color_t){30, 31, 35})
+    #define BT_HEAD_BASE(s) (ln && (((s) - l0) & 15) < ln)   /* in the window: a thin amber line, not a block */
     static unsigned s_lsig;
     const unsigned ls = ln ? (unsigned)ln * 32u + (unsigned)l0 + 1u : 0u;
     if (ls != s_lsig || (s_head < 0 && ls)) {
         s_lsig = ls;
-        for (int s = 0; s < 16; s++) TFT_fillRect(GX + s * CW + 2, GY - 5, CW - 4, 3, BT_HEAD_BASE(s));
+        for (int s = 0; s < 16; s++) { if (BT_HEAD_BASE(s)) { TFT_fillRect(GX + s * CW + 2, GY - 5, CW - 4, 2, TFT_BLACK); TFT_fillRect(GX + s * CW + 2, GY - 5 + 2, CW - 4, 1, (color_t){255, 170, 0}); } else TFT_fillRect(GX + s * CW + 2, GY - 5, CW - 4, 3, (color_t){30, 31, 35}); }
         s_head = -1;
     }
     if (st == s_head) return;
-    if (s_head >= 0) TFT_fillRect(GX + s_head * CW + 2, GY - 5, CW - 4, 3, BT_HEAD_BASE(s_head));
+    if (s_head >= 0) { if (BT_HEAD_BASE(s_head)) { TFT_fillRect(GX + s_head * CW + 2, GY - 5, CW - 4, 2, TFT_BLACK); TFT_fillRect(GX + s_head * CW + 2, GY - 5 + 2, CW - 4, 1, (color_t){255, 170, 0}); } else TFT_fillRect(GX + s_head * CW + 2, GY - 5, CW - 4, 3, (color_t){30, 31, 35}); }
     if (st >= 0)     TFT_fillRect(GX + st * CW + 2, GY - 5, CW - 4, 3, (ln && ((st - l0) & 15) < ln) ? (color_t){255, 255, 255} : (color_t){0, 255, 0});
     #undef BT_HEAD_BASE
     s_head = st;

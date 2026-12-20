@@ -52,7 +52,8 @@ static void beat_build(uint32_t x, uint32_t y, bool clap)
     // density 0..100 -> how far down the map's levels count as hits (50 = Grids at noon)
     static const uint8_t k_fill[3] = { 120, 96, 150 };
     uint32_t fill[3];
-    for (int c = 0; c < 3; c++) { uint32_t f = (uint32_t)k_fill[c] * gv.beat_dens / 50u; fill[c] = f > 250u ? 250u : f; }
+    for (int c = 0; c < 3; c++) { int de = (int)gv.beat_dens + gv.dens_off; de = de < 0 ? 0 : de > 100 ? 100 : de;
+                                  uint32_t f = (uint32_t)k_fill[c] * (uint32_t)de / 50u; fill[c] = f > 250u ? 250u : f; }
     uint16_t on[5] = {0}, acc[5] = {0};                  // BD, SD, CP, CH, OH
     for (int s = 0; s < 16; s++) {
         const uint16_t m = (uint16_t)(1u << s);

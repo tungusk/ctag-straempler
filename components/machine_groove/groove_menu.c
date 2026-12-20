@@ -370,7 +370,7 @@ void gv_btn_line(int y, bool force)
     if (!bt.run)   { snprintf(a, sizeof(a), "START"); }
     else if (!lk)  { snprintf(a, sizeof(a), "NO CLOCK"); ca = 3; }          // running, and nothing is moving it
     else           { snprintf(a, sizeof(a), "RESTART"); ca = 1; }
-    const int li = gv.sl_li < GV_SL_N ? gv.sl_li : 7;
+    const int li = gv.sl_li < GV_SL_N ? gv.sl_li : 10;
     // TR2: what a tap does (the loop, at this length), then what a HOLD does (step what it holds) with what
     // that is now. While the loop is on the word is a filled amber badge, on every page.
     static const char *const k_tg[4] = { "ALL", "DRUMS", "LINE A", "LINE B" };

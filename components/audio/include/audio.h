@@ -32,6 +32,7 @@ typedef struct {
 
 void initAudio(void);
 void audio_get_status(audio_status_t *out);
+unsigned audio_task_stack_free(void);     // bytes of the audio task's stack never used so far (/sysinfo astk)
 void audio_get_cv(uint16_t out[8]);
 // machines report their display names through this (spinlock-protected)
 void audio_status_set_voices(const char *v0, const char *v1);

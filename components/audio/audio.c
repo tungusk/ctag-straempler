@@ -871,7 +871,8 @@ void initAudio(void)
     gpio_isr_handler_add(TRIG0_PIN, trig_isr, (void *)0);
     gpio_isr_handler_add(TRIG1_PIN, trig_isr, (void *)1);
     ESP_LOGI("AUDIO", "Starting audio task");
-    xTaskCreatePinnedToCore(audio_task, "audio_task", 4096, NULL, 23, &audio_task_h, 1);
+    // (4096 until 12-20: Groove overflowed it on the unit, a hang with no reboot. 6144 leaves room; watch `astk` in /status.)
+    xTaskCreatePinnedToCore(audio_task, "audio_task", 6144, NULL, 23, &audio_task_h, 1);
 }
 
 // Enable/disable the port-8000 output-broadcast listener. OFF by default: its
@@ -1018,3 +1019,9 @@ int audio_icepush_start(const char *host, int port, const char *mount,
 }
 
 void audio_icepush_stop(void) { s_ice_run = false; }
+
+// the audio task's stack: bytes never touched since boot (it overflowed under Groove 12-20)
+unsigned audio_task_stack_free(void)
+{
+    return audio_task_h ? (unsigned)uxTaskGetStackHighWaterMark(audio_task_h) : 0u;
+}

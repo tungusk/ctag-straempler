@@ -43,7 +43,7 @@ typedef struct {
 // the CV matrix's destinations: offsets, live on every page
 enum { GC_A_CUT = 0, GC_A_RES, GC_A_ENV, GC_A_DEC, GC_B_CUT,
        GC_BD_DEC, GC_BD_TUNE, GC_SD_TONE, GC_HAT_DEC,
-       GC_SWING, GC_DRUM_LVL, GC_ACID_LVL, GC_BEAT, GC_TRANSP, GC_N };
+       GC_SWING, GC_DRUM_LVL, GC_ACID_LVL, GC_BEAT, GC_TRANSP, GC_DENS, GC_N };
 
 typedef struct {
     volatile bool up;               // both engines started
@@ -107,6 +107,7 @@ typedef struct {
     // THE LOOP (Arlo 12-19): TR2 holds the drums and both lines in a window of steps. K6 moves the window and
     // K7 sets its length while it is on (borrowed from the page). The song carries on underneath.
     volatile uint8_t sl_on;       // audio task writes
+    int8_t dens_off;                // the CV matrix's push on Beat Density, in its 0..100 units (GC_DENS)
     uint8_t sl_tgt;                 // what it holds: 0 all, 1 drums, 2 line A, 3 line B (saved "lpt"; a long TR2 press steps it)
     uint8_t sl_stay;                // release: 0 = the song is where it would have been, 1 = it goes on from the loop (saved "lps")
     uint8_t sl_li;                // length, an index into gv_sl_len[] (saved "lpn")
@@ -144,7 +145,7 @@ extern groove_state_t gv;
 #define GV_DSRC() (gv.arr_dsrc ? gv.arr_dsrc : gv.dsrc)     // what the drums are right now
 
 void gv_beat_redens(void);       // AUDIO TASK: the playing generated beat again, at the density now set
-#define GV_SL_N 11
+#define GV_SL_N 14
 extern const uint8_t gv_sl_sub[GV_SL_N];          // retriggers a step for the sub-step cells (8 4 3 2), 1 for the rest
 extern const uint8_t gv_sl_len[GV_SL_N];          // steps: 1 2 3 4 6 8 16
 extern const char *const gv_sl_name[GV_SL_N];
