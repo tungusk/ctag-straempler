@@ -83,6 +83,20 @@ static void beat_build(uint32_t x, uint32_t y, bool clap)
     if (!gv.arr_auto) machine_state_dirty();
     s_gen.x = x; s_gen.y = y; s_gen.clap = clap; s_gen.have = true; s_gen.sum = beat_sum();
 }
+// the generated beat's recipe travels with the saved state, so density still works on it after a restart
+void gv_beat_gen_save(cJSON *o)
+{
+    if (!s_gen.have) return;
+    const double v[4] = { (double)s_gen.x, (double)s_gen.y, s_gen.clap ? 1.0 : 0.0, (double)s_gen.sum };
+    cJSON_AddItemToObject(o, "gen", cJSON_CreateDoubleArray(v, 4));
+}
+void gv_beat_gen_load(const cJSON *node)
+{
+    const cJSON *g = cJSON_GetObjectItemCaseSensitive(node, "gen");
+    if (!cJSON_IsArray(g) || cJSON_GetArraySize(g) != 4) return;
+    s_gen.x = (uint32_t)cJSON_GetArrayItem(g, 0)->valuedouble & 255u; s_gen.y = (uint32_t)cJSON_GetArrayItem(g, 1)->valuedouble & 255u;
+    s_gen.clap = cJSON_GetArrayItem(g, 2)->valuedouble > 0.5; s_gen.sum = (uint32_t)cJSON_GetArrayItem(g, 3)->valuedouble; s_gen.have = true;
+}
 void gv_new_beat(void)
 {
     s_rng ^= gv.blocks * 2654435761u + 1u;
@@ -94,7 +108,9 @@ void gv_new_beat(void)
 // since (F18: the row did nothing until the next New Beat). A bank beat or an edited one is left as it is.
 void gv_beat_redens(void)
 {
-    if (!s_gen.have || gv.bank_cur != (int8_t)gv_bank_n() || beat_sum() != s_gen.sum) return;
+    // (12-20: the test is the grid itself, not the beat tag, and the recipe is saved: after a restart or a pattern
+    //  change the tag reads "own" and density, now on a CV, did nothing until the next New Beat)
+    if (!s_gen.have || beat_sum() != s_gen.sum) return;
     beat_build(s_gen.x, s_gen.y, s_gen.clap);
 }
 

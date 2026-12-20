@@ -669,6 +669,7 @@ static cJSON *groove_preset_save(void)
     cJSON_AddNumberToObject(o, "mlvl", gv.level[GVM_MASTER]);
     cJSON_AddNumberToObject(o, "pmp", gv.level[GVM_PUMP]);
     cJSON_AddNumberToObject(o, "bdens", gv.beat_dens);
+    gv_beat_gen_save(o);
     cJSON_AddNumberToObject(o, "lpn", gv.sl_li);
     cJSON_AddNumberToObject(o, "lpt", gv.sl_tgt);
     cJSON_AddBoolToObject(o, "lps", gv.sl_stay);
@@ -722,6 +723,7 @@ static void groove_preset_load(const cJSON *node)
         const cJSON *ms = cJSON_GetObjectItemCaseSensitive(node, "mxs");
         if (cJSON_IsArray(ms) && cJSON_GetArraySize(ms) <= GC_DENS) { gv.cmtx.src[GC_DENS] = 2; gv.cmtx.amt[GC_DENS] = 1.0f; }
     }
+    gv_beat_gen_load(node);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "lpt")) && cJSON_IsNumber(j)) gv.sl_tgt = (uint8_t)(j->valueint & 3);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "lps")) && cJSON_IsBool(j)) gv.sl_stay = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "lpn")) && cJSON_IsNumber(j)) gv.sl_li = (uint8_t)(j->valueint < 0 ? 0 : j->valueint >= GV_SL_N ? GV_SL_N - 1 : j->valueint);
