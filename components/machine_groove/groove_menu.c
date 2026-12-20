@@ -380,51 +380,55 @@ void gv_btn_line(int y, bool force)
 {
     static const color_t COL[] = { {150, 155, 172}, {40, 210, 95}, {240, 70, 55}, {235, 180, 50} };   // plain, play, record, waiting
     static unsigned s_sig; static int s_y = -1;
-    char a[12], b[16], r[14] = ""; uint8_t ca = 0, cb = 0, cr = 2;
+    char a[16], b[24], r[14] = ""; uint8_t ca = 0, cb = 0, cr = 2;
     const int cs = clock_core_src();
     const bool lk = clock_core()->clk.locked && cs != CLK_SRC_OFF;
     if (!bt.run)   { snprintf(a, sizeof(a), "START"); }
     else if (!lk)  { snprintf(a, sizeof(a), "NO CLOCK"); ca = 3; }          // running, and nothing is moving it
     else           { snprintf(a, sizeof(a), "RESTART"); ca = 1; }
     const int li = gv.sl_li < GV_SL_N ? gv.sl_li : 10;
-    // TR2: what a tap does (the loop, at this length), then what a HOLD does (step what it holds) with what
-    // that is now. While the loop is on the word is a filled amber badge, on every page.
+    // TR2: what a tap does (the loop, at this length; a filled amber badge while it is on, with what it holds
+    // when that is not everything). What a HOLD does is shown only while the button is down, in place of the
+    // tap's text (Arlo 12-20: the hold hints went, and the line took the next font up).
     static const char *const k_tg[4] = { "ALL", "DRUMS", "LINE A", "LINE B" };
-    char h2[16];
-    snprintf(b, sizeof(b), "LOOP %s", gv_sl_name[li]);
-    snprintf(h2, sizeof(h2), gv.sl_on ? "%s" : "hold %s", k_tg[gv.sl_tgt & 3]);
+    static const char *const k_ts[4] = { "", " drm", " A", " B" };
+    const uint8_t held = gv.tr_held;
+    snprintf(b, sizeof(b), "LOOP %s%s", gv_sl_name[li], k_ts[gv.sl_tgt & 3]);
     if (gv.sl_on) cb = 3;
-    if (gv.sl_on)                   { snprintf(r, sizeof(r), "K6 K7"); cr = 0; }         // the two knobs it borrows (window, length)
+    if ((held & 1) && bt.run) { snprintf(a, sizeof(a), "hold: STOP"); ca = 3; }
+    if (held & 2)             { snprintf(b, sizeof(b), "hold: %s", k_tg[gv.sl_tgt & 3]); cb = 3; }
     if (gv.rec == GV_REC_ARMED)       { snprintf(r, sizeof(r), "REC ARMED"); cr = 3; }
     else if (gv.rec == GV_REC_ON)     snprintf(r, sizeof(r), "REC %d", (int)gv.rec_bars);
     else if (gv.rec == GV_REC_ENDING) { snprintf(r, sizeof(r), "REC ENDS"); cr = 3; }
-    unsigned sig = 2166136261u + ca + (unsigned)cr * 7u;
+    unsigned sig = 2166136261u + ca + (unsigned)cr * 7u + (unsigned)cb * 31u + (gv.sl_on ? 977u : 0u) + held * 131u;
     for (const char *q = a; *q; q++) sig = (sig ^ (unsigned char)*q) * 16777619u;
     for (const char *q = b; *q; q++) sig = (sig ^ (unsigned char)*q) * 16777619u;
     for (const char *q = r; *q; q++) sig = (sig ^ (unsigned char)*q) * 16777619u;
-    for (const char *q = h2; *q; q++) sig = (sig ^ (unsigned char)*q) * 16777619u;
-    sig += (unsigned)cb * 31u;
     if (!force && sig == s_sig && y == s_y) return;
     s_sig = sig; s_y = y;
     const color_t fg0 = _fg, bg0 = _bg;
-    TFT_setFont(DEF_SMALL_FONT, NULL);
-    _bg = TFT_BLACK; TFT_fillRect(0, y, _width, TFT_getfontheight() + 1, TFT_BLACK);
+    TFT_setFont(UBUNTU16_FONT, NULL);
+    const int fh = TFT_getfontheight();
+    if (y + fh > 240 - KSTRIP_H) y = 240 - KSTRIP_H - fh;         // never into the knob strip under it
+    _bg = TFT_BLACK; TFT_fillRect(0, y - 1, _width, fh + 1, TFT_BLACK);
     const color_t lab = {110, 114, 130};
+    const int mid = _width / 2;
     int x = 4;
-    _fg = lab; TFT_print("TR1", x, y); x += TFT_getStringWidth("TR1") + 6;
-    _fg = COL[ca]; TFT_print(a, x, y); x += TFT_getStringWidth(a) + 6;
-    if (bt.run) { _fg = (color_t){84, 88, 102}; TFT_print("hold STOP", x, y); }
-    TFT_fillRect(141, y, 1, TFT_getfontheight(), (color_t){84, 88, 102});      // the divider between the two buttons (Arlo 12-20)
-    x = 146;
-    _fg = lab; TFT_print("TR2", x, y); x += TFT_getStringWidth("TR2") + 6;
-    if (gv.sl_on) {                                           // the badge: black on amber
-        const int w = TFT_getStringWidth(b) + 6;
-        TFT_fillRect(x - 3, y, w, TFT_getfontheight() + 1, COL[3]);
+    _fg = lab; TFT_print("TR1", x, y); x += TFT_getStringWidth("TR1") + 7;
+    _fg = COL[ca]; TFT_print(a, x, y);
+    TFT_fillRect(mid - 3, y, 1, fh - 2, (color_t){84, 88, 102});       // the divider between the two buttons
+    x = mid + 3;
+    _fg = lab; TFT_print("TR2", x, y); x += TFT_getStringWidth("TR2") + 7;
+    if (gv.sl_on && !(held & 2)) {                                 // the badge: black on amber
+        TFT_fillRect(x - 3, y - 1, TFT_getStringWidth(b) + 6, fh, COL[3]);
         _bg = COL[3]; _fg = TFT_BLACK; TFT_print(b, x, y); _bg = TFT_BLACK;
     } else { _fg = COL[cb]; TFT_print(b, x, y); }
-    x += TFT_getStringWidth(b) + 8;
-    _fg = gv.sl_on ? COL[3] : (color_t){84, 88, 102}; TFT_print(h2, x, y);
-    if (r[0]) { _fg = COL[cr]; TFT_print(r, _width - 4 - TFT_getStringWidth(r), y); }
+    if (r[0]) {                                                    // the recorder: small, at the right end
+        TFT_setFont(DEF_SMALL_FONT, NULL);
+        const int w = TFT_getStringWidth(r);
+        TFT_fillRect(_width - 6 - w, y - 1, w + 6, fh + 1, TFT_BLACK);
+        _fg = COL[cr]; TFT_print(r, _width - 4 - w, y + 3);
+    }
     TFT_setFont(DEFAULT_FONT, NULL);
     _fg = fg0; _bg = bg0;
 }

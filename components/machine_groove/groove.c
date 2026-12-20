@@ -478,6 +478,9 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         // A tap turns it on and the next tap off (on the release, but the window is where the PRESS was).
         // Held half a second it steps what the loop holds instead: all > drums > line A > line B.
         ac.host_tr2_off = true;
+        {   static uint16_t s_dn[2]; uint8_t h = 0;                 // (the UI: which buttons are being HELD)
+            for (int t = 0; t < 2; t++) { if (!(io->trig_level & (1 << t))) { if (s_dn[t] < 60000) s_dn[t]++; } else s_dn[t] = 0; if (s_dn[t] > 200) h |= (uint8_t)(1 << t); }
+            gv.tr_held = h; }
         if (!bt.run && gv.sl_on) gv_sl_set(false, 0, 0);
         if (pressed & 2) { gst.tr2_held = 1; gst.p_bi = bt.last_idx; gst.p_ai = ac.have_idx ? ac.last_idx : bt.last_idx; }
         else if (gst.tr2_held && !(io->trig_level & 2)) {
