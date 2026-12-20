@@ -135,6 +135,7 @@ static void draw_strip(void)
         c[d].knob01 = bt.mtx.pos01[d];
         c[d].live = bt.mtx.live[d];
     }
+    if (bt.host_strip) bt.host_strip(c);
     kstrip_draw(&s_strip, STRIP_Y, c, k_track_col[t]);
 }
 

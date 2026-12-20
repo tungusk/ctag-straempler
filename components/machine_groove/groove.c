@@ -164,6 +164,7 @@ static esp_err_t groove_start(void)
     for (int i = 0; i < MST_NPARAMS; i++) gv.mst_want[i] = -1;
     bt.host_pat_adj = ac.host_pat_adj = gv_pat_adj;
     bt.host_line = ac.host_line = gv_btn_line;
+    bt.host_strip = ac.host_strip = gv_strip_cells;
     bt.host_beat_adj = gv_bank_adj; gv.bank_cur = -1; gv_bank_tag();   // the beat tag on the drum page
     gv_pat_tag();                                                       // the P tag on the drum and 303 pages
     gv.up = true;

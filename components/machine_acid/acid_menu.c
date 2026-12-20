@@ -53,6 +53,7 @@ static void draw_strip(void)
         c[i].knob01 = ac.mtx.pos01[md];
         c[i].live = !knob || ac.mtx.live[md];      // no knob on it: no tick to show
     }
+    if (ac.host_strip) ac.host_strip(c);
     kstrip_draw(&s_strip, STRIP_Y, c, k_col[l]);
 }
 static unsigned s_hdr_sig = ~0u, s_line_sig[AC_VOICES];

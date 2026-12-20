@@ -341,6 +341,21 @@ static void mix_meter(bool force)
     }
 }
 
+// While the loop is on K6 and K7 are its window and length, on every page: the strip says so.
+void gv_strip_cells(void *cells)
+{
+    if (!gv.sl_on) return;
+    kstrip_cell_t *c = (kstrip_cell_t *)cells;
+    const int li = gv.sl_li < GV_SL_N ? gv.sl_li : 10;
+    const int s0 = (gv.sl_tgt == 2 || gv.sl_tgt == 3) ? ac.host_loop_s0 : bt.host_loop_s0;
+    memset(&c[1], 0, sizeof(c[1])); memset(&c[2], 0, sizeof(c[2]));
+    snprintf(c[1].label, sizeof(c[1].label), "Window");
+    snprintf(c[1].val, sizeof(c[1].val), "%d", (s0 & 15) + 1);
+    c[1].v01 = c[1].knob01 = (float)(s0 & 15) / 15.0f; c[1].live = true;
+    snprintf(c[2].label, sizeof(c[2].label), "Length");
+    snprintf(c[2].val, sizeof(c[2].val), "%s", gv_sl_name[li]);
+    c[2].v01 = c[2].knob01 = (float)li / (float)(GV_SL_N - 1); c[2].live = true;
+}
 static void mix_strip(void)
 {
     kstrip_cell_t c[KSTRIP_N];
@@ -353,6 +368,7 @@ static void mix_strip(void)
         c[k].knob01 = gv.mtx.pos01[d];
         c[k].live = gv.mtx.live[d];
     }
+    gv_strip_cells(c);
     kstrip_draw(&s_strip, 240 - KSTRIP_H, c, (color_t){225, 228, 235});
 }
 
