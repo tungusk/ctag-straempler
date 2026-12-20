@@ -346,7 +346,7 @@ void gv_strip_cells(void *cells)
 {
     if (!gv.sl_on) return;
     kstrip_cell_t *c = (kstrip_cell_t *)cells;
-    const int li = gv.sl_li < GV_SL_N ? gv.sl_li : 10;
+    const int li = gv.sl_li < GV_SL_N ? gv.sl_li : 6;
     const int s0 = (gv.sl_tgt == 2 || gv.sl_tgt == 3) ? ac.host_loop_s0 : bt.host_loop_s0;
     memset(&c[1], 0, sizeof(c[1])); memset(&c[2], 0, sizeof(c[2]));
     snprintf(c[1].label, sizeof(c[1].label), "Pos");
@@ -386,7 +386,7 @@ void gv_btn_line(int y, bool force)
     if (!bt.run)   { snprintf(a, sizeof(a), "START"); }
     else if (!lk)  { snprintf(a, sizeof(a), "NO CLOCK"); ca = 3; }          // running, and nothing is moving it
     else           { snprintf(a, sizeof(a), "RESTART"); ca = 1; }
-    const int li = gv.sl_li < GV_SL_N ? gv.sl_li : 10;
+    const int li = gv.sl_li < GV_SL_N ? gv.sl_li : 6;
     // TR2: what a tap does (the loop, at this length; a filled amber badge while it is on, with what it holds
     // when that is not everything). What a HOLD does is shown only while the button is down, in place of the
     // tap's text (Arlo 12-20: the hold hints went, and the line took the next font up).

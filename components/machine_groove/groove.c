@@ -62,9 +62,10 @@ static void gv_drum_step(int step, long idx)             // audio task, from the
     gv_loop_step(d - 1, (uint32_t)(idx >> 4), step, bpm);
 }
 
-const uint8_t gv_sl_len[GV_SL_N] = { 1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 6, 8, 16 };
-const uint8_t gv_sl_sub[GV_SL_N] = { 16, 12, 8, 6, 4, 3, 2, 1, 1, 1, 1, 1, 1, 1 };       // (below one step: the step is retriggered)
-const char *const gv_sl_name[GV_SL_N] = { "1/256", "1/192", "1/128", "1/96", "1/64", "1/48", "1/32", "1/16", "1/8", "3/16", "1/4", "3/8", "1/2", "1bar" };
+const uint8_t gv_sl_len[GV_SL_N] = { 1, 1, 1, 1, 2, 3, 4, 6, 8, 16 };
+const uint8_t gv_sl_sub[GV_SL_N] = { 4, 3, 2, 1, 1, 1, 1, 1, 1, 1 };       // (below one step: the step is retriggered)
+const char *const gv_sl_name[GV_SL_N] = { "1/64", "1/48", "1/32",       // (down to 1/256 for a day: too small, Arlo 12-20)
+    "1/16", "1/8", "3/16", "1/4", "3/8", "1/2", "1bar" };
 // groove_process's own state between blocks. One struct, zeroed with the machine: as function statics these
 // outlived a machine switch (a phantom restart on the first block, a held TR2 remembered, the load guard's
 // hold and the knob medians carried over).
@@ -88,8 +89,8 @@ static void gv_cv_defaults(int have)
 }
 static void gv_sl_apply(void)
 {
-    const uint8_t n = gv.sl_on ? gv_sl_len[gv.sl_li < GV_SL_N ? gv.sl_li : 10] : 0, t = gv.sl_tgt & 3;
-    const uint8_t sub = gv_sl_sub[gv.sl_li < GV_SL_N ? gv.sl_li : 10];
+    const uint8_t n = gv.sl_on ? gv_sl_len[gv.sl_li < GV_SL_N ? gv.sl_li : 6] : 0, t = gv.sl_tgt & 3;
+    const uint8_t sub = gv_sl_sub[gv.sl_li < GV_SL_N ? gv.sl_li : 6];
     bt.host_loop_sub = ac.host_loop_sub = sub;
     bt.host_loop_n = (t == 0 || t == 1) ? n : 0;
     ac.host_loop_n = (t != 1) ? n : 0;
@@ -102,7 +103,7 @@ static void gv_sl_set(bool on, int64_t bi, int64_t ai)
 {
     if (on && !(bt.run && bt.have_idx)) return;              // nothing is playing: nothing to hold
     if (on) {
-        const int n = gv_sl_len[gv.sl_li < GV_SL_N ? gv.sl_li : 10];
+        const int n = gv_sl_len[gv.sl_li < GV_SL_N ? gv.sl_li : 6];
         const int bs = (int)(((bi % 16) + 16) % 16), as = (int)(((ai % 16) + 16) % 16);
         const int bo = (16 % n == 0) ? bs % n : 0, ao = (16 % n == 0) ? as % n : 0;
         bt.host_loop_s0 = (uint8_t)(bs - bo); bt.host_loop_i0 = bi - bo;
@@ -167,7 +168,7 @@ static esp_err_t groove_start(void)
     gv_cv_defaults(0);       // (Arlo 12-20) the jacks have jobs from the start, all of them matrix entries that can be moved
     gv.part_on[0] = gv.part_on[1] = true;
     gv.mod_kit = -1;
-    gv.pat_next = -1; gv.chain_len = 1; gv.prev_step = -1; gv.beat_dens = 50; gv.sl_li = 10; gv.sweep = 1; gv.wander = 0;
+    gv.pat_next = -1; gv.chain_len = 1; gv.prev_step = -1; gv.beat_dens = 50; gv.sl_li = 6; gv.sweep = 1; gv.wander = 0;
     master_init(&gv.mst);
     master_set(&gv.mst, MST_LIMIT, 0);          // the rack's soft limiter follows; this one costs a look-ahead
     master_set(&gv.mst, MST_PUMPSRC, PUMP_BOTH);
