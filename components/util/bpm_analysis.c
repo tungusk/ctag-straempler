@@ -133,14 +133,12 @@ int bpm_analyze(const char *id, bool (*busy)(void), const volatile bool *run,
         // sd_lock/scheduling and made analysis SLOWER, not faster)
         vTaskDelay(1);
     }
-    sd_lock_take();
-    f_close(f);
-    sd_lock_give();
-    free(f);
-    free(chunk);
-    if (aborted) { heap_caps_free(env); return -2; }
+    // the file stays open: the grid is refined against the audio itself (step 5)
+    #define AN_CLOSE() do { sd_lock_take(); f_close(f); sd_lock_give(); free(f); free(chunk); } while (0)
+    if (aborted) { AN_CLOSE(); heap_caps_free(env); return -2; }
 
     if (n < (uint32_t)(ENV_RATE * 10)) {         // need at least ~10 s
+        AN_CLOSE();
         heap_caps_free(env);
         ESP_LOGE(TAG, "track too short to analyse");
         return -1;
@@ -159,9 +157,9 @@ int bpm_analyze(const char *id, bool (*busy)(void), const volatile bool *run,
     float best = -1, r_prev = 0, r_best = 0, r_next = 0;
     int best_lag = 0;
     float *rr = malloc((lag_max + 2) * sizeof(float));
-    if (!rr) { heap_caps_free(env); return -1; }
+    if (!rr) { AN_CLOSE(); heap_caps_free(env); return -1; }
     for (int lag = lag_min; lag <= lag_max; lag++) {
-        if (!wait_idle(&ctx)) { free(rr); heap_caps_free(env); return -2; }
+        if (!wait_idle(&ctx)) { free(rr); AN_CLOSE(); heap_caps_free(env); return -2; }
         float acc = 0;
         for (uint32_t i = 0; i + lag < n; i++) acc += env[i] * env[i + lag];
         acc /= (float)(n - lag);
@@ -243,7 +241,7 @@ int bpm_analyze(const char *id, bool (*busy)(void), const volatile bool *run,
             if (rv[d + 8] > rb) { rb = rv[d + 8]; lb = center + d; }
             if ((d & 7) == 0) vTaskDelay(1);
         }
-        if (AN_ABORTED(&ctx)) { heap_caps_free(env); return -2; }
+        if (AN_ABORTED(&ctx)) { AN_CLOSE(); heap_caps_free(env); return -2; }
         int bi = lb - center + 8;
         float rp = bi > 0 ? rv[bi - 1] : rb;
         float rn = bi < 16 ? rv[bi + 1] : rb;
@@ -275,9 +273,89 @@ int bpm_analyze(const char *id, bool (*busy)(void), const volatile bool *run,
     if (shb < -0.5f) shb = -0.5f;
     float phase_env = ((float)bb + 0.5f + shb) / BINS * P;    // env samples
     if (phase_env < 0) phase_env += P;
-    uint32_t grid = (uint32_t)(phase_env * BPM_HOP);           // audio frames
-
+    // a flux peak at hop i means the level rose INSIDE hop i, so the onset sits
+    // half a hop past the hop's start on average (the old grid was that much early)
+    double grid_d = ((double)phase_env + 0.5) * BPM_HOP;       // audio frames
     heap_caps_free(env);
+
+    // 5) REFINE the grid against the audio. The envelope's hops are 5.8 ms, so
+    // the anchor above is good to a few ms at best (measured 0.1 .. 5.3 ms early
+    // on click tracks). Go back to the file: around up to 48 predicted beats
+    // spread over the track, take the level in 16-frame steps and fold the RISES
+    // on top of each other. Where they pile up is the attack, to ~0.2 ms.
+    {
+        #define RF_HOP  16
+        #define RF_HALF 768                       // look +/-17 ms around the prediction
+        #define RF_N    (2 * RF_HALF / RF_HOP)
+        double beat_fr = 60.0 * 44100.0 / (double)bpm;
+        // two piles, the first and the second half of the track: where each one
+        // peaks also says how far the TEMPO is out (the autocorrelation leaves
+        // 5-20 ppm, which is 1-5 ms of smear across a five-minute fold)
+        float racc[2][RF_N];
+        double ksum[2] = {0, 0};
+        int kcnt[2] = {0, 0};
+        memset(racc, 0, sizeof(racc));
+        uint32_t nbeats = (beat_fr > 1.0) ? (uint32_t)(((double)sfa.frames - grid_d) / beat_fr) : 0;
+        uint32_t stride = nbeats / 48 ? nbeats / 48 : 1;
+        int used = 0;
+        for (uint32_t k = 1; k < nbeats && used < 48; k += stride) {
+            if (!wait_idle(&ctx)) { AN_CLOSE(); return -2; }
+            double c = grid_d + (double)k * beat_fr;
+            if (c < RF_HALF + RF_HOP || c + RF_HALF >= (double)sfa.frames) continue;
+            uint32_t st = (uint32_t)(c + 0.5) - RF_HALF - RF_HOP;   // one extra step for the first rise
+            sd_lock_take();
+            f_lseek(f, (FSIZE_t)sf_seek_pos(&sfa, st));
+            size_t got = sampfile_read_f(f, &sfa, chunk, 2 * RF_HALF + RF_HOP);
+            sd_lock_give();
+            if (got < 2 * RF_HALF + RF_HOP) continue;
+            int32_t prev = 0;
+            for (int j = 0; j <= RF_N; j++) {
+                int32_t a = 0;
+                const int16_t *q = chunk + j * RF_HOP * 2;
+                for (int i = 0; i < RF_HOP * 2; i++) a += abs((int)q[i]);
+                if (j > 0 && a > prev) racc[k >= nbeats / 2][j - 1] += (float)(a - prev);
+                prev = a;
+            }
+            ksum[k >= nbeats / 2] += (double)k; kcnt[k >= nbeats / 2]++;
+            used++;
+            vTaskDelay(1);
+        }
+        // each pile's peak, to a fraction of a step (parabola through the top)
+        double off[2] = {0, 0};
+        bool clear[2] = {false, false};
+        for (int h = 0; h < 2; h++) {
+            int best = 0;
+            float tot = 0;
+            for (int j = 0; j < RF_N; j++) { tot += racc[h][j]; if (racc[h][j] > racc[h][best]) best = j; }
+            // only a CLEAR pile-up counts (a pad or a swung hat has none)
+            if (kcnt[h] < 4 || tot <= 0 || racc[h][best] <= 4.0f * tot / RF_N) continue;
+            double sh = 0;
+            if (best > 0 && best < RF_N - 1) {
+                double a0 = racc[h][best - 1], a1 = racc[h][best], a2 = racc[h][best + 1];
+                double dn = a0 - 2 * a1 + a2;
+                if (dn != 0) sh = 0.5 * (a0 - a2) / dn;
+                if (sh > 0.5) sh = 0.5;
+                if (sh < -0.5) sh = -0.5;
+            }
+            off[h] = ((double)best + sh) * RF_HOP - RF_HALF;   // the step the level rose in
+            clear[h] = true;
+        }
+        if (clear[0] && clear[1]) {
+            double k0 = ksum[0] / kcnt[0], k1 = ksum[1] / kcnt[1];
+            double nb = beat_fr + (off[1] - off[0]) / (k1 - k0);     // frames per beat, corrected
+            // the anchor is the first pile's beat, walked back to the start on the NEW beat
+            double g = grid_d + k0 * beat_fr + off[0] - k0 * nb;
+            if (nb > 1.0 && fabs(nb / beat_fr - 1.0) < 2e-4) {       // a trim, never a different tempo
+                beat_fr = nb;
+                bpm = (float)(60.0 * 44100.0 / nb);
+                grid_d = g;
+            } else grid_d += 0.5 * (off[0] + off[1]);
+        } else if (clear[0] || clear[1]) grid_d += clear[0] ? off[0] : off[1];
+        while (grid_d < 0) grid_d += beat_fr;
+        while (grid_d >= beat_fr) grid_d -= beat_fr;
+    }
+    AN_CLOSE();
+    uint32_t grid = (uint32_t)(grid_d + 0.5);
     if (progress) *progress = 100;
     out->bpm = bpm;
     out->grid = grid;

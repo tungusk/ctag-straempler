@@ -54,7 +54,11 @@ enum { DD_KNOB_CTX = 0, DD_KNOB_FIXED = 1 };   // contextual knobs / the explici
 // the better default and contextual is the legacy option.
 enum { DDM_FILT = 0, DDM_XFADE, DDM_LWIN_A, DDM_LLEN_A, DDM_LWIN_B, DDM_LLEN_B, DDM_N };
 extern const char *const dd_mtx_labels[DDM_N];
+extern const char *const dd_mtx_labels1[4];
 // dest index for deck i's window / length
+// ONE-DECK mode ("Deck") uses the first four slots, and slot 1 is its SPEED knob
+#define DDM_SPEED DDM_XFADE
+#define DDM_N1    4
 #define DDM_LWIN(i) (((i) & 1) ? DDM_LWIN_B : DDM_LWIN_A)
 #define DDM_LLEN(i) (((i) & 1) ? DDM_LLEN_B : DDM_LLEN_A)
 
@@ -91,6 +95,8 @@ typedef struct {
     // grid + sync (sidecar stamp; no analysis in this machine)
     volatile float track_bpm;      // 0 = unstamped -> free-run "no grid"
     volatile uint32_t grid_offset;
+    float bpm_raw;                 // sidecar/analysis bpm before feel
+    volatile float feel;           // per-TRACK x0.5 / x1 / x2 (sidecar "feel")
 
     // quantized transport: armed ops fire on the next bar boundary
     volatile bool arm_start;       // start/restart from the cue
@@ -118,6 +124,10 @@ typedef struct {
     // Truncating the read-ahead instead starved the ring — and a starve freezes
     // the cursor while the clock runs on, which is a PHASE SLIP, not a dropout.
     volatile uint32_t rm_start, rm_len, rm_p0, rm_at;   // rm_at 0 = none
+    uint32_t engage_ff;            // file frame the loop was engaged at
+    volatile bool snap;            // step onto the beat when a seek's refill is done
+    uint32_t loop_anchor;          // playback count at which the window START played at engage
+    volatile uint32_t loop_adv;    // frames played since (the catch-up release)
 
     // PLL (deck math, per deck, against the shared clock)
     volatile float phase_offset;   // the LOCK POINT — moved by the both-trig
@@ -142,6 +152,18 @@ typedef struct {
 typedef struct {
     dd_deck_t d[2];
     volatile int focus;            // encoder lane focus (0 = A, 1 = B)
+    // ONE ENGINE, TWO MACHINES (merge 2026-12-19): "Deck" runs it with one
+    // deck, "DoubleDecker" with two. One-deck mode has no fader, so that knob
+    // is SPEED, and the encoder scrubs/nudges instead of picking a deck.
+    int ndecks;                    // 1 or 2, fixed from start() to stop()
+    volatile bool sync;            // follow the clock (off = free speed, one deck)
+    volatile bool tloop;           // the track wraps at its last whole beat
+    volatile bool auto_an;         // analyse an unstamped track on load
+    volatile bool loop_freeze;     // loop release: stay (true) / catch up (false)
+    volatile int  pitch_cv;        // one-deck speed knob, 0..4095
+    volatile float speed_mult;     // x0.5 / x1 / x2 while synced (UI)
+    volatile int  an_last;         // last analysis: 0 none, 1 done, 2 failed
+    volatile float an_bpm;         // ... and what it found
 
     // shared conditioned clock (the whole point of this machine)
     // clock: the CORE clock (clock_core(), clock.h) — source / ppq are
@@ -234,4 +256,8 @@ int  dualdeck_load_track(int deck, const char *name);
 void dualdeck_arm_start(int deck);
 void dualdeck_arm_stop(int deck);
 void dualdeck_loop_toggle(int deck);   // TR2 grammar; safe from UI too
-void dualdeck_resync(int deck);        // BOTH-TRIG gesture: the beat lands NOW
+void dualdeck_resync(int deck);
+void dualdeck_seek_beats(int deck, int beats);   // scrub on the grid
+void dualdeck_set_feel(int deck, float f);       // x0.5/1/2 + sidecar (UI task)
+void dualdeck_analyze(int deck);                 // manual re-analysis, stopped deck only
+#define DD_NUDGE_STEP 0.01f   // phase nudge per detent (~1.25 ms at 4 PPQN, 120 bpm)        // BOTH-TRIG gesture: the beat lands NOW

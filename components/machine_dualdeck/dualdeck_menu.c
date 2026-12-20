@@ -25,6 +25,7 @@
 #include "clock_ui.h"
 
 static const color_t COL_ARM  = {230, 170, 0};
+static int s_load_ret;
 static const color_t WF_GREY  = {125, 125, 135};
 
 
@@ -284,7 +285,7 @@ static void v_hdr(int i, bool full){
     Font f = cfont;
     TFT_setFont(DEJAVU24_FONT, NULL);
     int nfh = TFT_getfontheight();
-    char num[4];
+    char num[12];
     snprintf(num, sizeof(num), "%d", i + 1);
     int numw = TFT_getStringWidth(num);
     int boxw = numw + 12, boxh = nfh + 4;
@@ -442,7 +443,7 @@ static void live_full_redraw(void){
     TFT_resetclipwin();
     TFT_fillScreen(TFT_BLACK);
     _bg = TFT_BLACK; _fg = TFT_WHITE;
-    TFT_print("DoubleDecker", 6, 4);
+    TFT_print(dd.ndecks == 1 ? "Deck" : "DoubleDecker", 6, 4);
     s_last_dbpm = -1;
     s_last_focus = -1;
     s_last_xfx = -1;
@@ -456,12 +457,12 @@ static void live_full_redraw(void){
     }
     s_skip_clear = true;                 // the screen is already black
     draw_big_bpm();
-    for (int i = 0; i < 2; i++){
+    for (int i = 0; i < dd.ndecks; i++){
         if (dd.layout == DD_LAY_V){ v_hdr(i, true); v_bar(i); }
         else h_panel(i, true);
     }
     s_last_focus = dd.focus;
-    draw_xfade(true);
+    if (dd.ndecks == 2) draw_xfade(true);
     s_skip_clear = false;
     _bg = TFT_BLACK; _fg = (color_t){90, 90, 90};
     TFT_setFont(DEF_SMALL_FONT, NULL);
@@ -469,7 +470,9 @@ static void live_full_redraw(void){
         // The hint tells you what the knobs mean in THIS context — the whole point of
         // contextual mode is that it changes, so a static legend would be a lie.
         char h[128];   // sized generously: a truncating snprintf is a stack smash
-        if (dd.knob_mode == DD_KNOB_CTX && dd.d[dd.focus].loop_active)
+        if (dd.ndecks == 1)
+            snprintf(h, sizeof(h), "turn:scrub/nudge  press:load  hold:setup");
+        else if (dd.knob_mode == DD_KNOB_CTX && dd.d[dd.focus].loop_active)
             snprintf(h, sizeof(h), "turn:focus  press:load  hold:setup   deck %d LOOP: CV6 window  CV7 %s",
                      dd.focus + 1, dd.fader_lock ? "(fader locked)" : "length");
         else
@@ -481,12 +484,12 @@ static void live_full_redraw(void){
 
 static void live_tick(void){
     draw_big_bpm();
-    for (int i = 0; i < 2; i++){
+    for (int i = 0; i < dd.ndecks; i++){
         if (dd.layout == DD_LAY_V){ v_hdr(i, false); v_bar(i); }
         else h_panel(i, false);
     }
     s_last_focus = dd.focus;
-    draw_xfade(false);
+    if (dd.ndecks == 2) draw_xfade(false);
 }
 
 static int dd_live_handler(int it_id, int event, void *ev_data){
@@ -510,12 +513,22 @@ static int dd_live_handler(int it_id, int event, void *ev_data){
                          (int)(dd.xf * 100),
                          (unsigned long)(clock_core()->clk.period / 44),
                          (int)clock_core()->clk.locked);
-                audio_status_set_voices("doubledecker", dbg);
+                audio_status_set_voices(dd.ndecks == 1 ? "deck" : "doubledecker", dbg);
             }
             break;
         }
         case EV_FWD:
         case EV_BWD:
+            if (dd.ndecks == 1){
+                // one deck: no focus to move. Locked + synced = fine phase nudge,
+                // otherwise a one-bar scrub (the old Deck's encoder)
+                int dir = (event == EV_FWD) ? 1 : -1;
+                if (clock_core()->clk.locked && dd.sync){
+                    float po = dd.d[0].phase_offset - dir * DD_NUDGE_STEP;
+                    dd.d[0].phase_offset = po;
+                } else dualdeck_seek_beats(0, dir * 4);
+                break;
+            }
             dd.focus = 1 - dd.focus;
             live_full_redraw();      // focus lives in the frame/accent: repaint
             break;
@@ -523,6 +536,7 @@ static int dd_live_handler(int it_id, int event, void *ev_data){
             // no reloading a track onto a PLAYING deck (Arlo) — the press is a
             // no-op while it plays, freeing the gesture for a future use
             if (dd.d[dd.focus].playing) break;
+            s_load_ret = M_DD_LIVE;
             return M_DD_LOAD;
         case EV_LONG_PRESS:
             return M_DD_SETUP;
@@ -535,72 +549,123 @@ static int dd_live_handler(int it_id, int event, void *ev_data){
 static int dd_load_handler(int it_id, int event, void *ev_data){
     if (event == EV_ENTERED_MENU){
         char t[32];
-        snprintf(t, sizeof(t), "Load -> deck %d", dd.focus + 1);
+        if (dd.ndecks == 1) snprintf(t, sizeof(t), "Load track");
+        else snprintf(t, sizeof(t), "Load -> deck %d", dd.focus + 1);
         sample_browser_enter(true, t, dd.d[dd.focus].track);
         return 0;
     }
     int r = sample_browser_event(event);
-    if (r == 1){ dualdeck_load_track(dd.focus, (char*)sample_browser_selected()); return M_DD_LIVE; }
-    if (r == 2) return M_DD_LIVE;
+    if (r == 1){ dualdeck_load_track(dd.focus, (char*)sample_browser_selected()); return s_load_ret; }
+    if (r == 2) return s_load_ret;
     return 0;
 }
 
 // ---- Setup (shared setup-menu framework) ----
 // TOGGLE = small cycle-on-press option set; RANGE = press [ ] edit + turn (the
 // wide Clock Src CV list + the ppb list); ACTION = press opens a sub-page.
-#define DD_ROW_KNOBS 5
-#define DD_ROW_FLOCK 6
-#define DD_ROW_CVMAP 7                                     // opens its own page
-static const setup_item_t dd_setup_items[] = {
-    {"Clock Src",  ST_RANGE},    // 0  CV1..8 + AUDIO
-    {"Clock",      ST_RANGE},    // 1  pulses per beat
-    {"Takeover",   ST_TOGGLE},   // 2  off / cut / N beats
-    {"Loop Len",   ST_TOGGLE},   // 3  quarter-beat ladder
-    {"Layout",     ST_TOGGLE},   // 4  stacked / side by side
-    {"Knobs",      ST_TOGGLE},   // 5  contextual / fixed  (DD_ROW_KNOBS)
-    {"Fader Lock", ST_TOGGLE},   // 6  on / off            (DD_ROW_FLOCK)
-    {"CV Matrix",  ST_ACTION},   // 7  sub-page            (DD_ROW_CVMAP)
+// ONE row table, TWO row lists: the merged engine shows each machine the rows
+// that mean something to it. Row ids, not positions, so a list can be reordered.
+enum { R_TRACK, R_SYNC, R_CLKSRC, R_CLK, R_TAKE, R_LLEN, R_LREL, R_TLOOP, R_LAYOUT,
+       R_KNOBS, R_FLOCK, R_FEEL_A, R_FEEL_B, R_BPM, R_GRID, R_ANALYZE, R_AUTOBPM,
+       R_CVMAP, R_N };
+static const setup_item_t k_row[R_N] = {
+    [R_TRACK]   = {"Track",        ST_ACTION},
+    [R_SYNC]    = {"Sync",         ST_TOGGLE},
+    [R_CLKSRC]  = {"Clock Src",    ST_RANGE},
+    [R_CLK]     = {"Clock",        ST_RANGE},
+    [R_TAKE]    = {"Takeover",     ST_TOGGLE},
+    [R_LLEN]    = {"Loop Len",     ST_TOGGLE},
+    [R_LREL]    = {"Loop Release", ST_TOGGLE},
+    [R_TLOOP]   = {"Track Loop",   ST_TOGGLE},
+    [R_LAYOUT]  = {"Layout",       ST_TOGGLE},
+    [R_KNOBS]   = {"Knobs",        ST_TOGGLE},
+    [R_FLOCK]   = {"Fader Lock",   ST_TOGGLE},
+    [R_FEEL_A]  = {"Feel 1",       ST_TOGGLE},
+    [R_FEEL_B]  = {"Feel 2",       ST_TOGGLE},
+    [R_BPM]     = {"BPM",          ST_RANGE},
+    [R_GRID]    = {"Grid Nudge",   ST_RANGE},
+    [R_ANALYZE] = {"Analyze",      ST_ACTION},
+    [R_AUTOBPM] = {"Auto BPM",     ST_TOGGLE},
+    [R_CVMAP]   = {"CV Matrix",    ST_ACTION},
 };
-#define DD_SETUP_N ((int)(sizeof(dd_setup_items) / sizeof(dd_setup_items[0])))
+static const uint8_t k_rows1[] = { R_TRACK, R_SYNC, R_CLKSRC, R_CLK, R_LLEN, R_LREL, R_TLOOP,
+                                   R_FEEL_A, R_BPM, R_GRID, R_ANALYZE, R_AUTOBPM, R_CVMAP };
+static const uint8_t k_rows2[] = { R_CLKSRC, R_CLK, R_TAKE, R_LLEN, R_LREL, R_TLOOP, R_LAYOUT,
+                                   R_KNOBS, R_FLOCK, R_FEEL_A, R_FEEL_B, R_BPM, R_GRID,
+                                   R_ANALYZE, R_AUTOBPM, R_CVMAP };
+static setup_item_t s_items[R_N];
+static const uint8_t *s_rows = k_rows2;
+static int s_ui_nd = 2;                 // which machine's pages are registered
+
+static const char *feel_str(float f){ return f == 0.5f ? "x0.5" : f == 2.0f ? "x2" : "x1"; }
 
 static void setup_value_str(int i, char *v, size_t n){
-    switch(i){
-        case 0: snprintf(v, n, "%s", clock_source_name(clock_core_src())); break;   // core clock
-        case 1: snprintf(v, n, "%s", clock_ui_ppq_name()); break;
-        case 2:                          // -1 = the fader never moves itself
+    dd_deck_t *fv = &dd.d[dd.focus & 1];
+    // BPM / Grid / Analyze act on the SELECTED deck; with two, say which
+    const char *pf = (s_ui_nd == 2) ? (dd.focus ? "2: " : "1: ") : "";
+    switch(s_rows[i]){
+        case R_TRACK: snprintf(v, n, "%s", dd.d[0].track[0] ? dd.d[0].track : "(none)"); break;
+        case R_SYNC:  snprintf(v, n, "%s", dd.sync ? "ON" : "OFF"); break;
+        case R_CLKSRC: snprintf(v, n, "%s", clock_source_name(clock_core_src())); break;   // core clock
+        case R_CLK: snprintf(v, n, "%s", clock_ui_ppq_name()); break;
+        case R_TAKE:                     // -1 = the fader never moves itself
             if (dd.fade_beats < 0) snprintf(v, n, "off");
             else if (dd.fade_beats == 0) snprintf(v, n, "cut");
             else snprintf(v, n, "%d beats", dd.fade_beats);
             break;
-        case 3: {                       // QUARTER-beats: 1/4 .. 256
+        case R_LLEN: {                  // QUARTER-beats: 1/4 .. 256
             char b[8];
             dd_fmt_beats(dd.loop_len_beats, b, sizeof(b));
             snprintf(v, n, "%s beat%s", b, dd.loop_len_beats == 4 ? "" : "s");
             break;
         }
-        case 4: snprintf(v, n, "%s", dd.layout == DD_LAY_V ? "stacked" : "side by side"); break;
-        case DD_ROW_KNOBS:
+        case R_LREL: snprintf(v, n, "%s", dd.loop_freeze ? "stays" : "catches up"); break;
+        case R_TLOOP: snprintf(v, n, "%s", dd.tloop ? "ON" : "OFF"); break;
+        case R_LAYOUT: snprintf(v, n, "%s", dd.layout == DD_LAY_V ? "stacked" : "side by side"); break;
+        case R_KNOBS:
             snprintf(v, n, "%s", dd.knob_mode == DD_KNOB_CTX ? "contextual" : "fixed");
             break;
-        case DD_ROW_FLOCK:
-            snprintf(v, n, "%s", dd.fader_lock ? "on" : "off");
+        case R_FLOCK: snprintf(v, n, "%s", dd.fader_lock ? "on" : "off"); break;
+        case R_FEEL_A: snprintf(v, n, "%s", feel_str(dd.d[0].feel)); break;
+        case R_FEEL_B: snprintf(v, n, "%s", feel_str(dd.d[1].feel)); break;
+        case R_BPM:
+            if (fv->track_bpm > 0) snprintf(v, n, "%s%.1f", pf, fv->track_bpm);
+            else snprintf(v, n, "%s?", pf);
             break;
-        case DD_ROW_CVMAP:      // contextual mode overrides the map it would show
-            snprintf(v, n, "%s", dd.knob_mode == DD_KNOB_CTX ? "(overridden)" : "...");
+        case R_GRID: snprintf(v, n, "%s%lums", pf, (unsigned long)(fv->grid_offset * 1000 / DD_RATE)); break;
+        case R_ANALYZE:
+            if (dd.an_running) snprintf(v, n, "%d: %d%%", dd.an_deck + 1, dd.an_progress);
+            else if (!fv->track[0]) snprintf(v, n, "no track");
+            else if (fv->playing) snprintf(v, n, "stop first");
+            else if (dd.an_last == 1) snprintf(v, n, "%.1f bpm", dd.an_bpm);
+            else if (dd.an_last == 2) snprintf(v, n, "FAILED");
+            else snprintf(v, n, "%spress", pf);
+            break;
+        case R_AUTOBPM: snprintf(v, n, "%s", dd.auto_an ? "ON" : "OFF"); break;
+        case R_CVMAP:      // contextual mode overrides the map it would show
+            snprintf(v, n, "%s", (s_ui_nd == 2 && dd.knob_mode == DD_KNOB_CTX) ? "(overridden)" : "...");
             break;
         default: v[0] = 0;
     }
 }
 
+static void feel_step(int d, int dir){
+    float f = dd.d[d].feel;
+    f = (dir > 0) ? (f == 0.5f ? 1.0f : 2.0f) : (f == 2.0f ? 1.0f : 0.5f);
+    dualdeck_set_feel(d, f);
+}
+
 static void setup_adj(int i, int dir){
-    switch(i){
-        case 0:
+    dd_deck_t *fv = &dd.d[dd.focus & 1];
+    switch(s_rows[i]){
+        case R_SYNC: dd.sync = !dd.sync; break;
+        case R_CLKSRC:
             clock_ui_cycle_src(dir);   // the CORE clock's source (write-through, wakes the ear on AUDIO)
             break;
-        case 1:
+        case R_CLK:
             clock_ui_cycle_ppq(dir);   // core clock pulses-per-beat
             break;
-        case 2: {
+        case R_TAKE: {
             static const int steps[5] = {-1, 0, 1, 4, 8};   // off, cut, N beats
             int k = 0;
             for (int s = 0; s < 5; s++) if (steps[s] == dd.fade_beats) k = s;
@@ -608,16 +673,7 @@ static void setup_adj(int i, int dir){
             dd.fade_beats = steps[k];
             break;
         }
-        case 4:
-            dd.layout = (dd.layout == DD_LAY_V) ? DD_LAY_H : DD_LAY_V;
-            break;
-        case DD_ROW_KNOBS:
-            dd.knob_mode = (dd.knob_mode == DD_KNOB_CTX) ? DD_KNOB_FIXED : DD_KNOB_CTX;
-            break;
-        case DD_ROW_FLOCK:
-            dd.fader_lock = !dd.fader_lock;
-            break;
-        case 3: {
+        case R_LLEN: {
             int k = 4;                      // default 1 beat (4 quarters)
             for (int s = 0; s < DD_LOOP_STEPS; s++)
                 if (dd_loop_q[s] == dd.loop_len_beats) k = s;
@@ -625,17 +681,50 @@ static void setup_adj(int i, int dir){
             dd.loop_len_beats = dd_loop_q[k];   // next engage uses it
             break;
         }
+        case R_LREL: dd.loop_freeze = !dd.loop_freeze; break;
+        case R_TLOOP: dd.tloop = !dd.tloop; break;
+        case R_LAYOUT:
+            dd.layout = (dd.layout == DD_LAY_V) ? DD_LAY_H : DD_LAY_V;
+            break;
+        case R_KNOBS:
+            dd.knob_mode = (dd.knob_mode == DD_KNOB_CTX) ? DD_KNOB_FIXED : DD_KNOB_CTX;
+            break;
+        case R_FLOCK: dd.fader_lock = !dd.fader_lock; break;
+        case R_FEEL_A: feel_step(0, dir); break;
+        case R_FEEL_B: feel_step(1, dir); break;
+        case R_BPM: {
+            if (!fv->track[0]) break;
+            float b = fv->track_bpm > 0 ? fv->track_bpm : 120.0f;
+            b += dir * 0.5f;
+            if (b < 40) b = 40;
+            if (b > 240) b = 240;
+            fv->track_bpm = b;
+            fv->bpm_raw = b / (fv->feel > 0 ? fv->feel : 1.0f);
+            break;
+        }
+        case R_GRID: {
+            int32_t g = (int32_t)fv->grid_offset + dir * (DD_RATE / 100);   // +/-10 ms
+            if (g < 0) g = 0;
+            fv->grid_offset = (uint32_t)g;
+            break;
+        }
+        case R_AUTOBPM: dd.auto_an = !dd.auto_an; break;
+        default: break;
     }
 }
 
 static int dd_setup_action(int i){
-    if (i == DD_ROW_CVMAP) return M_DD_CV;                 // its own page (drums idiom)
-    return 0;
+    switch(s_rows[i]){
+        case R_TRACK:   s_load_ret = M_DD_SETUP; return M_DD_LOAD;
+        case R_ANALYZE: dualdeck_analyze(dd.focus); return 0;      // fire, stay
+        case R_CVMAP:   return M_DD_CV;                            // its own page (drums idiom)
+        default: return 0;
+    }
 }
 
 static setup_menu_t dd_setup = {
-    .items       = dd_setup_items,
-    .n           = DD_SETUP_N,
+    .items       = s_items,
+    .n           = (int)sizeof(k_rows2),
     .title       = "DoubleDecker Setup",
     .aff_label   = "Machine",
     .aff_target  = M_MORE,
@@ -659,12 +748,20 @@ static int dd_setup_handler(int it_id, int event, void *ev_data){
 static int dd_cv_handler(int it_id, int event, void *ev_data)
 {
     (void)it_id; (void)ev_data;
-    return cvmtx_menu_event(&dd.mtx, event, "DoubleDecker CV Matrix",
+    return cvmtx_menu_event(&dd.mtx, event, s_ui_nd == 1 ? "Deck CV Matrix" : "DoubleDecker CV Matrix",
                             M_DD_SETUP, M_DD_LIVE);
 }
 
-static void dd_register_pages(void *menusys){
+static void dd_register_n(void *menusys, int nd){
     menusys_t *_ms = (menusys_t *)menusys;
+    // the row list for THIS machine (pages are rebuilt on every machine switch)
+    s_ui_nd = nd;
+    s_rows = (nd == 1) ? k_rows1 : k_rows2;
+    dd_setup.n = (nd == 1) ? (int)sizeof(k_rows1) : (int)sizeof(k_rows2);
+    dd_setup.title = (nd == 1) ? "Deck Setup" : "DoubleDecker Setup";
+    for (int k = 0; k < dd_setup.n; k++) s_items[k] = k_row[s_rows[k]];
+    if (nd == 1) for (int k = 0; k < dd_setup.n; k++) if (s_rows[k] == R_FEEL_A) s_items[k].label = "Feel";
+    s_load_ret = M_DD_LIVE;
     menusys_new_item(_ms, M_DD_LIVE);
     menusys_item_set_default_cb(_ms, M_DD_LIVE, dd_live_handler);
     menusys_new_item(_ms, M_DD_SETUP);
@@ -677,6 +774,19 @@ static void dd_register_pages(void *menusys){
 
 static const char *const dd_main_items[] = {"Live", "Setup"};
 static const int dd_main_targets[] = {M_DD_LIVE, M_DD_SETUP};
+
+static void dd_register_pages(void *menusys){ dd_register_n(menusys, 2); }
+static void deck1_register_pages(void *menusys){ dd_register_n(menusys, 1); }
+
+const machine_ui_t deck1_menu_ui = {
+    .main_items = dd_main_items,
+    .main_targets = dd_main_targets,
+    .n_main = 2,
+    .register_pages = deck1_register_pages,
+    .boot_target = M_DD_LIVE,
+    .setup = &dd_setup,
+    .caps = MC_CLOCK | MC_MATRIX,
+};
 
 const machine_ui_t dualdeck_menu_ui = {
     .main_items = dd_main_items,

@@ -6,7 +6,6 @@
 #include "machine_glitch.h"
 #include "machine_drumsampler.h"
 #include "machine_freesound.h"
-#include "machine_deck.h"
 #include "machine_dualdeck.h"
 #include "machine_tracker.h"
 #include "machine_radio.h"
@@ -37,7 +36,7 @@ const machine_t *const machine_registry[] = {
     &machine_granular,
     &machine_glitch,
     &machine_drumsampler,
-    &machine_deck,
+    &machine_deck,         // "Deck" — the DoubleDecker engine with one deck (merged 2026-12-19)
     &machine_dualdeck,     // "DoubleDecker" — clock-locked track blender
     &machine_tracker,
     &machine_freesound,

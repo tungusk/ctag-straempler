@@ -7,7 +7,7 @@ cmake_minimum_required(VERSION 3.13)
 # Guarded so tools/proof_build.sh, which passes its own -DEXCLUDE_COMPONENTS,
 # still overrides this for the stub-only proof build.
 if(NOT DEFINED EXCLUDE_COMPONENTS)
-    set(EXCLUDE_COMPONENTS machine_sampler2)
+    set(EXCLUDE_COMPONENTS machine_sampler2 machine_deck)
 endif()
 
 # pull in idf specific items, config vars etc.
