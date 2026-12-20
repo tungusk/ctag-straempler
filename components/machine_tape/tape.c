@@ -501,6 +501,63 @@ static void tape_begin_fresh(void)
 // pushing ours as well would double that file the same way the core's line-in
 // push used to double a card take (machine_t.feeds_recorder, 2026-10-06).
 static bool s_card_take = false;
+// ---- state that used to be function statics --------------------------------
+// Knob hysteresis, filter caches, de-click memories: one struct, so tape_start
+// can put ALL of it back to its first-boot values (as function statics they
+// survived a machine switch and Tape came back with the last session's).
+// A field is k<line it was declared on>_<its old name>.
+static struct tp_rt {
+    int k528_was_hp;
+    float k531_pd;
+    float k531_pr;
+    float k531_pc;
+    float k531_pq;
+    float k553_to;
+    bool k553_hp_was;
+    int k724_widx;
+    int k724_wcand;
+    int k724_wcnt;
+    int k724_ocell;
+    bool k725_s_wlive;
+    float k726_ksm;
+    long k727_anchor;
+    float k755_pstep;
+    int k808_lcell;
+    int k808_lcand;
+    int k808_lcnt;
+    bool k809_s_lset;
+    long k810_plen;
+    double k863_shadow;
+    int8_t k1080_step;
+    cvmed_t k1136_med[8];
+    uint32_t k1269_mp;
+    float k1269_ml;
+    float k1269_mr;
+    tp_dk_t k1310_dm;
+    tp_dk_t k1310_dmr;
+    uint32_t k1310_mlp;
+    bool k1310_mwas;
+    bool k1345_was;
+    float k1345_wl;
+    float k1345_wr;
+    float k1437_s_lvl;
+} rt;
+static void tape_rt_reset(void)
+{
+    memset(&rt, 0, sizeof(rt));
+    rt.k531_pd = -9.0f;
+    rt.k531_pr = -9.0f;
+    rt.k553_to = -1.0f;
+    rt.k724_widx = -1;
+    rt.k724_wcand = 9999;
+    rt.k724_ocell = -1;
+    rt.k726_ksm = 0.5f;
+    rt.k755_pstep = 0.0f;
+    rt.k808_lcand = 9999;
+    rt.k1269_mp = 0xFFFFFFFFu;
+    rt.k1437_s_lvl = -1.0f;
+}
+
 // THE FILTER SITS ON THE OUTPUT (2026-12-16). It was part of the input preamp,
 // printed to tape and bypassed on playback, so its knob did nothing to a playing
 // loop. Now it shapes what is heard (playback, monitor, an overdub's monitor)
@@ -525,35 +582,35 @@ static inline float tp_flt_out(svf_t *sv, float x, float coef, float q)
 // down from 16 kHz to 30 Hz, right of it a high-pass goes up from 20 Hz to 8 kHz.
 static void tp_flt_plan(float *coef, float *q)
 {
-    static int was_hp = 0;
+    
     // the powf, the tan inside svf_coef and the damping are worked out only when
     // the knob, its CV or the resonance moved: a resting filter costs none of them
-    static float pd = -9.0f, pr = -9.0f, pc, pq;
+    
     const float dz = 0.08f;
     float d = tp_clampf((tp.dj_k - 0.5f) * 2.0f + tp.mx_cut, -1.0f, 1.0f);
-    if (d != pd || tp.res01 != pr) {
+    if (d != rt.k531_pd || tp.res01 != rt.k531_pr) {
         float fc;
         s_fdry = false;
         if (d > dz) {
             // coming in from the open centre the high-pass starts from rest, so
             // its first output is the signal itself
-            if (!was_hp) { svf_reset(&tp.flt); svf_reset(&tp.flt_r); }
-            was_hp = 1; s_fhp = true;
+            if (!rt.k528_was_hp) { svf_reset(&tp.flt); svf_reset(&tp.flt_r); }
+            rt.k528_was_hp = 1; s_fhp = true;
             fc = 20.0f * powf(400.0f, (d - dz) / (1.0f - dz));
         } else {
-            was_hp = 0; s_fhp = false;
+            rt.k528_was_hp = 0; s_fhp = false;
             if (d < -dz) fc = 16000.0f * powf(30.0f / 16000.0f, (-d - dz) / (1.0f - dz));
             else { fc = 16000.0f; s_fdry = true; }   // kept running, so the low-pass is ready when the knob leaves the centre
         }
-        pc = svf_coef(fc, TP_RATE, 1.0f);
-        pq = svf_damp(tp.res01, 0.6f, 2.0f);
-        pd = d; pr = tp.res01;
+        rt.k531_pc = svf_coef(fc, TP_RATE, 1.0f);
+        rt.k531_pq = svf_damp(tp.res01, 0.6f, 2.0f);
+        rt.k531_pd = d; rt.k531_pr = tp.res01;
     }
-    *coef = pc; *q = pq;
-    { static float to = -1.0f; static bool hp_was;
-      s_fc = (to < 0.0f || hp_was != s_fhp) ? *coef : to;      // (a change of side starts from rest: no ramp across it)
+    *coef = rt.k531_pc; *q = rt.k531_pq;
+    {  
+      s_fc = (rt.k553_to < 0.0f || rt.k553_hp_was != s_fhp) ? *coef : rt.k553_to;      // (a change of side starts from rest: no ramp across it)
       s_fc_d = (*coef - s_fc) * (1.0f / (float)(MACHINE_BLOCK / 2));
-      to = *coef; hp_was = s_fhp; }
+      rt.k553_to = *coef; rt.k553_hp_was = s_fhp; }
     if (!(fabsf(tp.flt.lp) < 1e9f) || !(fabsf(tp.flt.bp) < 1e9f)) svf_reset(&tp.flt);
     if (!(fabsf(tp.flt_r.lp) < 1e9f) || !(fabsf(tp.flt_r.bp) < 1e9f)) svf_reset(&tp.flt_r);
 }
@@ -721,10 +778,10 @@ static void tp_scrub_step(const tp_ctl_t *c)
         // end, in steps of whole beats sized so the knob never has more than 64
         // places (a 68-beat take moves in 2-beat steps). The steps sit on the
         // loop's own beats. An offset source adds whole steps on top.
-        static int widx = -1, wcand = 9999, wcnt = 0, ocell = -1;   // widx is SIGNED now: steps from home
-        static bool s_wlive = false;
-        static float ksm = 0.5f;
-        static long anchor = 0;                         // Scrub Step "loop": where the steps have walked to
+           // widx is SIGNED now: steps from home
+        
+        
+                                 // Scrub Step "loop": where the steps have walked to
         if (grid) {
             uint32_t unit = (uint32_t)lrintf(tp.tape_bf);
             uint32_t step = quant_grid_step(tp.len, unit, 64);
@@ -746,44 +803,44 @@ static void tp_scrub_step(const tp_ctl_t *c)
             int nb = (int)((float)tp.len / stepf);
             if (nb < 1) nb = 1;
             long mov = 0;
-            if (win_live && (s_wlive || qgate)) {                // (the first move waits for Loop Change too)
+            if (win_live && (rt.k725_s_wlive || qgate)) {                // (the first move waits for Loop Change too)
                 // a few blocks of smoothing ahead of the bins. The first move starts AT
                 // the knob: until then win_k was never written (the knob was not live),
                 // so the smoothing began from whatever was on the stack
-                if (!s_wlive) ksm = win_k; else ksm += (win_k - ksm) * 0.25f;
+                if (!rt.k725_s_wlive) rt.k726_ksm = win_k; else rt.k726_ksm += (win_k - rt.k726_ksm) * 0.25f;
                 // (walking: a new step size re-deals the knob's places WITHOUT moving the loop)
-                static float pstep = 0.0f;
-                const bool redeal = s_wlive && walk && stepf != pstep;
-                pstep = stepf;
-                int ni = quant_cell(ksm * ((float)nb - 0.02f) - 0.49f + 4096.5f, (s_wlive && !redeal) ? widx + 4096 : -1, quant_hyst12(nb, 10, 40)) - 4096;
-                if (redeal) { widx = ni; wcand = 9999; wcnt = 0; }
+                
+                const bool redeal = rt.k725_s_wlive && walk && stepf != rt.k755_pstep;
+                rt.k755_pstep = stepf;
+                int ni = quant_cell(rt.k726_ksm * ((float)nb - 0.02f) - 0.49f + 4096.5f, (rt.k725_s_wlive && !redeal) ? rt.k724_widx + 4096 : -1, quant_hyst12(nb, 10, 40)) - 4096;
+                if (redeal) { rt.k724_widx = ni; rt.k724_wcand = 9999; rt.k724_wcnt = 0; }
                 // a Scrub move places a SHORT loop itself: the slice drops to the
                 // start of the step Scrub points at (it used to keep the offset it
                 // was grabbed at, so full left was not the start of the tape and
                 // the right of the travel did nothing)
-                int was = widx;
-                if (!s_wlive) { s_wlive = true; widx = ni; tp.len_off = s_lbias; anchor = lrintf((float)(((ni % nb) + nb) % nb) * stepf); was = ni; s_wjump = true; }
-                else if (ni == widx) { wcand = 9999; wcnt = 0; }
-                else if (ni != wcand) { wcand = ni; wcnt = 1; }
-                else if (++wcnt >= 3 && qgate) { widx = ni; wcand = 9999; wcnt = 0; tp.len_off = s_lbias; s_wjump = true; }
-                int wstep = ((widx % nb) + nb) % nb;
+                int was = rt.k724_widx;
+                if (!rt.k725_s_wlive) { rt.k725_s_wlive = true; rt.k724_widx = ni; tp.len_off = s_lbias; rt.k727_anchor = lrintf((float)(((ni % nb) + nb) % nb) * stepf); was = ni; s_wjump = true; }
+                else if (ni == rt.k724_widx) { rt.k724_wcand = 9999; rt.k724_wcnt = 0; }
+                else if (ni != rt.k724_wcand) { rt.k724_wcand = ni; rt.k724_wcnt = 1; }
+                else if (++rt.k724_wcnt >= 3 && qgate) { rt.k724_widx = ni; rt.k724_wcand = 9999; rt.k724_wcnt = 0; tp.len_off = s_lbias; s_wjump = true; }
+                int wstep = ((rt.k724_widx % nb) + nb) % nb;
                 long origin = (long)fmodf((float)tp.in_pt, stepf);
                 if (walk) {
-                    anchor += lrintf((float)(widx - was) * stepf);
-                    anchor %= (long)tp.len; if (anchor < 0) anchor += (long)tp.len;
-                    mov = origin + anchor - (long)tp.in_pt;
+                    rt.k727_anchor += lrintf((float)(rt.k724_widx - was) * stepf);
+                    rt.k727_anchor %= (long)tp.len; if (rt.k727_anchor < 0) rt.k727_anchor += (long)tp.len;
+                    mov = origin + rt.k727_anchor - (long)tp.in_pt;
                 } else {
-                    anchor = lrintf((float)wstep * stepf);
-                    mov = origin + anchor - (long)tp.in_pt;
+                    rt.k727_anchor = lrintf((float)wstep * stepf);
+                    mov = origin + rt.k727_anchor - (long)tp.in_pt;
                 }
-            } else { widx = -1; s_wlive = false; ksm = win_k; }
+            } else { rt.k724_widx = -1; rt.k725_s_wlive = false; rt.k726_ksm = win_k; }
             if (tp.mx_win != 0.0f) {
-                int oc = quant_cell(tp.mx_win * (float)tp.len / stepf + 4096.5f, ocell, 0.3f);
-                if (oc != ocell && qgate) { ocell = oc; s_wjump = true; }
-                if (ocell >= 0) mov += lrintf((float)(ocell - 4096) * stepf);
-            } else ocell = -1;
+                int oc = quant_cell(tp.mx_win * (float)tp.len / stepf + 4096.5f, rt.k724_ocell, 0.3f);
+                if (oc != rt.k724_ocell && qgate) { rt.k724_ocell = oc; s_wjump = true; }
+                if (rt.k724_ocell >= 0) mov += lrintf((float)(rt.k724_ocell - 4096) * stepf);
+            } else rt.k724_ocell = -1;
             tp.mov_fr = mov;
-        } else { widx = -1; s_wlive = false; ocell = -1; ksm = win_k; 
+        } else { rt.k724_widx = -1; rt.k725_s_wlive = false; rt.k724_ocell = -1; rt.k726_ksm = win_k; 
             // a free tape, end to end: full left is the START OF THE TAPE, as on
             // the grid (it was the crop's IN point, so a cropped tape could not be
             // scrubbed back before it)
@@ -805,9 +862,9 @@ static void tp_length_step(const tp_ctl_t *c)
         // so every rung is a musical length whatever the loop's own length. A
         // free tape sweeps smoothly down to 1/256 of the loop.
         // (An offset entry shortens by its depth, either polarity.)
-        static int lcell = 0, lcand = 9999, lcnt = 0;
-        static bool s_lset = false;
-        static long plen = 0;
+        
+        
+        
         // NOON IS THE FULL LOOP (the knob convention, 12-16). RIGHT of it the
         // loop shortens through the even lengths (half, quarter, eighth...);
         // LEFT of it through the ODD ones, three of each even step (3/4, 3/8,
@@ -838,17 +895,17 @@ static void tp_length_step(const tp_ctl_t *c)
             // one signed cell: 0 = full, +1 the longest even rung ... +n the
             // shortest; -1 the longest odd rung ... -no the shortest
             int side = kb >= 0.0f ? n : no;
-            int ni = quant_cell(kb * ((float)side + 0.5f) + 4096.5f, s_lset ? lcell + 4096 : -1, quant_hyst12(2 * side + 1, 10, 40)) - 4096;
-            if (!s_lset) { s_lset = true; lcell = ni; }
-            else if (ni == lcell) { lcand = 9999; lcnt = 0; }
-            else if (ni != lcand) { lcand = ni; lcnt = 1; }
-            else if (++lcnt >= 3 && qgate) { lcell = ni; lcand = 9999; lcnt = 0; }
-            if (lcell > n) lcell = n; else if (lcell < -no) lcell = -no;
-            if (lcell > 0)      nl = lrintf(u * (float)(1 << (n - lcell)));
-            else if (lcell < 0) nl = odd ? lrintf(u * 3.0f * (float)(1 << (no + lcell))) : lrintf(u * (float)(1 << (n + lcell)));
+            int ni = quant_cell(kb * ((float)side + 0.5f) + 4096.5f, rt.k809_s_lset ? rt.k808_lcell + 4096 : -1, quant_hyst12(2 * side + 1, 10, 40)) - 4096;
+            if (!rt.k809_s_lset) { rt.k809_s_lset = true; rt.k808_lcell = ni; }
+            else if (ni == rt.k808_lcell) { rt.k808_lcand = 9999; rt.k808_lcnt = 0; }
+            else if (ni != rt.k808_lcand) { rt.k808_lcand = ni; rt.k808_lcnt = 1; }
+            else if (++rt.k808_lcnt >= 3 && qgate) { rt.k808_lcell = ni; rt.k808_lcand = 9999; rt.k808_lcnt = 0; }
+            if (rt.k808_lcell > n) rt.k808_lcell = n; else if (rt.k808_lcell < -no) rt.k808_lcell = -no;
+            if (rt.k808_lcell > 0)      nl = lrintf(u * (float)(1 << (n - rt.k808_lcell)));
+            else if (rt.k808_lcell < 0) nl = odd ? lrintf(u * 3.0f * (float)(1 << (no + rt.k808_lcell))) : lrintf(u * (float)(1 << (n + rt.k808_lcell)));
             else                nl = 0;
         } else if (tp.len) {
-            s_lset = false;
+            rt.k809_s_lset = false;
             float dn = (1.0f - k01) * 8.4f - 0.4f;       // a little flat at the top
             if (dn > 8.0f) dn = 8.0f;
             if (dn > 0.0f) { nl = (long)((float)bw * powf(2.0f, -dn)); if (nl < 64) nl = 64; }
@@ -860,48 +917,48 @@ static void tp_length_step(const tp_ctl_t *c)
         // head keeps running through the full window while the loop is short,
         // and a longer rung (or the full loop) picks the music up where it
         // would have been, so the loop comes back on its own bar.
-        static double shadow = 0.0;
+        
         if (nl <= 0 || nl >= bw) nl = 0;
-        if (plen > 0 && tp.playing && bw > 0) {
-            shadow += (double)tp.speed * (double)(MACHINE_BLOCK / 2);
-            double r = fmod(shadow - (double)bi, (double)bw);
-            shadow = (double)bi + (r < 0.0 ? r + (double)bw : r);
+        if (rt.k810_plen > 0 && tp.playing && bw > 0) {
+            rt.k863_shadow += (double)tp.speed * (double)(MACHINE_BLOCK / 2);
+            double r = fmod(rt.k863_shadow - (double)bi, (double)bw);
+            rt.k863_shadow = (double)bi + (r < 0.0 ? r + (double)bw : r);
         }
         // LENGTH LEFT "before" (Setup): left of noon the short loop ENDS at its
         // point instead of starting there
-        long bias = (grid && nl > 0 && lcell < 0 && tp.len_left == TLL_BEFORE) ? -nl : 0;
+        long bias = (grid && nl > 0 && rt.k808_lcell < 0 && tp.len_left == TLL_BEFORE) ? -nl : 0;
         // LENGTH FROM (Setup): who places the short loop
         const bool own = grid && (tp.len_from == TLF_AUTO ? win_live : tp.len_from == TLF_START);
-        if (nl == plen && bias != s_lbias) tp.len_off += bias - s_lbias;
+        if (nl == rt.k810_plen && bias != s_lbias) tp.len_off += bias - s_lbias;
         s_lbias = bias;
-        if (nl != plen) {
-            if (plen == 0) shadow = tp.pos;
-            bool back = grid && tp.playing && plen > 0 && (nl == 0 || nl > plen);
+        if (nl != rt.k810_plen) {
+            if (rt.k810_plen == 0) rt.k863_shadow = tp.pos;
+            bool back = grid && tp.playing && rt.k810_plen > 0 && (nl == 0 || nl > rt.k810_plen);
             // ONCE THE SCRUB KNOB HAS BEEN MOVED IT OWNS THE START: Length then
             // only changes the length, from where scrub put the loop (Arlo
             // 12-16: with both on knobs, a start that followed the playhead
             // read as Length moving the scrub point). Untouched, Length still
             // grabs the slice the playhead is in.
-            if (back && !own) { s_xf_pos = tp.pos; s_xf_arm = true; tp.pos = shadow; tp_ovr_seek((uint32_t)tp.pos); }
+            if (back && !own) { s_xf_pos = tp.pos; s_xf_arm = true; tp.pos = rt.k863_shadow; tp_ovr_seek((uint32_t)tp.pos); }
             if (nl == 0 || own) tp.len_off = bias;
             else {
                 long rel = tp.playing ? (long)tp.pos - bi : 0;
                 if (rel < 0 || rel >= bw) rel = 0;
                 // (less what the window move adds on its own: see tape_eff_window)
-                tp.len_off = grid ? (rel / nl) * nl - bover + bias : (plen == 0 ? rel - bover : tp.len_off);
+                tp.len_off = grid ? (rel / nl) * nl - bover + bias : (rt.k810_plen == 0 ? rel - bover : tp.len_off);
             }
         }
-        bool grew = own && tp.playing && plen > 0 && nl != plen && (nl == 0 || nl > plen);
-        plen = nl;
+        bool grew = own && tp.playing && rt.k810_plen > 0 && nl != rt.k810_plen && (nl == 0 || nl > rt.k810_plen);
+        rt.k810_plen = nl;
         tp.len_fr = nl;
-        s_tl = (float)(nl > 0 ? shadow : tp.pos);
+        s_tl = (float)(nl > 0 ? rt.k863_shadow : tp.pos);
         if (grew) {
             // a longer loop from the same start: the head goes to where the
             // timeline is within it, so the loop is back on its beat at once
             uint32_t wi, wo; tape_eff_window(&wi, &wo);
             double wl = (double)wo - (double)wi;
             if (wl > 0.0) {
-                double r = fmod(shadow - (double)wi, wl);
+                double r = fmod(rt.k863_shadow - (double)wi, wl);
                 s_xf_pos = tp.pos; s_xf_arm = true;
                 tp.pos = (double)wi + (r < 0.0 ? r + wl : r); tp_ovr_seek((uint32_t)tp.pos);
             }
@@ -1077,18 +1134,18 @@ static double tp_speed_step(float mx_spd, uint32_t ein, uint32_t eout)
         // varispeed of an octave either way with a flat spot at noon. Either
         // way the change GLIDES (a few tens of ms), as a transport would.
         {
-            static int8_t step;                               // -1 half, 0 straight, +1 double
+                                           // -1 half, 0 straight, +1 double
             float k = tp_clampf(tp.spd_k + 0.5f * mx_spd, 0.0f, 1.0f);
             float tgt;
             // (the three places stay while the clock is away: the knob must not
             // turn into a varispeed under the hand because a cable came out)
             if (follow || (tp.sync && tp.tape_bf > 0.0f && tp.len)) {
-                if (step == 0) { if (k < 0.20f) step = -1; else if (k > 0.80f) step = 1; }
-                else if (step < 0) { if (k > 0.28f) step = (k > 0.80f) ? 1 : 0; }
-                else               { if (k < 0.72f) step = (k < 0.20f) ? -1 : 0; }
-                tgt = step < 0 ? 0.5f : step > 0 ? 2.0f : 1.0f;
+                if (rt.k1080_step == 0) { if (k < 0.20f) rt.k1080_step = -1; else if (k > 0.80f) rt.k1080_step = 1; }
+                else if (rt.k1080_step < 0) { if (k > 0.28f) rt.k1080_step = (k > 0.80f) ? 1 : 0; }
+                else               { if (k < 0.72f) rt.k1080_step = (k < 0.20f) ? -1 : 0; }
+                tgt = rt.k1080_step < 0 ? 0.5f : rt.k1080_step > 0 ? 2.0f : 1.0f;
             } else {
-                step = 0;
+                rt.k1080_step = 0;
                 float e = fabsf(k - 0.5f) - 0.04f;
                 tgt = e <= 0.0f ? 1.0f : exp2f((k < 0.5f ? -e : e) * (1.0f / 0.46f));
             }
@@ -1133,9 +1190,9 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     tp_feel_deal();                  // Loop Feel, if the UI changed it
     tp_fit_take();                   // a loop window the UI task worked out (tape_fit_kick)
 
-    static cvmed_t med[8];
+    
     int cvm[8];
-    for (int k = 0; k < 8; k++) cvm[k] = cvmed_step(&med[k], io->cv[k]);
+    for (int k = 0; k < 8; k++) cvm[k] = cvmed_step(&rt.k1136_med[k], io->cv[k]);
 
     // The knobs (K5 speed / K6 scrub / K7 length / K8 filter) are ABSOLUTE
     // entries of the CV matrix (tape_mtx_defaults). CV5..CV8 are knob+jack
@@ -1266,13 +1323,13 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             // only read frames the overdub has NOT yet added to: this one and
             // the next. This one is kept in case the head is still on it in the
             // next block, after it has been written.
-            static uint32_t mp = 0xFFFFFFFFu; static float ml, mr;
-            if (p != mp) { mp = p; ml = (float)tp_rd(p); mr = st ? (float)tp_rdc(1, p) : 0.0f; }
+             
+            if (p != rt.k1269_mp) { rt.k1269_mp = p; rt.k1269_ml = (float)tp_rd(p); rt.k1269_mr = st ? (float)tp_rdc(1, p) : 0.0f; }
             uint32_t hi = eout < tp.len ? eout : tp.len;
             uint32_t i2 = p + 1 < hi ? p + 1 : ein;
             float fr = (float)(tp.pos - (double)p);
-            tl = (ml + ((float)tp_rd(i2) - ml) * fr) / 32768.0f;
-            if (st) tr = (mr + ((float)tp_rdc(1, i2) - mr) * fr) / 32768.0f;
+            tl = (rt.k1269_ml + ((float)tp_rd(i2) - rt.k1269_ml) * fr) / 32768.0f;
+            if (st) tr = (rt.k1269_mr + ((float)tp_rdc(1, i2) - rt.k1269_mr) * fr) / 32768.0f;
         }
         else if (on_tape && !rec_in) {
             float fr = (float)(tp.pos - (double)p);
@@ -1307,15 +1364,15 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         mixm[f] = mixod; tmon[f] = tl * 32767.0f; tmonr[f] = tr * 32767.0f;
         // the loop heard under a MIX overdub does not pass the source declicker
         // (the input does), so its seam, or any jump of the head, was heard raw
-        { static tp_dk_t dm, dmr; static uint32_t mlp; static bool mwas;
+        {   
           if (mixod) {
-              if (!mwas) { dm.n = 0; dmr.n = 0; }
-              bool mc = mwas && (p < mlp || p > mlp + 5);
-              tmon[f] = tp_dk(&dm, tmon[f], mc);
-              if (st) tmonr[f] = tp_dk(&dmr, tmonr[f], mc);
-              mlp = p;
+              if (!rt.k1310_mwas) { rt.k1310_dm.n = 0; rt.k1310_dmr.n = 0; }
+              bool mc = rt.k1310_mwas && (p < rt.k1310_mlp || p > rt.k1310_mlp + 5);
+              tmon[f] = tp_dk(&rt.k1310_dm, tmon[f], mc);
+              if (st) tmonr[f] = tp_dk(&rt.k1310_dmr, tmonr[f], mc);
+              rt.k1310_mlp = p;
           }
-          mwas = mixod; }
+          rt.k1310_mwas = mixod; }
         if (s_xf_n) {
             if (on_tape && !(tp.recording && tp.rec_src == TPS_INPUT) && s_xf_pos >= 0.0 && s_xf_pos < (double)tp.len) {
                 float x = (float)s_xf_n * (1.0f / TP_XF_N);
@@ -1342,9 +1399,9 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         // rather than from where the tape was
         if (cut && mixod) { s_dk_src.prev = 0.0f; s_dk_src_r.prev = 0.0f; }
         // and at its punch-out what was heard was input PLUS tape: carry on from that
-        { static bool was; static float wl, wr;
-          if (cut && was && sid == 2) { s_dk_src.prev += wl; s_dk_src_r.prev += wr; }
-          was = mixod; wl = tmon[f]; wr = tmonr[f]; }
+        {  
+          if (cut && rt.k1345_was && sid == 2) { s_dk_src.prev += rt.k1345_wl; s_dk_src_r.prev += rt.k1345_wr; }
+          rt.k1345_was = mixod; rt.k1345_wl = tmon[f]; rt.k1345_wr = tmonr[f]; }
         float u = tp_dk(&s_dk_src, y * 32767.0f, cut);
         if (u > 32767.0f) u = 32767.0f; else if (u < -32768.0f) u = -32768.0f;
         // what the POST route prints: post-tone, PRE-rack. "Dry" here means dry
@@ -1434,9 +1491,9 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     float lvl = tp_lvl_eff();                     // Level + CV matrix offset
     // ... ramped across the block: stepped once a block, an envelope on Level
     // (the VCA duck) put a 1378 Hz staircase on the output
-    static float s_lvl = -1.0f;
-    if (s_lvl < 0.0f) s_lvl = lvl;
-    const float lvl_d = (lvl - s_lvl) * (1.0f / (float)(MACHINE_BLOCK / 2));
+    
+    if (rt.k1437_s_lvl < 0.0f) rt.k1437_s_lvl = lvl;
+    const float lvl_d = (lvl - rt.k1437_s_lvl) * (1.0f / (float)(MACHINE_BLOCK / 2));
     bool rack_cut = rack_on != s_dk_rack;
     s_dk_rack = rack_on;
     bool wr_chk = tp.save_busy;                   // a background writer is reading the bank
@@ -1488,8 +1545,8 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                 }
             }
             if (mixm[f]) { vl += (int32_t)tmon[f]; vr += (int32_t)tmonr[f]; }   // hear the loop under the overdub
-            s_lvl += lvl_d;
-            float g = s_lvl * tp_mute_step() * (28000.0f / 32767.0f);
+            rt.k1437_s_lvl += lvl_d;
+            float g = rt.k1437_s_lvl * tp_mute_step() * (28000.0f / 32767.0f);
             float ol = tp_dk(&s_dk_out, (float)vl, f == 0 && rack_cut);
             float orr = tp_dk(&s_dk_out_r, (float)vr, f == 0 && rack_cut);
             { const float fc = tp_flt_coef(); ol = tp_flt_out(&tp.flt, ol, fc, q); orr = tp_flt_out(&tp.flt_r, orr, fc, q); }
@@ -1505,14 +1562,14 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         // is a cut of its own, after the chain
         float vo = tp_dk(&s_dk_out, (float)v, f == 0 && rack_cut);
         vo = tp_flt_out(&tp.flt, vo, tp_flt_coef(), q);
-        s_lvl += lvl_d;
-        float o = vo * s_lvl * tp_mute_step() * (28000.0f / 32767.0f);
+        rt.k1437_s_lvl += lvl_d;
+        float o = vo * rt.k1437_s_lvl * tp_mute_step() * (28000.0f / 32767.0f);
         if (o > 32000.0f) o = 32000.0f; else if (o < -32000.0f) o = -32000.0f;
         int32_t s = ((int32_t)(int16_t)o) << 16;
         out[f * 2] = s;
         out[f * 2 + 1] = s;
     }
-    s_lvl = lvl;                                  // (exactly: no drift from the sum)
+    rt.k1437_s_lvl = lvl;                                  // (exactly: no drift from the sum)
 }
 
 // ---- edits (UI context, transport stopped) -------------------------------------
@@ -2349,6 +2406,15 @@ static esp_err_t tape_start(void)
 {
     memset(&tp, 0, sizeof(tp));
     s_feel_set = -1; s_fit.ready = false;
+    // nothing of the last session is carried over a machine switch
+    tape_rt_reset();
+    memset(&s_dk_src, 0, sizeof(s_dk_src)); memset(&s_dk_out, 0, sizeof(s_dk_out));
+    memset(&s_dk_src_r, 0, sizeof(s_dk_src_r)); memset(&s_dk_out_r, 0, sizeof(s_dk_out_r));
+    s_dk_id = 0; s_dk_lastp = 0; s_dk_rack = false;
+    s_xf_pos = 0.0; s_xf_n = 0; s_xf_arm = false;
+    s_ovr_out = 0; s_ovr_stop = false;
+    s_fhp = false; s_fdry = false; s_fc = 0.0f; s_fc_d = 0.0f;
+    s_tl = 0.0f; s_tlq = -1; s_lbias = 0; s_wjump = false;
     tp.len_sel = 1;                            // 30 s default
     tp.tr_play = 8; tp.tr_rec = 9;            // TR1 play, TR2 record unless the preset says otherwise
     tp.level = 0.9f;
