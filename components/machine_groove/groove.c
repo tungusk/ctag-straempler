@@ -40,7 +40,7 @@ const struct gv_tune gv_tune[GT_N] = {
     { "w_span", 100, 0, 300 }, { "w_bias", 100, 0, 300 }, { "dual", 60, 0, 100 }, { "solo", 10, 0, 60 }, { "lfo", 100, 0, 400 }, { "sfx_lvl", 100, 0, 300 }, { "sfx_echo", 32, 0, 80 }, { "build", 3, 0, 8 },
 };
 static const char *const k_mix_labels[GVM_N] = { "Drums", "303 A", "Master", "Pump", "303 B", "Input" };
-static const int8_t k_mix_defaults[GVM_N] = { 4, 5, 6, 7, -1, -1 };    // K5..K8; 303 B and the input have no knob by default
+static const int8_t k_mix_defaults[GVM_N] = { 4, 5, 7, -1, 6, -1 };    // K5 Drums, K6 303 A, K7 303 B, K8 Master: the first four faders, left to right (12-19); the input has no knob, Pump is on the Master page
 static const char *const k_cv_labels[GC_N] = {
     "A Cutoff", "A Reso", "A EnvMod", "A Decay", "B Cutoff",
     "BD Decay", "BD Tune", "SD Tone", "Hat Decay",
@@ -107,6 +107,7 @@ static esp_err_t groove_start(void)
     gv.level[GVM_MASTER] = 80;                 // headroom: the two parts' peaks can land together
     cvmtx_init(&gv.mtx, k_mix_labels, GVM_N, k_mix_defaults);
     for (int d = 0; d < GVM_N; d++) cvmtx_set_takeover(&gv.mtx, d, CVM_TK_CATCH);
+    gv.mtx.catch_move = true;
     gv.settle = 90;
     cvmtx_init(&gv.cmtx, k_cv_labels, GC_N, NULL);
     gv.part_on[0] = gv.part_on[1] = true;
@@ -627,7 +628,9 @@ static void groove_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "mst")) && cJSON_IsArray(j))
         for (int i = 0; i < MST_NPARAMS; i++) {
             const cJSON *e = cJSON_GetArrayItem(j, i);
-            // the macro pots last would overwrite the detail pots they stand for: skip them
+            // the macro pots last would overwrite the detail pots they stand for: they are not applied, only put back
+            // for the Master page to show (it shows a macro's number while the detail pots still are what it set)
+            if (cJSON_IsNumber(e) && (i == MST_COMP1 || i == MST_DJF)) gv.mst.pot[i] = (uint8_t)(e->valueint < 0 ? 0 : e->valueint > 127 ? 127 : e->valueint);
             if (cJSON_IsNumber(e) && i != MST_COMP1 && i != MST_DJF && i != MST_PUMP) gv.mst_want[i] = (int16_t)(e->valueint < 0 ? 0 : e->valueint > 127 ? 127 : e->valueint);
         }
     if (cJSON_GetObjectItemCaseSensitive(node, "wst")) { for (int i = 0; i < 9; i++) gv.t_wst[i] = 0; gv.t_over = 0; gv.t_rush = 0; }

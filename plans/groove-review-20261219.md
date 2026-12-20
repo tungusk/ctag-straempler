@@ -166,3 +166,16 @@ Left as they are, on purpose:
   F16 arranger filter moves with Knob Wander off; F17 knob takeover by page; F19 the `tune` object.
   Each changes a feel or a tool Arlo asked for; they wait for a play session.
 - E3, E4, P6: listen first.
+
+## Status, 2026-12-19 night: Arlo's answers to the open decisions
+
+- F9 (press on a line's name = new line): stays.
+- F8: Line Setup has no CV Matrix row under Groove; Groove's matrix is the one.
+- F10: Master is two pages (Comp, Pump, DJ Filter, Detail > / the eleven detail rows). A macro's number comes back
+  after a restart and reads "see Detail" once a detail pot has been moved away from what the macro set.
+- F12: five faders, Drums, 303 A, 303 B, Master, Input; K5..K8 are the first four in that order and the strip
+  names the same four. Pump has no fader (Master page).
+- New (Arlo: arriving on the drum page could clobber the bass drum): `cvmtx_t.catch_move`. A CATCH knob picks a
+  value up only after it has been turned (2 % of travel) and has reached or passed the value. On for the drum
+  grid's knobs and the mixer's. Simulator: knobs parked on the values with jitter, parked away, or nudged 1.5 %
+  leave BD Level / Tone / Decay / Tune alone; a knob swept through the value takes it.

@@ -13,6 +13,7 @@
 
 #define CVM_TAKEOVER 0.03f   // GRAB: movement that takes over, lifted verbatim
                              // from the hosts (deck's DK_PICKUP = 120/4096 = 0.029)
+#define CVM_CATCH_MOVE 0.02f  // catch_move: how far the knob must have travelled since it was armed
 #define CVM_CATCH_TOL 0.022f // CATCH: how close the knob must pass to the value,
                              // = tracker's TRK_PASSTOL 90/4095
 
@@ -155,10 +156,13 @@ void cvmtx_track(cvmtx_t *m, const int cvm[8])
             m->capt[d] = k; m->live[d] = false; m->last01[d] = -1.0f;
             continue;
         }
-        if (!m->live[d])
-            m->live[d] = (m->tk[d] == CVM_TK_CATCH)
-                       ? (fabsf(k - m->base01[d]) <= (m->ctol[d] > 0.0f ? m->ctol[d] : CVM_CATCH_TOL))
-                       : (fabsf(k - m->capt[d])   >  CVM_TAKEOVER);
+        if (!m->live[d]) {
+            if (m->tk[d] != CVM_TK_CATCH) m->live[d] = fabsf(k - m->capt[d]) > CVM_TAKEOVER;
+            else if (!m->catch_move) m->live[d] = fabsf(k - m->base01[d]) <= (m->ctol[d] > 0.0f ? m->ctol[d] : CVM_CATCH_TOL);
+            else if (fabsf(k - m->capt[d]) > CVM_CATCH_MOVE)        // a hand is on it: picked up on reaching the value, or on passing it
+                m->live[d] = fabsf(k - m->base01[d]) <= (m->ctol[d] > 0.0f ? m->ctol[d] : CVM_CATCH_TOL)
+                          || (k - m->base01[d]) * (m->capt[d] - m->base01[d]) < 0.0f;
+        }
         // a live knob IS the value, so CATCH has something true to cross next time
         if (m->live[d]) m->base01[d] = k;
         // The autosave flag judges a SMOOTHED position (~25 ms): a one-block ADC

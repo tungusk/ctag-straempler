@@ -508,7 +508,7 @@ static void ac_rows_build(void)
             show = p && (pad ? k < ACM_PER : !(hosted && !strcmp(p->name, "Volume")));
             if (p) lab = (pad && k < ACM_PER) ? pad_pot_name(k) : p->name;
         }
-        else if (i == R_SWING || i == R_RUN || i == R_CLK) show = !hosted;
+        else if (i == R_SWING || i == R_RUN || i == R_CLK || i == R_MATRIX) show = !hosted;      // (the host has ONE CV matrix, with these lines' pots in it)
         if (!show) continue;
         s_rows[n] = (setup_item_t){ lab, ac_setup_items[i].kind };
         s_map[n++] = (uint8_t)i;

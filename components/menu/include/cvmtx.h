@@ -86,6 +86,9 @@ typedef struct {
                                  // init and reset write CVM_NO_OVR explicitly.
     uint8_t tk[CVMTX_MAX];       // CVM_TK_GRAB (default) / CVM_TK_CATCH
     float  base01[CVMTX_MAX];    // host's CURRENT value 0..1 — what CATCH crosses
+    bool   catch_move;           // CATCH picks up only a knob that has MOVED since it was (re)armed: one that merely
+                                 // sits on the value, or whose reading drifts onto it, takes nothing (hosts whose knobs
+                                 // change target under the hand: the drum grid's cursor track)
     float  ctol[CVMTX_MAX];      // CATCH tolerance, 0 = CVM_CATCH_TOL. How close
                                  // the knob must come is a judgement about the
                                  // PARAMETER, not about knobs: Deck's filter and

@@ -241,15 +241,19 @@ static int groove_hub_handler(int it_id, int event, void *ev_data)
 static const char *const k_ch[GVM_N] = { "Drums", "303 A", "Master", "Pump", "303 B", "Input" };
 static const color_t k_ch_col[GVM_N] = { {255, 0, 0}, {0, 255, 0}, {255, 255, 255}, {255, 0, 220}, {50, 185, 255}, {255, 200, 0} };   // saturated RGB: drums red, 303 A green, 303 B blue
 // left to right on the screen; the faders are indexed as the knob map has them
-static const uint8_t k_ch_ord[GVM_N] = { GVM_DRUMS, GVM_ACID, GVM_ACIDB, GVM_IN, GVM_MASTER, GVM_PUMP };
-static int ch_slot(int d) { for (int i = 0; i < GVM_N; i++) if (k_ch_ord[i] == d) return i; return 0; }
+// THE FADERS AND THE KNOBS AGREE (12-19): the first four faders are K5..K8, left to right, and the strip under
+// them names the same four in the same order. The input (no knob: the encoder) is the fifth. Pump is not a
+// level and has no fader: it is a row of the Master page.
+#define MX_N 5
+static const uint8_t k_ch_ord[MX_N] = { GVM_DRUMS, GVM_ACID, GVM_ACIDB, GVM_MASTER, GVM_IN };
+static int ch_slot(int d) { for (int i = 0; i < MX_N; i++) if (k_ch_ord[i] == d) return i; return 0; }
 static kstrip_t s_strip;
 static unsigned s_ch_sig[GVM_N];
 static int s_meter_w = -1; static int s_meter_hold = 0, s_hold_n = 0;
 // vertical faders, left to right as the knobs K5..K8, and the output meter on the right
 #define MX_TOP 36
 #define MX_H   124                  // fader travel, px
-#define MX_COL 43                   // column pitch (six faders; it was 51 for five)
+#define MX_COL 51                   // column pitch (five faders)
 #define MX_X0  6
 #define MX_FW  28                   // fader width (20 until 12-11: Arlo "widen the bars")
 #define MT_X   272                  // meter
@@ -277,8 +281,7 @@ static void mix_fader(int d, bool force)
     int h = gv.level[d] * MX_H / 127;
     if (h > 0) TFT_fillRect(fx, MX_TOP + MX_H - h, MX_FW, h, c);
     TFT_fillRect(fx - 3, MX_TOP + MX_H - h - 2, MX_FW + 6, 4, sel ? TFT_WHITE : (color_t){170, 172, 180});
-    if (d != GVM_PUMP)                                           // unity
-        TFT_fillRect(fx - 6, MX_TOP + MX_H - 100 * MX_H / 127, 4, 1, (color_t){120, 122, 130});
+    TFT_fillRect(fx - 6, MX_TOP + MX_H - 100 * MX_H / 127, 4, 1, (color_t){120, 122, 130});
     if (sel) TFT_fillRect(x + 2, MX_TOP + MX_H + 24, MX_COL - 12, 2, k_ch_col[d]);
 }
 
@@ -337,12 +340,13 @@ static void mix_strip(void)
 {
     kstrip_cell_t c[KSTRIP_N];
     memset(c, 0, sizeof(c));
-    for (int d = 0; d < KSTRIP_N; d++) {
-        snprintf(c[d].label, sizeof(c[d].label), "%s", k_ch[d]);
-        snprintf(c[d].val, sizeof(c[d].val), "%d", gv.level[d]);
-        c[d].v01 = (float)gv.level[d] / 127.0f;
-        c[d].knob01 = gv.mtx.pos01[d];
-        c[d].live = gv.mtx.live[d];
+    for (int k = 0; k < KSTRIP_N; k++) {
+        const int d = k_ch_ord[k];
+        snprintf(c[k].label, sizeof(c[k].label), "%s", k_ch[d]);
+        snprintf(c[k].val, sizeof(c[k].val), "%d", gv.level[d]);
+        c[k].v01 = (float)gv.level[d] / 127.0f;
+        c[k].knob01 = gv.mtx.pos01[d];
+        c[k].live = gv.mtx.live[d];
     }
     kstrip_draw(&s_strip, 240 - KSTRIP_H, c, (color_t){225, 228, 235});
 }
@@ -402,7 +406,8 @@ static int groove_mix_handler(int it_id, int event, void *ev_data)
             _fg = (color_t){150, 154, 165}; TFT_print("out", MT_X + MT_W / 2 - TFT_getStringWidth("out") / 2, MX_TOP + MX_H + 8);
             TFT_setFont(DEFAULT_FONT, NULL);
             s_meter_hold = 0;
-            for (int d = 0; d < GVM_N; d++) mix_fader(d, true);
+            if (ch_slot(gv.sel) == 0 && gv.sel != GVM_DRUMS) gv.sel = GVM_DRUMS;      // (Pump had a fader once)
+            for (int i = 0; i < MX_N; i++) mix_fader(k_ch_ord[i], true);
             mix_meter(true);
             kstrip_reset(&s_strip); mix_strip();
             gv_btn_line(MX_LINE_Y, true);
@@ -414,13 +419,13 @@ static int groove_mix_handler(int it_id, int event, void *ev_data)
             mix_fader(gv.sel, false); mix_strip();
             break;
         case EV_SHORT_PRESS: {
-            int o = gv.sel; gv.sel = k_ch_ord[(ch_slot(gv.sel) + 1) % GVM_N];
+            int o = gv.sel; gv.sel = k_ch_ord[(ch_slot(gv.sel) + 1) % MX_N];
             mix_fader(o, false); mix_fader(gv.sel, false);
             break;
         }
         case EV_TIMER_REPEATING_FAST:
         case EV_TIMER_REPEATING_SLOW:
-            for (int d = 0; d < GVM_N; d++) mix_fader(d, false);
+            for (int i = 0; i < MX_N; i++) mix_fader(k_ch_ord[i], false);
             mix_meter(false); mix_strip();
             gv_btn_line(MX_LINE_Y, false);
             break;
@@ -431,23 +436,39 @@ static int groove_mix_handler(int it_id, int event, void *ev_data)
 }
 
 // ---- Master: the X0X bus compressor / pump / filter -------------------------
-static const uint8_t k_mst_row[] = { MST_COMP1, MST_PUMP, MST_PUMPSRC, MST_DJF, MST_LIMIT,
-    MST_THRESH, MST_RATIO, MST_ATTACK, MST_RELEASE, MST_MAKEUP, MST_MIX, MST_MODE, MST_CUTOFF, MST_RESO };
-#define MST_ROWS ((int)sizeof(k_mst_row))
-static const setup_item_t gv_mst_items[MST_ROWS] = {
-    {"Comp", ST_RANGE}, {"Pump", ST_RANGE}, {"Pump By", ST_TOGGLE}, {"DJ Filter", ST_RANGE}, {"Limiter", ST_TOGGLE},
+// Two pages (12-19; it was fourteen rows in one list): the three controls that are played, and the bus in detail.
+#define MST_GO 255                       // the row that opens the detail page
+static const uint8_t k_mst_main[] = { MST_COMP1, MST_PUMP, MST_DJF, MST_GO };
+static const uint8_t k_mst_det[]  = { MST_PUMPSRC, MST_LIMIT, MST_THRESH, MST_RATIO, MST_ATTACK, MST_RELEASE, MST_MAKEUP, MST_MIX, MST_MODE, MST_CUTOFF, MST_RESO };
+#define MSTM_ROWS ((int)sizeof(k_mst_main))
+#define MSTD_ROWS ((int)sizeof(k_mst_det))
+static const setup_item_t gv_mst_items[MSTM_ROWS] = { {"Comp", ST_RANGE}, {"Pump", ST_RANGE}, {"DJ Filter", ST_RANGE}, {"Detail", ST_ACTION} };
+static const setup_item_t gv_mstd_items[MSTD_ROWS] = {
+    {"Pump By", ST_TOGGLE}, {"Limiter", ST_TOGGLE},
     {"Threshold", ST_RANGE}, {"Ratio", ST_RANGE}, {"Attack", ST_RANGE}, {"Release", ST_RANGE}, {"Makeup", ST_RANGE},
     {"Comp Mix", ST_RANGE}, {"Filter", ST_TOGGLE}, {"Cutoff", ST_RANGE}, {"Reso", ST_RANGE},
 };
 static int mst_cur(int p) { return p == MST_PUMP ? gv.level[GVM_PUMP] : gv.mst_want[p] >= 0 ? gv.mst_want[p] : gv.mst.pot[p]; }
 
-static void mst_val(int i, char *v, size_t n)
+// a macro shows its number while the pots it sets are still what it set; once the detail page has moved one
+// of them it says so (it used to read OFF after every restart, with the compressor working)
+static bool mst_macro_holds(int p)
 {
-    int p = k_mst_row[i];
+    if (gv.mst_want[p] >= 0) return true;                // being applied
+    uint8_t a, b, c;
+    if (p == MST_COMP1) { master_comp1_pots(gv.mst.pot[p], &a, &b, &c); return a == mst_cur(MST_THRESH) && b == mst_cur(MST_RATIO) && c == mst_cur(MST_MAKEUP); }
+    master_djf_pots(gv.mst.pot[p], &a, &b);
+    return a == mst_cur(MST_MODE) && b == mst_cur(MST_CUTOFF);
+}
+
+static void mst_show(int p, char *v, size_t n)
+{
     char b[24] = "";
+    if (p == MST_GO) { snprintf(v, n, ">"); return; }
     if (p == MST_COMP1 || p == MST_DJF) {
         int c = mst_cur(p);
-        if (p == MST_COMP1) { if (c) snprintf(v, n, "%d  -%d dB", c, (int)(gv.gr_db + 0.5f)); else snprintf(v, n, "OFF"); }
+        if (!mst_macro_holds(p)) snprintf(v, n, "see Detail");
+        else if (p == MST_COMP1) { if (c) snprintf(v, n, "%d  -%d dB", c, (int)(gv.gr_db + 0.5f)); else snprintf(v, n, "OFF"); }
         else if (c == 64) snprintf(v, n, "OFF"); else snprintf(v, n, "%s %d", c < 64 ? "LP" : "HP", c < 64 ? 64 - c : c - 64);
         return;
     }
@@ -455,31 +476,47 @@ static void mst_val(int i, char *v, size_t n)
     snprintf(v, n, "%s", b);
 }
 
-static void mst_adj(int i, int dir)
+static void mst_turn(int p, int dir)
 {
-    int p = k_mst_row[i];
-    const x0x_param_t *pp = master_param(p);
+    const x0x_param_t *pp = p == MST_GO ? NULL : master_param(p);
     if (!pp) return;
     const int c = mst_cur(p);
     int v = c + dir * (pp->max == 127 ? 3 : 1);
     v = v < 0 ? 0 : v > pp->max ? pp->max : v;
     if (p == MST_DJF && c != 64 && (c < 64) != (v < 64)) v = 64;     // the DJ filter always stops at its centre (= off) on the way across
-    if (p == MST_PUMP) gv.level[GVM_PUMP] = (uint8_t)v;         // the fader is the pot
+    if (p == MST_PUMP) gv.level[GVM_PUMP] = (uint8_t)v;         // the Pump level is the pot
     else gv.mst_want[p] = (int16_t)v;
 }
+static void mst_val(int i, char *v, size_t n)  { mst_show(k_mst_main[i], v, n); }
+static void mst_adj(int i, int dir)            { mst_turn(k_mst_main[i], dir); }
+static int  mst_act(int i)                     { return k_mst_main[i] == MST_GO ? M_GROOVE_MDETAIL : 0; }
+static void mstd_val(int i, char *v, size_t n) { mst_show(k_mst_det[i], v, n); }
+static void mstd_adj(int i, int dir)           { mst_turn(k_mst_det[i], dir); }
 
 static setup_menu_t gv_mst_setup = {
-    .items = gv_mst_items, .n = MST_ROWS,
+    .items = gv_mst_items, .n = MSTM_ROWS,
     .title = "Groove Master",
     .aff_label = "Groove", .aff_target = M_GROOVE_HUB,
     .live_target = M_BEATS_LIVE,
-    .render = mst_val, .adjust = mst_adj,
+    .render = mst_val, .adjust = mst_adj, .action = mst_act,
+};
+static setup_menu_t gv_mstd_setup = {
+    .items = gv_mstd_items, .n = MSTD_ROWS,
+    .title = "Master Detail",
+    .aff_label = "Master", .aff_target = M_GROOVE_MASTER,
+    .live_target = M_BEATS_LIVE,
+    .render = mstd_val, .adjust = mstd_adj,
 };
 
 static int groove_master_handler(int it_id, int event, void *ev_data)
 {
     (void)it_id; (void)ev_data;
     return setup_menu_event(&gv_mst_setup, event);
+}
+static int groove_mdetail_handler(int it_id, int event, void *ev_data)
+{
+    (void)it_id; (void)ev_data;
+    return setup_menu_event(&gv_mstd_setup, event);
 }
 
 static int groove_matrix_handler(int it_id, int event, void *ev_data)
@@ -500,6 +537,7 @@ static void groove_register_pages(void *menusys)
     menusys_new_item(_ms, M_GROOVE_LOOP); menusys_item_set_default_cb(_ms, M_GROOVE_LOOP, groove_loop_handler);
     menusys_new_item(_ms, M_GROOVE_MATRIX); menusys_item_set_default_cb(_ms, M_GROOVE_MATRIX, groove_matrix_handler);
     menusys_new_item(_ms, M_GROOVE_MASTER); menusys_item_set_default_cb(_ms, M_GROOVE_MASTER, groove_master_handler);
+    menusys_new_item(_ms, M_GROOVE_MDETAIL); menusys_item_set_default_cb(_ms, M_GROOVE_MDETAIL, groove_mdetail_handler);
     menusys_new_item(_ms, M_GROOVE_MIX); menusys_item_set_default_cb(_ms, M_GROOVE_MIX, groove_mix_handler);
 }
 

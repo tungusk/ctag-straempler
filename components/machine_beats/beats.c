@@ -134,6 +134,9 @@ static esp_err_t beats_start(void)
     cvmtx_init(&bt.mtx, k_knob_labels, 4, k_knob_defaults);
     for (int d = 0; d < 4; d++) cvmtx_set_takeover(&bt.mtx, d, CVM_TK_CATCH);
     bt.mtx.nodirty = 0;
+    bt.mtx.catch_move = true;      // (12-19, Arlo: arriving on the drum page could take the bass drum's level and tone) a knob takes a
+                                   // track's pot only after it has been turned AND has reached the pot's value
+
     audio_status_set_voices("beats", "");
     ESP_LOGI(TAG, "kits %u + %u bytes", (unsigned)sizeof(drum808_t), (unsigned)sizeof(drum909_t));
     return ESP_OK;
@@ -293,7 +296,7 @@ MACHINE_HOT void bt_engine_block(float *l, float *r, const machine_io_t *io, boo
         // a new target: pick up afresh. And not at once — at start the conditioned
         // knob readings climb from zero to where the knobs sit, crossing every
         // value on the way, which CATCH would take for a pick-up
-        if (key != bt.knob_key) { if (bt.knob_key == -1) bt.knob_settle = 90; bt.knob_key = key; cvmtx_rearm(&bt.mtx); }
+        if (key != bt.knob_key) { if (bt.knob_key < 0) bt.knob_settle = bt.knob_key == -1 ? 90 : 30; bt.knob_key = key; cvmtx_rearm(&bt.mtx); }      // (back from another page: a short settle too)
         if (bt.knob_settle > 0) { bt.knob_settle--; cvmtx_rearm(&bt.mtx); }
         { int cs = clock_core_src(); bt.mtx.skip_src = (cs >= 0 && cs <= 7) ? (int8_t)cs : -1; }
         for (int d = 0; d < 4; d++) {
