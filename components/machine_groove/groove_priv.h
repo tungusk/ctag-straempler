@@ -104,6 +104,10 @@ typedef struct {
     int8_t prev_step;
     int8_t  cv_beat;                // the bank slot the Beat CV last sat in (-1 = not read yet)
     int8_t  bank_cur;               // the beat bank entry last loaded: -1 none, GV_BANK_N = Random
+    // THE LOOP (Arlo 12-19): TR2 holds the drums and both lines in a window of steps. K6 moves the window and
+    // K7 sets its length while it is on (borrowed from the page). The song carries on underneath.
+    volatile uint8_t sl_on;       // audio task writes
+    uint8_t sl_li;                // length, an index into gv_sl_len[] (saved "lpn")
     uint8_t beat_dens;              // the beat generator's density, 0..100
     // master bus (X0X): compressor + pump, filter, limiter
     master_t mst;
@@ -136,6 +140,9 @@ extern groove_state_t gv;
 #define GV_DSRC() (gv.arr_dsrc ? gv.arr_dsrc : gv.dsrc)     // what the drums are right now
 
 void gv_beat_redens(void);       // AUDIO TASK: the playing generated beat again, at the density now set
+#define GV_SL_N 7
+extern const uint8_t gv_sl_len[GV_SL_N];          // steps: 1 2 3 4 6 8 16
+extern const char *const gv_sl_name[GV_SL_N];
 void gv_new_beat(void);          // AUDIO TASK (the UI asks with gv_bank_ask(gv_bank_n()))
 void gv_btn_line(int y, bool force);     // the status line of the three play pages: what TR1 / TR2 do now, and the recorder (UI task)
 void gv_rec_toggle(void);        // the hub's Record row (UI task)

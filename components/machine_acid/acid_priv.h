@@ -44,6 +44,10 @@ typedef struct {
     volatile int  step;             // step last played (-1 = none)
     volatile uint8_t regen;         // bit v: write a new line for voice v (audio task does it between blocks)
     int64_t last_idx; bool have_idx;
+    // a host's loop: see beats_priv.h
+    uint8_t host_loop_n, host_loop_s0; int64_t host_loop_i0;
+    uint8_t host_borrow;            // CV channels (bit n = CV n+1) the host has borrowed: knobs on them are held
+
     uint32_t pulse0; uint8_t rebar;  // a host's restart: the clock pulse that is step 0; the next step search starts the bar afresh (beats_priv.h)
     volatile uint32_t idx16;        // last_idx for readers outside the audio task (the 16th count, low bits)
     bool sounding[AC_VOICES]; bool prev_slide[AC_VOICES];

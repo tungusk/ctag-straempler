@@ -75,7 +75,7 @@ static void draw_label(int t)
 
 static void draw_head(void)
 {
-    int st = bt.step;
+    int st = bt.host_loop_n ? bt.play_step : bt.step;    // (a host's loop: the cursor shows what is playing)
     if (st == s_head) return;
     if (s_head >= 0) TFT_fillRect(GX + s_head * CW + 2, GY - 5, CW - 4, 3, (color_t){30, 31, 35});
     if (st >= 0)     TFT_fillRect(GX + st * CW + 2, GY - 5, CW - 4, 3, (color_t){0, 255, 0});

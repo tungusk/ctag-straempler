@@ -74,6 +74,12 @@ typedef struct {
     uint8_t host_retrig, rebar;     // rebar: the next step search starts a bar afresh
     uint32_t pulse0, retrig_seq;    // the clock pulse that is step 0; counts restarts (a host's other engines follow)
     uint8_t host_build;             // a host's SNARE BUILD over this bar: bars in the build << 4 | this bar (1..); 0 = none. Quarters, then 8ths, then 16ths, getting louder
+    // A HOST'S LOOP (Groove, 12-19): the pattern is read from a window of host_loop_n steps starting at step
+    // host_loop_s0, counted from 16th index host_loop_i0. The clock's own step carries on underneath (the host's
+    // bar count, arranger and screen positions are untouched), so letting go lands where the song has got to.
+    uint8_t host_loop_n, host_loop_s0; int64_t host_loop_i0;
+    uint8_t host_borrow;            // CV channels (bit n = CV n+1) the host has borrowed: knobs on them are held
+    volatile int8_t play_step;      // the pattern step last PLAYED (= step unless a loop is on), for the grid cursor
     uint8_t host_cut_from;          // a host's ANTI-FILL: from this step (1..15) to the bar line the drums say nothing; 0 = no cut
     uint16_t host_skip;             // bit per track a host leaves out right now (Groove's arranger: the bar before a change)
     volatile uint8_t shed;

@@ -62,15 +62,37 @@ static void gv_drum_step(int step, long idx)             // audio task, from the
     gv_loop_step(d - 1, (uint32_t)(idx >> 4), step, bpm);
 }
 
+const uint8_t gv_sl_len[GV_SL_N] = { 1, 2, 3, 4, 6, 8, 16 };
+const char *const gv_sl_name[GV_SL_N] = { "1/16", "1/8", "3/16", "1/4", "3/8", "1/2", "1bar" };
 // groove_process's own state between blocks. One struct, zeroed with the machine: as function statics these
 // outlived a machine switch (a phantom restart on the first block, a held TR2 remembered, the load guard's
 // hold and the knob medians carried over).
 static struct {
     int8_t rstep, ls; uint8_t ctl, wt, prev, acc_n; uint16_t hold; int32_t owed;
+    int16_t k6, k7, c6, c7; bool m6, m7; uint16_t tr2_held;     // the loop: K6 / K7 now, where they were when it came on, moved since
     uint32_t wr, lr, rt, acc[4];
     cvmed_t med[8];
     float cyc, tr[2], tg[2]; int key;
 } gst;
+
+// audio task. On: the window starts on the length's own grid at the step that is playing (so the loop carries
+// straight on from it); a length that does not divide the bar (3, 6 steps) starts at the step itself.
+static void gv_sl_set(bool on)
+{
+    if (on && !(bt.run && bt.have_idx)) return;              // nothing is playing: nothing to hold
+    if (on) {
+        const int n = gv_sl_len[gv.sl_li < GV_SL_N ? gv.sl_li : 3];
+        const int64_t bi = bt.last_idx, ai = ac.have_idx ? ac.last_idx : bt.last_idx;
+        const int bs = (int)(((bi % 16) + 16) % 16), as = (int)(((ai % 16) + 16) % 16);
+        const int bo = (16 % n == 0) ? bs % n : 0, ao = (16 % n == 0) ? as % n : 0;
+        bt.host_loop_s0 = (uint8_t)(bs - bo); bt.host_loop_i0 = bi - bo;
+        ac.host_loop_s0 = (uint8_t)(as - ao); ac.host_loop_i0 = ai - ao;
+        bt.host_loop_n = ac.host_loop_n = (uint8_t)n;
+        gst.c6 = gst.k6; gst.c7 = gst.k7; gst.m6 = gst.m7 = false;
+    } else bt.host_loop_n = ac.host_loop_n = 0;
+    bt.host_borrow = ac.host_borrow = on ? 0x60 : 0;         // CV6 and CV7: the page's knobs there wait
+    gv.sl_on = on ? 1 : 0;
+}
 static void gs_reset(void)
 {
     memset(&gst, 0, sizeof(gst));
@@ -112,7 +134,7 @@ static esp_err_t groove_start(void)
     cvmtx_init(&gv.cmtx, k_cv_labels, GC_N, NULL);
     gv.part_on[0] = gv.part_on[1] = true;
     gv.mod_kit = -1;
-    gv.pat_next = -1; gv.chain_len = 1; gv.prev_step = -1; gv.beat_dens = 50;
+    gv.pat_next = -1; gv.chain_len = 1; gv.prev_step = -1; gv.beat_dens = 50; gv.sl_li = 3;
     master_init(&gv.mst);
     master_set(&gv.mst, MST_LIMIT, 0);          // the rack's soft limiter follows; this one costs a look-ahead
     master_set(&gv.mst, MST_PUMPSRC, PUMP_BOTH);
@@ -181,11 +203,34 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         { int cs = clock_core_src(); gv.mtx.skip_src = (cs >= 0 && cs <= 7) ? (int8_t)cs : -1; }
         if (gv.settle > 0) { gv.settle--; cvmtx_rearm(&gv.mtx); }
         for (int d = 0; d < GVM_N; d++) {
-            cvmtx_hold(&gv.mtx, d, gv.focus != GV_F_MIX);
+            { const int sc = cvmtx_src(&gv.mtx, d);          // (K6 / K7 are the loop's while it is on)
+              cvmtx_hold(&gv.mtx, d, gv.focus != GV_F_MIX || (gv.sl_on && (sc == 5 || sc == 6))); }
             cvmtx_set_base(&gv.mtx, d, (float)gv.level[d] / 127.0f);
         }
         cvmtx_track(&gv.mtx, cvm);
         for (int d = 0; d < GVM_N; d++) { float k; if (cvmtx_abs(&gv.mtx, d, &k)) gv.level[d] = (uint8_t)(k * 127.0f + 0.5f); }
+        // THE LOOP'S KNOBS: K6 = where the window sits in the bar, K7 = how long it is. Each does nothing until it
+        // has been moved (3 % of its travel) after the loop came on, so turning the loop on never jumps.
+        gst.k6 = (int16_t)cvm[5]; gst.k7 = (int16_t)cvm[6];
+        if (gv.sl_on) {
+            if (!gst.m7 && (gst.k7 - gst.c7 > 120 || gst.c7 - gst.k7 > 120)) gst.m7 = true;
+            if (!gst.m6 && (gst.k6 - gst.c6 > 120 || gst.c6 - gst.k6 > 120)) gst.m6 = true;
+            if (gst.m7) {                                   // a cell each, with a little hysteresis at the edges
+                const float x = (float)gst.k7 * ((float)GV_SL_N / 4096.0f), dx = x - ((float)gv.sl_li + 0.5f);
+                if (dx > 0.65f || dx < -0.65f) {
+                    int li = (int)x; li = li < 0 ? 0 : li >= GV_SL_N ? GV_SL_N - 1 : li;
+                    if (li != gv.sl_li) { gv.sl_li = (uint8_t)li; bt.host_loop_n = ac.host_loop_n = gv_sl_len[li]; machine_state_dirty(); }
+                }
+            }
+            if (gst.m6) {
+                const int n = gv_sl_len[gv.sl_li], g = (16 % n == 0) ? n : 1;
+                const float x = (float)gst.k6 * (16.0f / 4096.0f), dx = x - ((float)bt.host_loop_s0 + 0.5f * (float)g);
+                if (dx > 0.65f * (float)g || dx < -0.65f * (float)g) {
+                    int s0 = ((int)x / g) * g; s0 = s0 < 0 ? 0 : s0 > 15 ? 15 : s0;
+                    bt.host_loop_s0 = ac.host_loop_s0 = (uint8_t)s0;
+                }
+            }
+        }
 
         // master pots asked for by the UI or a preset; the Pump fader IS the PUMP pot
         for (int i = 0; i < MST_NPARAMS; i++)
@@ -353,8 +398,13 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     {
         uint8_t pressed = gst.prev & (~io->trig_level) & 0x03;
         gst.prev = io->trig_level;
-        ac.host_tr2_off = gv.focus != GV_F_ACID;
-        if ((pressed & 2) && gv.focus == GV_F_DRUMS) gv_new_beat();
+        // TR2 IS THE LOOP on every page (Arlo 12-19; a new line is the encoder press, a new beat the hub row).
+        // A tap turns it on and the next tap off; held longer than 0.4 s it lasts as long as the hold.
+        ac.host_tr2_off = true;
+        if (!bt.run && gv.sl_on) gv_sl_set(false);
+        if (pressed & 2) { gst.tr2_held = 0; gv_sl_set(!gv.sl_on); }
+        else if (!(io->trig_level & 2)) { if (gst.tr2_held < 60000) gst.tr2_held++; }
+        else { if (gst.tr2_held > 550 && gv.sl_on) gv_sl_set(false); gst.tr2_held = 0; }
     }
     // AN EXTERNAL CLOCK IS THE TRANSPORT (Arlo 12-11): Groove starts when a patched
     // clock locks and stops when it goes quiet. Run / TR1 still work by hand in
@@ -575,6 +625,8 @@ static cJSON *groove_preset_save(void)
     cJSON_AddNumberToObject(o, "mlvl", gv.level[GVM_MASTER]);
     cJSON_AddNumberToObject(o, "pmp", gv.level[GVM_PUMP]);
     cJSON_AddNumberToObject(o, "bdens", gv.beat_dens);
+    cJSON_AddNumberToObject(o, "lpn", gv.sl_li);
+    cJSON_AddNumberToObject(o, "lpon", gv.sl_on);          // read-only: is the loop on
     { int t[MST_NPARAMS]; for (int i = 0; i < MST_NPARAMS; i++) t[i] = gv.mst_want[i] >= 0 ? gv.mst_want[i] : gv.mst.pot[i]; cJSON_AddItemToObject(o, "mst", cJSON_CreateIntArray(t, MST_NPARAMS)); }
     gv_pat_save(o);
     { cJSON *la = cJSON_AddArrayToObject(o, "loops"); for (int i = 0; i < GV_LOOPS; i++) cJSON_AddItemToArray(la, cJSON_CreateString(gv_loop_name(i))); }
@@ -620,6 +672,7 @@ static void groove_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "don")) && cJSON_IsBool(j)) gv.part_on[0] = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "aon")) && cJSON_IsBool(j)) gv.part_on[1] = cJSON_IsTrue(j);
     cvmtx_load(&gv.cmtx, node);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "lpn")) && cJSON_IsNumber(j)) gv.sl_li = (uint8_t)(j->valueint < 0 ? 0 : j->valueint >= GV_SL_N ? GV_SL_N - 1 : j->valueint);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "bdens")) && cJSON_IsNumber(j)) { const uint8_t was = gv.beat_dens; gv.beat_dens = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 100 ? 100 : j->valueint); if (gv.beat_dens != was) gv.dens_ask = true; }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "mst")) && cJSON_IsArray(j))
         for (int i = 0; i < MST_NPARAMS; i++) {
@@ -675,7 +728,7 @@ static int gv_inputs(machine_input_t *o, int max)
 {
     int n = 0;
     MI_ADD(mi("start / restart, hold = stop", 8));
-    MI_ADD(mi("new beat / new line (by page)", 9));
+    MI_ADD(mi("loop (hold: while held)", 9));
     return n;
 }
 

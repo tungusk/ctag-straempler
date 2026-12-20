@@ -188,7 +188,7 @@ static void ac_fire(int v, int step)
     if (ac.mute[v] || ac.silent || (ac.host_mute & (1u << v))) gate = G_REST;
     else if (!AC_IS_PAD(s_eng[v])) {
         // a FILL: the last beat or two are 16ths around the line's first note
-        if (ac.host_fill && step >= 16 - 4 * (ac.host_fill > 1 ? 2 : 1)) {
+        if (ac.host_fill && !ac.host_loop_n && step >= 16 - 4 * (ac.host_fill > 1 ? 2 : 1)) {
             static const int8_t k_f[4][8] = {
                 { 0, 0, 0, 12, 0, 0, 12, 12 }, { 0, 12, 0, 12, 0, 12, 7, 12 },
                 { 0, 0, 7, 7, 12, 12, 19, 24 }, { 12, 0, 0, 12, 0, 12, 12, 24 } };
@@ -264,7 +264,7 @@ MACHINE_HOT void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, b
     { int cs = clock_core_src(); ac.mtx.skip_src = (cs >= 0 && cs <= 7) ? (int8_t)cs : -1; }
     // HELD while another engine has the panel: the capture follows the knob, so
     // coming back arms each one where it sits
-    for (int d = 0; d < ACM_N; d++) cvmtx_hold(&ac.mtx, d, !knobs);
+    for (int d = 0; d < ACM_N; d++) { const int sc = cvmtx_src(&ac.mtx, d); cvmtx_hold(&ac.mtx, d, !knobs || (sc >= 0 && ((ac.host_borrow >> sc) & 1))); }
     // THE KNOBS FOLLOW THE SELECTED LINE, and the last four entries the other one.
     // Changing line re-arms them all, so a knob or CV takes a line's pot over only
     // once it moves (no jump).
@@ -345,6 +345,10 @@ MACHINE_HOT void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, b
             if (idx < ac.last_idx && ac.last_idx - idx < 8) continue;
             ac.last_idx = idx;
             ev[f] = (int)(((idx % AC_STEPS) + AC_STEPS) % AC_STEPS);
+            if (ac.host_loop_n) {                       // a host's loop: the lines read a window of steps
+                int64_t k = (idx - ac.host_loop_i0) % ac.host_loop_n; if (k < 0) k += ac.host_loop_n;
+                ev[f] = (ac.host_loop_s0 + (int)k) & (AC_STEPS - 1);
+            }
         }
         ac.idx16 = (uint32_t)ac.last_idx;
     } else if (ac.have_idx) {                        // the clock went away: let go of held notes

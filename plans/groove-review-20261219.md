@@ -189,4 +189,18 @@ Flashed, pushed. Renders identical to the reference (the suite runs with the wan
 - F18: "Beat Density" (was "New Beat Density") redoes the playing beat at once, from the same place on the
   map, when it is a generated beat nobody has edited since. A bank beat or an edited one is left alone.
 - F19: `tune` is no longer saved in a preset. POSTing it still works and holds until the machine restarts.
-Idea (Arlo, not built): a loop in Groove like Tracker's and the decks'. See the session notes.
+
+## The loop (Arlo 12-19 late): built, flashed
+
+TR2 is the loop on every page: a tap turns it on, the next tap off; held longer than 0.4 s it lasts as long as
+the hold. (A new line is the encoder press, a new beat the hub row.) The drums and both 303 lines read a window
+of steps: 1/16, 1/8, 3/16, 1/4, 3/8, 1/2 or 1 bar (`gv.sl_li`, saved `lpn`, default 1/4). While it is on K6 moves
+the window and K7 sets its length, each only after it has been turned; the page's own jobs on those two knobs
+wait and pick up by catch afterwards. The clock's step count runs on underneath (`host_loop_*` in the drum and
+303 engines remap only the pattern step), so the arranger, bar count, wander and FX moves keep their place and
+letting go lands where the song has got to. Fills and builds are held off while it is on.
+Simulator: kicks of a four-on-the-floor beat fall every 3 / 6 steps at those lengths, the bar position after
+release matches a render that never looped; regression renders identical except `transport` (its TR2 press).
+Unit: 460 us a block while looping, on time. Not heard.
+Not done: drums-only / 303-only loop; a "stays" release; with the arranger on, a pattern change under the loop
+changes what the window plays; a one-step window on a tied 303 step holds that note.

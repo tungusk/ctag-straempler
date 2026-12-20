@@ -359,15 +359,16 @@ void gv_btn_line(int y, bool force)
 {
     static const color_t COL[] = { {150, 155, 172}, {40, 210, 95}, {240, 70, 55}, {235, 180, 50} };   // plain, play, record, waiting
     static unsigned s_sig; static int s_y = -1;
-    char a[12], b[14], r[14] = ""; uint8_t ca = 0, cb = 0, cr = 2;
+    char a[12], b[16], r[14] = ""; uint8_t ca = 0, cb = 0, cr = 2;
     const int cs = clock_core_src();
     const bool lk = clock_core()->clk.locked && cs != CLK_SRC_OFF;
     if (!bt.run)   { snprintf(a, sizeof(a), "START"); }
     else if (!lk)  { snprintf(a, sizeof(a), "NO CLOCK"); ca = 3; }          // running, and nothing is moving it
     else           { snprintf(a, sizeof(a), "RESTART"); ca = 1; }
-    if (gv.focus == GV_F_DRUMS)     snprintf(b, sizeof(b), "NEW BEAT");
-    else if (gv.focus == GV_F_ACID) snprintf(b, sizeof(b), "NEW LINE %c", ac.sel ? 'B' : 'A');
-    else                            snprintf(b, sizeof(b), "-");
+    const int li = gv.sl_li < GV_SL_N ? gv.sl_li : 3;
+    if (gv.sl_on) { snprintf(b, sizeof(b), "LOOP %s", gv_sl_name[li]); cb = 1; }
+    else            { snprintf(b, sizeof(b), "LOOP %s", gv_sl_name[li]); }
+    if (gv.sl_on)                   { snprintf(r, sizeof(r), "K6pos K7len"); cr = 0; }   // the two knobs it borrows
     if (gv.rec == GV_REC_ARMED)       { snprintf(r, sizeof(r), "REC ARMED"); cr = 3; }
     else if (gv.rec == GV_REC_ON)     snprintf(r, sizeof(r), "REC %d", (int)gv.rec_bars);
     else if (gv.rec == GV_REC_ENDING) { snprintf(r, sizeof(r), "REC ENDS"); cr = 3; }

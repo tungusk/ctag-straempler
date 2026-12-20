@@ -225,10 +225,14 @@ static void bt_fill(int kit, int step)
 
 static void bt_fire(int kit, int step, long idx)
 {
-    uint16_t m = (uint16_t)(1u << step);
-    if (bt.host_cut_from && step >= bt.host_cut_from) { bt.step = step; if (bt.host_step) bt.host_step(-1, idx); return; }
+    int ps = step;                                   // the pattern step that sounds
+    const bool lp = bt.host_loop_n != 0;
+    if (lp) { int64_t k = (idx - bt.host_loop_i0) % bt.host_loop_n; if (k < 0) k += bt.host_loop_n; ps = (bt.host_loop_s0 + (int)k) & (BT_STEPS - 1); }
+    uint16_t m = (uint16_t)(1u << ps);
+    bt.play_step = (int8_t)ps;
+    if (!lp && bt.host_cut_from && step >= bt.host_cut_from) { bt.step = step; if (bt.host_step) bt.host_step(-1, idx); return; }
     if (bt.host_step) bt.host_step(step, idx);
-    bt_fill(kit, step);
+    if (!lp) bt_fill(kit, step);                     // a loop repeats the pattern: no fill or build over it
     if (bt.host_noseq) { bt.step = step; return; }
     const uint8_t (*const k_tier)[BT_TRACKS] = bt_tier;
     const uint8_t shed = bt.shed > bt.host_shed ? bt.shed : bt.host_shed;
@@ -301,7 +305,8 @@ MACHINE_HOT void bt_engine_block(float *l, float *r, const machine_io_t *io, boo
         { int cs = clock_core_src(); bt.mtx.skip_src = (cs >= 0 && cs <= 7) ? (int8_t)cs : -1; }
         for (int d = 0; d < 4; d++) {
             const x0x_param_t *p = bt_param(kit, trk, d);
-            cvmtx_hold(&bt.mtx, d, p == NULL);
+            { const int sc = cvmtx_src(&bt.mtx, d);
+              cvmtx_hold(&bt.mtx, d, p == NULL || (sc >= 0 && ((bt.host_borrow >> sc) & 1))); }
             if (p) cvmtx_set_base(&bt.mtx, d, (float)s_pots[kit][trk][d] / (float)p->max);
         }
         cvmtx_track(&bt.mtx, cvm);
@@ -353,7 +358,7 @@ MACHINE_HOT void bt_engine_block(float *l, float *r, const machine_io_t *io, boo
         else s_held = 0;
     } else
     if (tr1 && (pressed & 1)) bt.run = !bt.run;
-    if (!bt.run) { bt.have_idx = false; bt.step = -1; }
+    if (!bt.run) { bt.have_idx = false; bt.step = -1; bt.play_step = -1; }
 
     float rev[N], dly[N];
     memset(rev, 0, sizeof(rev)); memset(dly, 0, sizeof(dly));
