@@ -2,8 +2,7 @@
 // 303 lines' steps). The sounds — every pot — are shared by all of them. The
 // pattern playing lives in the engines (bt.on/acc, ac.line[].step), so the pages
 // edit it in place; a slot is only a parking place. A change of pattern is made
-// at the bar line. Outside the arranger a slot never used yet takes a beat from
-// the bank and keeps the lines; under the arranger it carries on with both.
+// at the bar line, and a slot never used yet starts as a copy of what was playing.
 #include <string.h>
 #include <stdio.h>
 #include "machine.h"
@@ -54,8 +53,10 @@ void gv_pat_tag(void)
 {
     char t[32];
     if (gv.pat_next >= 0 && gv.pat_next != gv.pat_cur) snprintf(t, sizeof(t), "P%d>%d", gv.pat_cur + 1, gv.pat_next + 1);
-    else if (gv.arr_bars && gv.arr_track) snprintf(t, sizeof(t), "T%d P%d %d/%d", (gv.arr_track % 9) + 1, gv.pat_cur + 1, gv.arr_count + 1, gv_arr_len(gv.pat_cur));
-    else if (gv.arr_bars) snprintf(t, sizeof(t), "P%d %d/%d", gv.pat_cur + 1, gv.arr_count + 1, gv_arr_len(gv.pat_cur));
+    else if (gv.arr_bars) {                    // the arranger: where in the arc, by name, and the bar of the section
+        static const char *const k_sec[GV_PATS] = { "Intro", "Main", "Break", "Peak", "Main2", "Down", "Peak2", "Outro" };
+        snprintf(t, sizeof(t), "%s %d/%d", k_sec[gv.pat_cur & 7], gv.arr_count + 1, gv_arr_len(gv.pat_cur));
+    }
     else if (gv.chain_len > 1) snprintf(t, sizeof(t), "P%d/%d", gv.pat_cur + 1, gv.chain_len);
     else snprintf(t, sizeof(t), "P%d", gv.pat_cur + 1);
     t[sizeof(bt.host_tag) - 1] = 0;
@@ -293,10 +294,11 @@ void gv_pat_block(void)
         if (gv.arr_bars) ac.regen_quiet = 3; else machine_state_dirty();
         return;
     }
-    // an unused slot: the 303 lines carry on, and the drums take a beat from the
-    // bank, so a fresh unit has eight different patterns to switch between
-    gv.bank_cur = -1;
-    if (gv.pat[next].used) unpark(&gv.pat[next]);
+    // AN UNUSED SLOT STARTS AS A COPY of what is playing: the drums and the lines carry on, to be changed
+    // from there (the beat tag still walks the bank). It used to take a beat from the bank by its number, so
+    // a chain over fresh slots was four unrelated beats a bar each, and stepping through the patterns once
+    // left the arranger an arc of them (12-19).
+    if (gv.pat[next].used) { gv.bank_cur = -1; unpark(&gv.pat[next]); }
     else if (gv.arr_bars) {
         // under the arranger a record keeps its beat: the drums and the lines carry
         // on into the new section, and the second half (main 2) brings a new 303 line
@@ -305,7 +307,6 @@ void gv_pat_block(void)
         else if (next == 2 || next == 6) { const int v = (!AC_IS_PAD(ac.eng[1]) && !ac.mute[1] && next == 2) ? 1 : 0; if (!AC_IS_PAD(ac.eng[v])) ac_new_line(v); }
         else if (next == 3 && !AC_IS_PAD(ac.eng[0])) ac_new_line(0);
     }
-    else gv_bank_load((next * 3 + 1) % gv_bank_n());
     gv_bank_tag();
     gv.pat_cur = (int8_t)next;
     if (gv.arr_bars) { arr_voices(next); gv_bank_tag(); }

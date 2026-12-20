@@ -83,6 +83,7 @@ typedef struct {
     char host_tag[12];              // shown after the kit name in the Live header ("P3")
     volatile uint32_t redraw_seq;   // a host changed the pattern under the page: repaint the grid
     volatile uint32_t focus_seq;    // bumped when one of this machine's pages is entered (a host reads it)
+    void (*host_line)(int y, bool force);   // a host's own status line under the grid (Groove: what TR1 / TR2 do right now)
     int long_target;                // menu id a long press on Live opens (0 = Setup); a host may repoint it
 } beats_state_t;
 

@@ -23,7 +23,8 @@
 #define GX 28
 #define GY 20
 #define CW 18
-#define RH 16
+#define RH 15                       // (16 until 12-19: the eleven rows gave up a pixel each for a host's status line)
+#define LINE_Y (GY + BT_TRACKS * RH + 2)
 #define STRIP_Y (240 - KSTRIP_H)
 
 // SATURATED RGB (Arlo 12-11): every colour on these pages has one channel full and
@@ -36,6 +37,7 @@ static int s_head = -2;
 static int s_kit = -1;
 static kstrip_t s_strip;
 static unsigned s_hdr_sig = ~0u;
+static uint16_t s_skip;              // the rows a host is resting, as drawn (dimmed)
 
 static void draw_cell(int t, int s)
 {
@@ -43,7 +45,9 @@ static void draw_cell(int t, int s)
     uint16_t m = (uint16_t)(1u << s);
     color_t c = k_track_col[t], f;
     const int kit = bt.kit;
-    if (bt.acc[kit][t] & m)      f = (color_t){255, 255, 255};
+    if (s_skip & (1u << t)) c = (color_t){ (uint8_t)(c.r / 4), (uint8_t)(c.g / 4), (uint8_t)(c.b / 4) };     // resting: the pattern is there, it is not heard
+    const color_t acc = (s_skip & (1u << t)) ? (color_t){70, 70, 74} : (color_t){255, 255, 255};
+    if (bt.acc[kit][t] & m)      f = acc;
     else if (bt.on[kit][t] & m)  f = c;
     else if ((s & 3) == 0)  f = (color_t){9, 9, 11};
     else                    f = (color_t){0, 0, 0};
@@ -62,7 +66,8 @@ static void draw_label(int t)
     _bg = TFT_BLACK;
     bool here = (t == bt.cur_track) && !bt.cur_hdr, pick = here && bt.cur_step < 0;
     _bg = pick ? k_track_col[t] : TFT_BLACK;
-    _fg = pick ? TFT_BLACK : here ? TFT_WHITE : k_track_col[t];
+    const color_t tc = k_track_col[t];
+    _fg = pick ? TFT_BLACK : here ? TFT_WHITE : (s_skip & (1u << t)) ? (color_t){ (uint8_t)(tc.r / 3), (uint8_t)(tc.g / 3), (uint8_t)(tc.b / 3) } : tc;
     TFT_fillRect(0, GY + t * RH, GX - 2, RH, _bg);
     TFT_print((char *)bt_track_name(bt.kit, t), 4, GY + t * RH + (RH - TFT_getfontheight()) / 2);
     TFT_setFont(DEFAULT_FONT, NULL);
@@ -160,6 +165,7 @@ static void live_full_redraw(void)
     TFT_setFont(DEF_SMALL_FONT, NULL);
     _bg = TFT_BLACK; _fg = TFT_WHITE;
     for (int s = 0; s < BT_STEPS; s++) TFT_fillRect(GX + s * CW + 2, GY - 5, CW - 4, 3, (color_t){30, 31, 35});
+    s_skip = bt.host_skip;
     for (int t = 0; t < BT_TRACKS; t++) {
         draw_label(t);
         for (int s = 0; s < BT_STEPS; s++) draw_cell(t, s);
@@ -171,6 +177,21 @@ static void live_full_redraw(void)
     s_kit = bt.kit;
     draw_head();
     draw_header(true);
+    if (bt.host_line) bt.host_line(LINE_Y, true);
+}
+
+// a host rests rows (an arranger's intro and breaks): those rows dim, repainted only when the set changes
+static void draw_rests(void)
+{
+    const uint16_t now = bt.host_skip, ch = (uint16_t)(now ^ s_skip);
+    if (!ch) return;
+    s_skip = now;
+    for (int t = 0; t < BT_TRACKS; t++) {
+        if (!(ch & (1u << t))) continue;
+        draw_label(t);
+        for (int s = 0; s < BT_STEPS; s++) draw_cell(t, s);
+    }
+    _bg = TFT_BLACK;
 }
 
 // The cursor is either on a track's NAME (turn = change track, press = go into
@@ -235,10 +256,10 @@ static int beats_live_handler(int it_id, int event, void *ev_data)
         }
         case EV_TIMER_REPEATING_FAST:
             { static uint32_t seen; if (bt.redraw_seq != seen) { seen = bt.redraw_seq; live_full_redraw(); } }
-            draw_head(); draw_strip(); break;
+            draw_rests(); draw_head(); draw_strip(); if (bt.host_line) bt.host_line(LINE_Y, false); break;
         case EV_TIMER_REPEATING_SLOW:
             if (bt.kit != s_kit) live_full_redraw();      // the kit changed under the page (web, preset)
-            draw_head(); draw_header(false); draw_strip();
+            draw_rests(); draw_head(); draw_header(false); draw_strip(); if (bt.host_line) bt.host_line(LINE_Y, false);
             break;
         case EV_LONG_PRESS: return bt.long_target ? bt.long_target : M_BEATS_SETUP;
         default: break;
@@ -265,6 +286,7 @@ static const setup_item_t bt_setup_items[] = {
 #define BT_ROW_CLK   (BT_ROW_RUN + 1)
 #define BT_ROW_CLEAR (BT_ROW_RUN + 2)
 
+static bool s_clear_ask;                 // Clear Track pressed once: the next press on it clears (any other row withdraws it)
 static void bt_setup_val(int i, char *v, size_t n)
 {
     int t = bt.edit_track;
@@ -275,21 +297,24 @@ static void bt_setup_val(int i, char *v, size_t n)
     if (i == BT_ROW_TRK) { snprintf(v, n, "%s", bt_track_name(kit, t)); return; }
     if (i >= BT_ROW_POT0 && i < BT_ROW_POT0 + BT_NPOT) {
         const x0x_param_t *p = bt_param(kit, t, i - BT_ROW_POT0);
-        if (!p) snprintf(v, n, "-");
-        else if (p->names) snprintf(v, n, "%s %s", p->name, p->names[bt_get(kit, t, i - BT_ROW_POT0)]);
-        else snprintf(v, n, "%s %d", p->name, bt_get(kit, t, i - BT_ROW_POT0));
+        if (!p) snprintf(v, n, "-");                      // (the row's label is the pot's name: see bt_rows_build)
+        else if (p->names) snprintf(v, n, "%s", p->names[bt_get(kit, t, i - BT_ROW_POT0)]);
+        else snprintf(v, n, "%d", bt_get(kit, t, i - BT_ROW_POT0));
         return;
     }
     if (i >= BT_ROW_FX && i < BT_ROW_FX + 2) { snprintf(v, n, "%s >", fxrack_slot_name(&bt_rk, i - BT_ROW_FX)); return; }
     if (i == BT_ROW_RUN)   snprintf(v, n, "%s", bt.run ? "ON" : "OFF");
     if (i == BT_ROW_CLK)   snprintf(v, n, "%s", clock_source_name(clock_core_src()));
-    if (i == BT_ROW_CLEAR) snprintf(v, n, "%s", t == BT_TRACKS ? "all" : bt_track_name(kit, t));
+    if (i == BT_ROW_CLEAR) { if (s_clear_ask) snprintf(v, n, "clears %s: again", t == BT_TRACKS ? "all" : bt_track_name(kit, t)); else snprintf(v, n, "%s", t == BT_TRACKS ? "all" : bt_track_name(kit, t)); }
 }
 
 static void bt_adj(int i, int dir)
 {
     int t = bt.edit_track;
     const int kit = bt.kit;
+    if (i == BT_ROW_CLEAR && !s_clear_ask) { s_clear_ask = true; return; }     // twice: there is no way back from it
+    const bool go = s_clear_ask; s_clear_ask = false;
+    if (i == BT_ROW_CLEAR && !go) return;
     if (i == BT_ROW_KIT) { bt.kit = kit ? BT_808 : BT_909; return; }
     if (i == BT_ROW_LVL) { int l = bt.level[kit] + dir * 2; bt.level[kit] = (uint8_t)(l < 0 ? 0 : l > 127 ? 127 : l); return; }
     if (i == BT_ROW_SWG) { int w = bt.swing + dir * 4; bt.swing = (uint8_t)(w < 0 ? 0 : w > 100 ? 100 : w); return; }
@@ -356,13 +381,47 @@ static int bt_setup_action(int i)
     return 0;
 }
 
+// THE ROWS SHOWN (12-19): a pot's row carries the pot's name, and a track's page has only the pots it has.
+// Under a host that has its own Kit / Swing / Run / Clock rows and a mixer (Groove), those and Level are left
+// out: one place for each.
+#define BT_NROWS ((int)(sizeof(bt_setup_items) / sizeof(bt_setup_items[0])))
+static setup_item_t s_rows[BT_NROWS];
+static uint8_t s_map[BT_NROWS];
+static setup_menu_t bt_setup;
+static void bt_rows_build(void)
+{
+    const bool hosted = bt.host_pat_adj != NULL;
+    int n = 0;
+    for (int i = 0; i < BT_NROWS; i++) {
+        const char *lab = bt_setup_items[i].label;
+        if (hosted && (i == BT_ROW_KIT || i == BT_ROW_LVL || i == BT_ROW_SWG || i == BT_ROW_RUN || i == BT_ROW_CLK)) continue;
+        if (i >= BT_ROW_POT0 && i < BT_ROW_POT0 + BT_NPOT) {
+            const x0x_param_t *p = bt_param(bt.kit, bt.edit_track, i - BT_ROW_POT0);
+            if (!p) continue;
+            lab = p->name;
+        }
+        s_rows[n] = (setup_item_t){ lab, bt_setup_items[i].kind };
+        s_map[n++] = (uint8_t)i;
+    }
+    bt_setup.n = n;
+    if (bt_setup.pos >= n) bt_setup.pos = n - 1;
+}
+static void bt_row_val(int i, char *v, size_t n) { bt_setup_val(s_map[i], v, n); }
+static void bt_row_adj(int i, int dir)
+{
+    const int r = s_map[i];
+    bt_adj(r, dir);
+    if (r == BT_ROW_TRK || r == BT_ROW_KIT) bt_rows_build();     // another track: its pots (Kit and Track sit above the pot rows)
+}
+static int bt_row_act(int i) { return bt_setup_action(s_map[i]); }
+
 static setup_menu_t bt_setup = {
-    .items = bt_setup_items,
-    .n = (int)(sizeof(bt_setup_items) / sizeof(bt_setup_items[0])),
+    .items = s_rows,
+    .n = BT_NROWS,
     .title = "Beats Setup",
     .aff_label = "Machine", .aff_target = M_MORE,
     .live_target = M_BEATS_LIVE,
-    .render = bt_setup_val, .adjust = bt_adj, .action = bt_setup_action,
+    .render = bt_row_val, .adjust = bt_row_adj, .action = bt_row_act,
 };
 
 static int beats_setup_handler(int it_id, int event, void *ev_data)
@@ -370,6 +429,8 @@ static int beats_setup_handler(int it_id, int event, void *ev_data)
     (void)it_id; (void)ev_data;
     if (event == EV_ENTERED_MENU) {
         bt.focus_seq++;
+        s_clear_ask = false;
+        bt_rows_build();
         if (bt.host_pat_adj) { bt_setup.title = "Drum Setup"; bt_setup.aff_label = "Groove"; bt_setup.aff_target = M_GROOVE_HUB; }   // hosted: named as the hub names it, and back to the hub
     }
     return setup_menu_event(&bt_setup, event);

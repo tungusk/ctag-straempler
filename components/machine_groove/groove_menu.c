@@ -25,32 +25,70 @@
 #include "sample_browser.h"
 #include "sample_ram.h"
 
-enum { H_DRUMS = 0, H_LINE, H_MIX, H_PAT, H_ARR, H_EVO, H_ALOOP, H_SFX, H_WANDER, H_DFX, H_REC, H_SONG, H_CHAIN, H_COPY, H_PASTE, H_CLEAR, H_NEWBEAT, H_DENS, H_DSRC, H_LOOP1, H_LOOP2, H_LOOP3, H_LOOP4, H_LPLAY, H_INGATE, H_MASTER, H_MATRIX, H_DSETUP, H_ASETUP, H_DON, H_AON, H_KIT, H_SWING, H_RUN, H_CLK, H_N };
-static const setup_item_t gv_items[H_N] = {
-    {"Drum Grid", ST_ACTION}, {"Acid Line", ST_ACTION}, {"Mixer", ST_ACTION},
-    {"Pattern", ST_RANGE}, {"Arrange", ST_RANGE}, {"Next Tracks", ST_TOGGLE}, {"Arrange Loops", ST_TOGGLE}, {"Arrange SFX", ST_TOGGLE}, {"Knob Wander", ST_TOGGLE}, {"Drum FX", ST_TOGGLE}, {"Record", ST_ACTION}, {"Song From This", ST_ACTION}, {"Chain", ST_RANGE}, {"Copy Pattern", ST_ACTION}, {"Paste Pattern", ST_ACTION}, {"Clear Pattern", ST_ACTION},
-    {"New Beat", ST_ACTION}, {"Beat Density", ST_RANGE},
-    {"Drums From", ST_TOGGLE}, {"Loop 1", ST_ACTION}, {"Loop 2", ST_ACTION}, {"Loop 3", ST_ACTION}, {"Loop 4", ST_ACTION}, {"Loop Play", ST_TOGGLE}, {"Input Gate", ST_TOGGLE}, {"Master", ST_ACTION},
-    {"CV Matrix", ST_ACTION}, {"Drum Setup", ST_ACTION}, {"Acid Setup", ST_ACTION},
-    {"Drums", ST_TOGGLE}, {"303", ST_TOGGLE}, {"Kit", ST_TOGGLE}, {"Swing", ST_RANGE}, {"Run", ST_TOGGLE}, {"Clock Src", ST_TOGGLE},
+// THE HUB (12-19: it was 35 rows in one list). Three short pages now, all drawn from one set of rows by id:
+//   Groove         clock, tempo, transport, pattern, the parts, and the ways down to everything else
+//   Groove Arrange the arranger's options (they do nothing while Arrange is off, and used to sit beside it looking live)
+//   Pattern Tools  copy / paste / clear / new beat
+// The sampled-loop player is stashed (Arlo 12-11, until there are better loops): GV_LOOP_UI brings its rows back.
+#define GV_LOOP_UI 0
+enum { H_CLK = 0, H_BPM, H_RUN, H_PAT, H_CHAIN, H_ARRPG, H_KIT, H_SWING, H_DON, H_AON, H_TOOLS, H_REC, H_INLVL, H_INGATE, H_MASTER, H_MATRIX, H_DSETUP, H_ASETUP,
+       H_ARR, H_EVO, H_SFX, H_DFX, H_WANDER, H_ALOOP,
+       H_COPY, H_PASTE, H_CLEAR, H_NEWBEAT, H_DENS,
+       H_DSRC, H_LOOP1, H_LOOP2, H_LOOP3, H_LOOP4, H_LPLAY, H_N };
+static const struct { const char *label; uint8_t kind; } k_row[H_N] = {
+    [H_CLK] = {"Clock", ST_TOGGLE}, [H_BPM] = {"Tempo", ST_RANGE}, [H_RUN] = {"Run", ST_TOGGLE},
+    [H_PAT] = {"Pattern", ST_RANGE}, [H_CHAIN] = {"Chain", ST_RANGE}, [H_ARRPG] = {"Arrange", ST_ACTION},
+    [H_KIT] = {"Kit", ST_TOGGLE}, [H_SWING] = {"Swing", ST_RANGE}, [H_DON] = {"Drums", ST_TOGGLE}, [H_AON] = {"Lines", ST_TOGGLE},
+    [H_TOOLS] = {"Pattern Tools", ST_ACTION}, [H_REC] = {"Record", ST_ACTION},
+    [H_INLVL] = {"Input Level", ST_RANGE}, [H_INGATE] = {"Input Gate", ST_TOGGLE},
+    [H_MASTER] = {"Master", ST_ACTION}, [H_MATRIX] = {"CV Matrix", ST_ACTION}, [H_DSETUP] = {"Drum Setup", ST_ACTION}, [H_ASETUP] = {"Line Setup", ST_ACTION},
+    [H_ARR] = {"Section Length", ST_RANGE}, [H_EVO] = {"New Track Each Round", ST_TOGGLE}, [H_SFX] = {"Sound Effects", ST_TOGGLE},
+    [H_DFX] = {"Drum Moves", ST_TOGGLE}, [H_WANDER] = {"Knob Wander", ST_TOGGLE}, [H_ALOOP] = {"Arrange Loops", ST_TOGGLE},
+    [H_COPY] = {"Copy Pattern", ST_ACTION}, [H_PASTE] = {"Paste Pattern", ST_ACTION}, [H_CLEAR] = {"Clear Pattern", ST_ACTION},
+    [H_NEWBEAT] = {"New Beat", ST_ACTION}, [H_DENS] = {"New Beat Density", ST_RANGE},
+    [H_DSRC] = {"Drums From", ST_TOGGLE}, [H_LOOP1] = {"Loop 1", ST_ACTION}, [H_LOOP2] = {"Loop 2", ST_ACTION}, [H_LOOP3] = {"Loop 3", ST_ACTION},
+    [H_LOOP4] = {"Loop 4", ST_ACTION}, [H_LPLAY] = {"Loop Play", ST_TOGGLE},
 };
+static const uint8_t k_hub[] = { H_CLK, H_BPM, H_RUN, H_PAT, H_CHAIN, H_ARRPG, H_KIT, H_SWING, H_DON, H_AON, H_TOOLS, H_REC, H_INLVL, H_INGATE,
+#if GV_LOOP_UI
+    H_DSRC, H_LOOP1, H_LOOP2, H_LOOP3, H_LOOP4, H_LPLAY,
+#endif
+    H_MASTER, H_MATRIX, H_DSETUP, H_ASETUP };
+static const uint8_t k_arr[] = { H_ARR, H_EVO, H_SFX, H_DFX, H_WANDER,
+#if GV_LOOP_UI
+    H_ALOOP,
+#endif
+};
+static const uint8_t k_tools[] = { H_COPY, H_PASTE, H_CLEAR, H_NEWBEAT, H_DENS };
+#define NHUB ((int)sizeof(k_hub))
+#define NARR ((int)sizeof(k_arr))
+#define NTOOLS ((int)sizeof(k_tools))
+static setup_item_t s_hub_items[NHUB], s_arr_items[NARR], s_tools_items[NTOOLS];
 
 static int s_loop_pick;                  // the loop slot the browser is filling
+static int8_t s_ask = -1;                // a row that wipes something, pressed once: the next press on it does it
 static void gv_val(int i, char *v, size_t n)
 {
     switch (i) {
-        case H_DRUMS: case H_LINE: case H_MIX: case H_MATRIX: case H_DSETUP: case H_ASETUP: case H_MASTER: snprintf(v, n, ">"); break;
+        case H_MATRIX: case H_DSETUP: case H_ASETUP: case H_MASTER: case H_TOOLS: snprintf(v, n, ">"); break;
+        case H_ARRPG: if (gv.arr_bars) snprintf(v, n, "%d bars >", gv.arr_bars); else snprintf(v, n, "OFF >"); break;
+        case H_CLK:   snprintf(v, n, "%s", clock_source_name(clock_core_src())); break;
+        case H_BPM: {                                   // the module's own tempo; under an outside clock, what that clock is doing
+            const int cs = clock_core_src(); const bool lk = clock_core()->clk.locked && cs != CLK_SRC_OFF;
+            if (cs == CLK_SRC_INT) snprintf(v, n, "%d", (int)(clock_core_int_bpm() + 0.5f));
+            else if (lk) snprintf(v, n, "%d ext", (int)(clock_core_beat_bpm() + 0.5f));
+            else snprintf(v, n, "no clock");
+            break; }
         case H_PAT:
             if (gv.pat_next >= 0 && gv.pat_next != gv.pat_cur) snprintf(v, n, "%d > %d", gv.pat_cur + 1, gv.pat_next + 1);
             else snprintf(v, n, "%d", gv.pat_cur + 1);
             break;
         case H_ARR:   if (gv.arr_bars) snprintf(v, n, "%d bars", gv.arr_bars); else snprintf(v, n, "OFF"); break;
-        case H_CHAIN: if (gv.chain_len > 1) snprintf(v, n, "1-%d", gv.chain_len); else snprintf(v, n, "OFF"); break;
+        case H_CHAIN: if (gv.arr_bars) snprintf(v, n, "- (arrange)"); else if (gv.chain_len > 1) snprintf(v, n, "1-%d", gv.chain_len); else snprintf(v, n, "OFF"); break;
         case H_NEWBEAT: snprintf(v, n, "press"); break;
         case H_COPY:  snprintf(v, n, "P%d", gv.pat_cur + 1); break;
         case H_PASTE: if (gv_pat_clip() >= 0) snprintf(v, n, "from P%d", gv_pat_clip() + 1); else snprintf(v, n, "-"); break;
-        case H_CLEAR: snprintf(v, n, "press"); break;
-        case H_SONG:  snprintf(v, n, "press"); break;
+        case H_CLEAR: snprintf(v, n, "%s", s_ask == H_CLEAR ? "clears it: again" : "press"); break;
         case H_SFX:   snprintf(v, n, "%s", gv.sfx_off ? "OFF" : "ON"); break;
         case H_WANDER: { static const char *const k_w[4] = { "OFF", "Low", "Mid", "High" }; snprintf(v, n, "%s", k_w[gv.wander & 3]); } break;
         case H_DFX: { static const char *const k_w[4] = { "OFF", "Low", "Mid", "High" }; snprintf(v, n, "%s", k_w[gv.dfx & 3]); } break;
@@ -59,8 +97,9 @@ static void gv_val(int i, char *v, size_t n)
         case H_ALOOP: snprintf(v, n, "%s", gv.arr_noloop ? "OFF" : "ON"); break;
         case H_DENS:  snprintf(v, n, "%d", gv.beat_dens); break;
         case H_LPLAY: snprintf(v, n, "%s", gv.loop_tape ? "Tape" : "Slice"); break;
-        case H_INGATE: { static const char *const k_ig[GV_IG_N] = { "Open", "Pump", "Hat C", "Hat O", "303 A", "303 B" };
-                         if (gv.level[GVM_IN]) snprintf(v, n, "%s", k_ig[gv.in_gate % GV_IG_N]); else snprintf(v, n, "%s (in 0)", k_ig[gv.in_gate % GV_IG_N]); }
+        case H_INLVL: if (gv.level[GVM_IN]) snprintf(v, n, "%d", gv.level[GVM_IN]); else snprintf(v, n, "OFF"); break;
+        case H_INGATE: { static const char *const k_ig[GV_IG_N] = { "Open", "Kick Duck", "Closed Hat", "Open Hat", "Line A", "Line B" };
+                         snprintf(v, n, "%s", k_ig[gv.in_gate % GV_IG_N]); }
             break;
         case H_DSRC:  if (gv.dsrc) snprintf(v, n, "Loop %d%s", gv.dsrc, gv_loop_ok(gv.dsrc - 1) ? "" : " (empty)"); else snprintf(v, n, "Kit"); break;
         case H_LOOP1: case H_LOOP2: case H_LOOP3: case H_LOOP4:
@@ -70,13 +109,13 @@ static void gv_val(int i, char *v, size_t n)
         case H_KIT:   snprintf(v, n, "%s", bt_kit_name(bt.kit)); break;
         case H_SWING: snprintf(v, n, "%d%%", 50 + bt.swing / 4); break;
         case H_RUN:   snprintf(v, n, "%s", bt.run ? "ON" : "OFF"); break;
-        case H_CLK:   snprintf(v, n, "%s", clock_source_name(clock_core_src())); break;
     }
 }
 
 static void gv_adj(int i, int dir)
 {
     int v;
+    s_ask = -1;                                         // another row was touched: a wipe asked for is withdrawn
     switch (i) {
         case H_PAT:   gv_pat_adj(dir); break;
         case H_ARR: {                                   // OFF, 8, 16, 32, 64 bars a pattern
@@ -90,8 +129,10 @@ static void gv_adj(int i, int dir)
         case H_EVO:   gv.arr_fixed = !gv.arr_fixed; machine_state_dirty(); break;
         case H_ALOOP: gv.arr_noloop = !gv.arr_noloop; if (gv.arr_noloop) gv.arr_dsrc = 0; gv_bank_tag(); machine_state_dirty(); break;
         case H_SFX:   gv.sfx_off = !gv.sfx_off; if (gv.sfx_off) gv_sfx_stop(); machine_state_dirty(); break;
-        case H_CHAIN: v = gv.chain_len + dir; gv.chain_len = (uint8_t)(v < 1 ? 1 : v > GV_PATS ? GV_PATS : v); gv_pat_tag(); break;
+        case H_CHAIN: if (gv.arr_bars) break;           // the arranger has the patterns
+                      v = gv.chain_len + dir; gv.chain_len = (uint8_t)(v < 1 ? 1 : v > GV_PATS ? GV_PATS : v); gv_pat_tag(); break;
         case H_LPLAY: gv.loop_tape = !gv.loop_tape; machine_state_dirty(); break;
+        case H_INLVL: v = gv.level[GVM_IN] + dir * 4; gv.level[GVM_IN] = (uint8_t)(v < 0 ? 0 : v > 127 ? 127 : v); break;
         case H_INGATE: gv.in_gate = (uint8_t)((gv.in_gate + dir + GV_IG_N) % GV_IG_N); machine_state_dirty(); break;
         case H_DSRC:  gv.dsrc = (uint8_t)((gv.dsrc + dir + GV_LOOPS + 1) % (GV_LOOPS + 1)); gv_bank_tag(); machine_state_dirty(); break;
         case H_DENS:  v = gv.beat_dens + dir * 5; gv.beat_dens = (uint8_t)(v < 0 ? 0 : v > 100 ? 100 : v); break;
@@ -101,23 +142,23 @@ static void gv_adj(int i, int dir)
         case H_SWING: v = bt.swing + dir * 4; bt.swing = (uint8_t)(v < 0 ? 0 : v > 100 ? 100 : v); break;
         case H_RUN:   bt.run = !bt.run; break;
         case H_CLK:   clock_ui_cycle_src(dir); break;
+        case H_BPM:   clock_ui_adj_bpm((float)dir); break;     // the module's own tempo (also what stands in when an outside clock goes quiet)
     }
 }
 
 static int gv_action(int i)
 {
+    const int8_t asked = s_ask; s_ask = -1;
     switch (i) {
-        case H_DRUMS:  return M_BEATS_LIVE;
-        case H_LINE:   return M_ACID_LIVE;
-        case H_MIX:    return M_GROOVE_MIX;
+        case H_ARRPG:  return M_GROOVE_ARR;
+        case H_TOOLS:  return M_GROOVE_TOOLS;
         case H_MATRIX: return M_GROOVE_MATRIX;
         case H_MASTER: return M_GROOVE_MASTER;
         case H_NEWBEAT: gv_bank_ask(gv_bank_n()); return 0;
         case H_REC:   gv_rec_toggle(); return 0;
         case H_COPY:  gv_pat_copy(); return 0;
         case H_PASTE: gv_pat_paste(); return 0;
-        case H_CLEAR: gv_pat_clear(); return 0;
-        case H_SONG:  gv_arr_song(); return 0;
+        case H_CLEAR: if (asked == H_CLEAR) gv_pat_clear(); else s_ask = H_CLEAR; return 0;     // twice: it wipes both grids and both lines
         case H_LOOP1: case H_LOOP2: case H_LOOP3: case H_LOOP4: s_loop_pick = i - H_LOOP1; return M_GROOVE_LOOP;
         case H_DSETUP: return M_BEATS_SETUP;
         case H_ASETUP: return M_ACID_SETUP;
@@ -125,13 +166,50 @@ static int gv_action(int i)
     return 0;
 }
 
+#define GV_PAGE(nm, ids)                                                                 \
+    static void nm##_val(int i, char *v, size_t n) { gv_val(ids[i], v, n); }             \
+    static void nm##_adj(int i, int dir) { gv_adj(ids[i], dir); }                        \
+    static int  nm##_act(int i) { return gv_action(ids[i]); }
+GV_PAGE(hub, k_hub) GV_PAGE(arr, k_arr) GV_PAGE(tools, k_tools)
 static setup_menu_t gv_setup = {
-    .items = gv_items, .n = H_N,
+    .items = s_hub_items, .n = NHUB,
     .title = "Groove",
     .aff_label = "Machine", .aff_target = M_MORE,
     .live_target = M_BEATS_LIVE,
-    .render = gv_val, .adjust = gv_adj, .action = gv_action,
+    .render = hub_val, .adjust = hub_adj, .action = hub_act,
 };
+static setup_menu_t gv_arr_setup = {
+    .items = s_arr_items, .n = NARR,
+    .title = "Groove Arrange",
+    .aff_label = "Groove", .aff_target = M_GROOVE_HUB,
+    .live_target = M_BEATS_LIVE,
+    .render = arr_val, .adjust = arr_adj, .action = arr_act,
+};
+static setup_menu_t gv_tools_setup = {
+    .items = s_tools_items, .n = NTOOLS,
+    .title = "Pattern Tools",
+    .aff_label = "Groove", .aff_target = M_GROOVE_HUB,
+    .live_target = M_BEATS_LIVE,
+    .render = tools_val, .adjust = tools_adj, .action = tools_act,
+};
+static void gv_rows_build(void)
+{
+    for (int i = 0; i < NHUB; i++)   s_hub_items[i]   = (setup_item_t){ k_row[k_hub[i]].label,   (setup_kind_t)k_row[k_hub[i]].kind };
+    for (int i = 0; i < NARR; i++)   s_arr_items[i]   = (setup_item_t){ k_row[k_arr[i]].label,   (setup_kind_t)k_row[k_arr[i]].kind };
+    for (int i = 0; i < NTOOLS; i++) s_tools_items[i] = (setup_item_t){ k_row[k_tools[i]].label, (setup_kind_t)k_row[k_tools[i]].kind };
+}
+static int groove_arr_handler(int it_id, int event, void *ev_data)
+{
+    (void)it_id; (void)ev_data;
+    if (event == EV_ENTERED_MENU) s_ask = -1;
+    return setup_menu_event(&gv_arr_setup, event);
+}
+static int groove_tools_handler(int it_id, int event, void *ev_data)
+{
+    (void)it_id; (void)ev_data;
+    if (event == EV_ENTERED_MENU) s_ask = -1;
+    return setup_menu_event(&gv_tools_setup, event);
+}
 
 // the sample browser, filling a loop slot (a pick loads it and makes it this pattern's drums)
 static int groove_loop_handler(int it_id, int event, void *ev_data)
@@ -269,6 +347,48 @@ static void mix_strip(void)
     kstrip_draw(&s_strip, 240 - KSTRIP_H, c, (color_t){225, 228, 235});
 }
 
+// THE BUTTON LINE (Arlo 12-19, after Tape's panel): one line on the drum grid, the 303 page and the mixer
+// saying what a press of TR1 and TR2 does RIGHT NOW, coloured by state, and what the recorder is doing. TR2's
+// job follows the page, which is the thing nothing on screen said. Repainted only when the text changes.
+#define MX_LINE_Y 189
+void gv_btn_line(int y, bool force)
+{
+    static const color_t COL[] = { {150, 155, 172}, {40, 210, 95}, {240, 70, 55}, {235, 180, 50} };   // plain, play, record, waiting
+    static unsigned s_sig; static int s_y = -1;
+    char a[12], b[14], r[14] = ""; uint8_t ca = 0, cb = 0, cr = 2;
+    const int cs = clock_core_src();
+    const bool lk = clock_core()->clk.locked && cs != CLK_SRC_OFF;
+    if (!bt.run)   { snprintf(a, sizeof(a), "START"); }
+    else if (!lk)  { snprintf(a, sizeof(a), "NO CLOCK"); ca = 3; }          // running, and nothing is moving it
+    else           { snprintf(a, sizeof(a), "RESTART"); ca = 1; }
+    if (gv.focus == GV_F_DRUMS)     snprintf(b, sizeof(b), "NEW BEAT");
+    else if (gv.focus == GV_F_ACID) snprintf(b, sizeof(b), "NEW LINE %c", ac.sel ? 'B' : 'A');
+    else                            snprintf(b, sizeof(b), "-");
+    if (gv.rec == GV_REC_ARMED)       { snprintf(r, sizeof(r), "REC ARMED"); cr = 3; }
+    else if (gv.rec == GV_REC_ON)     snprintf(r, sizeof(r), "REC %d", (int)gv.rec_bars);
+    else if (gv.rec == GV_REC_ENDING) { snprintf(r, sizeof(r), "REC ENDS"); cr = 3; }
+    unsigned sig = 2166136261u + ca + (unsigned)cr * 7u;
+    for (const char *q = a; *q; q++) sig = (sig ^ (unsigned char)*q) * 16777619u;
+    for (const char *q = b; *q; q++) sig = (sig ^ (unsigned char)*q) * 16777619u;
+    for (const char *q = r; *q; q++) sig = (sig ^ (unsigned char)*q) * 16777619u;
+    if (!force && sig == s_sig && y == s_y) return;
+    s_sig = sig; s_y = y;
+    const color_t fg0 = _fg, bg0 = _bg;
+    TFT_setFont(DEF_SMALL_FONT, NULL);
+    _bg = TFT_BLACK; TFT_fillRect(0, y, _width, TFT_getfontheight() + 1, TFT_BLACK);
+    const color_t lab = {110, 114, 130};
+    int x = 4;
+    _fg = lab; TFT_print("TR1", x, y); x += TFT_getStringWidth("TR1") + 6;
+    _fg = COL[ca]; TFT_print(a, x, y); x += TFT_getStringWidth(a) + 6;
+    if (bt.run) { _fg = (color_t){84, 88, 102}; TFT_print("hold STOP", x, y); }
+    x = 162;
+    _fg = lab; TFT_print("TR2", x, y); x += TFT_getStringWidth("TR2") + 6;
+    _fg = COL[cb]; TFT_print(b, x, y);
+    if (r[0]) { _fg = COL[cr]; TFT_print(r, _width - 4 - TFT_getStringWidth(r), y); }
+    TFT_setFont(DEFAULT_FONT, NULL);
+    _fg = fg0; _bg = bg0;
+}
+
 static int groove_mix_handler(int it_id, int event, void *ev_data)
 {
     (void)it_id; (void)ev_data;
@@ -285,6 +405,7 @@ static int groove_mix_handler(int it_id, int event, void *ev_data)
             for (int d = 0; d < GVM_N; d++) mix_fader(d, true);
             mix_meter(true);
             kstrip_reset(&s_strip); mix_strip();
+            gv_btn_line(MX_LINE_Y, true);
             break;
         case EV_FWD: case EV_BWD:
             v = gv.level[gv.sel] + (event == EV_FWD ? 2 : -2);
@@ -301,6 +422,7 @@ static int groove_mix_handler(int it_id, int event, void *ev_data)
         case EV_TIMER_REPEATING_SLOW:
             for (int d = 0; d < GVM_N; d++) mix_fader(d, false);
             mix_meter(false); mix_strip();
+            gv_btn_line(MX_LINE_Y, false);
             break;
         case EV_LONG_PRESS: return M_GROOVE_HUB;
         default: break;
@@ -371,6 +493,9 @@ static void groove_register_pages(void *menusys)
     menusys_t *_ms = (menusys_t *)menusys;
     machine_beats.ui->register_pages(menusys);      // the grid, its Setup and FX pages
     machine_acid.ui->register_pages(menusys);       // the line, its Setup and matrix
+    gv_rows_build();
+    menusys_new_item(_ms, M_GROOVE_ARR); menusys_item_set_default_cb(_ms, M_GROOVE_ARR, groove_arr_handler);
+    menusys_new_item(_ms, M_GROOVE_TOOLS); menusys_item_set_default_cb(_ms, M_GROOVE_TOOLS, groove_tools_handler);
     menusys_new_item(_ms, M_GROOVE_HUB); menusys_item_set_default_cb(_ms, M_GROOVE_HUB, groove_hub_handler);
     menusys_new_item(_ms, M_GROOVE_LOOP); menusys_item_set_default_cb(_ms, M_GROOVE_LOOP, groove_loop_handler);
     menusys_new_item(_ms, M_GROOVE_MATRIX); menusys_item_set_default_cb(_ms, M_GROOVE_MATRIX, groove_matrix_handler);

@@ -138,3 +138,31 @@ change: 1378.2 blocks/s, no new underruns, worst 16-block stretch 559 us, no reb
   the input map names TR1 / TR2 as they behave; dead `loop_want`, `mod303`; stale comments.
 
 Open: P6, E3, E4, and F1-F19 (Arlo's decisions).
+
+## Status, 2026-12-19 late: playability pass (Arlo: "do them all, smaller ones on your judgement")
+
+Done, flashed to .85, renders re-referenced (`groove_regress/run.sh`):
+
+- **Button line** on the drum grid, the 303 page and the mixer: what TR1 and TR2 do now, coloured by state
+  (START / RESTART / NO CLOCK, hold STOP; NEW BEAT / NEW LINE A|B / -), and the recorder (REC ARMED / REC n / REC ENDS).
+  One small-font line; the drum rows are 15 px (16) and the 303 lanes 76 px (82) to make room.
+- **Hub 35 rows -> 18**, Clock and Tempo on top; `Arrange >` (5 rows) and `Pattern Tools >` (5 rows) are pages of
+  their own. The jump rows to the grid / line / mixer are gone (long press walks them). The loop player's rows are
+  hidden behind `GV_LOOP_UI 0` in `groove_menu.c`.
+- **Drum Setup / Line Setup when hosted**: no Kit, Level, Swing, Run, Clock (drums) or Swing, Run, Clock, Volume
+  (lines); a pot's row carries the pot's name; a track or voice lists only the rows it uses.
+- **Defaults**: New Track Each Round (was Next Tracks) OFF, Arrange Loops OFF, line B = pad on four chords, on.
+  Saved state on a card keeps what it had.
+- **An unused pattern starts as a copy** of what is playing. The Song From This row is gone (the web key remains).
+- **Arranger shown**: section name in the tag ("Break 3/16"), rested drum rows and 303 lanes dimmed ("rst").
+- **Clear Pattern and Clear Track are press-twice.**
+- Wording: "Chord Length n bars" (was Pad Speed 1/16), New Line shows "press" (was a hex seed), beat tag "own"
+  (was "beat"), Chain reads "- (arrange)" while the arranger has the patterns, New Beat Density.
+
+Left as they are, on purpose:
+
+- F8 Acid CV Matrix beside Groove's matrix; F9 a press on a line's name writes a new line (no undo);
+  F10 Master page detail rows and macros reading OFF after a restart; F12 mixer fader order and Pump drawn as a level;
+  F16 arranger filter moves with Knob Wander off; F17 knob takeover by page; F19 the `tune` object.
+  Each changes a feel or a tool Arlo asked for; they wait for a play session.
+- E3, E4, P6: listen first.

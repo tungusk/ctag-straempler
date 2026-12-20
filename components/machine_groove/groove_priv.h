@@ -135,6 +135,7 @@ extern groove_state_t gv;
 #define GV_DSRC() (gv.arr_dsrc ? gv.arr_dsrc : gv.dsrc)     // what the drums are right now
 
 void gv_new_beat(void);          // AUDIO TASK (the UI asks with gv_bank_ask(gv_bank_n()))
+void gv_btn_line(int y, bool force);     // the status line of the three play pages: what TR1 / TR2 do now, and the recorder (UI task)
 void gv_rec_toggle(void);        // the hub's Record row (UI task)
 void gv_pat_block(void);
 void gv_pat_tag(void);

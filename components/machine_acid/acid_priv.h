@@ -61,6 +61,7 @@ typedef struct {
     int8_t host_transpose;          // a host's CV transpose, semitones, both lines (lands on the next note)
     int8_t ext_off[AC_VOICES][4];   // a host's CV offsets onto Cutoff / Reso / EnvMod / Decay, in pot units
     volatile uint32_t focus_seq;    // bumped when one of this machine's pages is entered (a host reads it)
+    void (*host_line)(int y, bool force);   // a host's own status line under the lanes (Groove: what TR1 / TR2 do right now)
     int long_target;                // menu id a long press on Live opens (0 = Setup); a host may repoint it
 } acid_state_t;
 

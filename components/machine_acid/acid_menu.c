@@ -22,7 +22,8 @@
 #define GX 28
 #define CW 18
 #define LANE_Y0 22
-#define LANE_H  82
+#define LANE_H  76                  // (82 until 12-19: room for a host's status line under the lanes)
+#define LINE_Y (LANE_Y0 + 2 * LANE_H + LANE_GAP + 3)
 #define LANE_GAP 6
 #define STRIP_Y (240 - KSTRIP_H)
 
@@ -116,12 +117,12 @@ static bool pad_view(int v) { return AC_IS_PAD(ac.eng[v]) && ac.pseq[v] != AC_PS
 static unsigned line_sig(int v)
 {
     if (pad_view(v)) {                       // the pad's own sequence: its chords, and which one is playing
-        unsigned h = 0x9AD0u + (ac.mute[v] ? 7u : 0u) + (v == ac.sel ? 3u : 0u) + ac.pseq[v] * 5u + ac.pbars[v] * 17u;
+        unsigned h = 0x9AD0u + ((ac.host_mute >> v) & 1u) * 0x51u + (ac.mute[v] ? 7u : 0u) + (v == ac.sel ? 3u : 0u) + ac.pseq[v] * 5u + ac.pbars[v] * 17u;
         const int cnt = ac.pseq[v] == AC_PS_PROG ? 4 : 1;
         for (int k = 0; k < cnt; k++) { int n[3]; ac_pad_chord(v, k, n); h = h * 33u + (unsigned)(n[0] + n[1] * 128 + n[2] * 16384); }
         return h * 5u + (unsigned)ac_pad_pos(v, NULL, NULL) + (ac.run ? 100u : 0u);
     }
-    unsigned h = ac.line[v].gen.seed * 31u + (ac.mute[v] ? 7u : 0u) + (v == ac.sel ? 3u : 0u) + (unsigned)ac.eng[v] * 11u;
+    unsigned h = ac.line[v].gen.seed * 31u + ((ac.host_mute >> v) & 1u) * 0x51u + (ac.mute[v] ? 7u : 0u) + (v == ac.sel ? 3u : 0u) + (unsigned)ac.eng[v] * 11u;
     for (int s = 0; s < AC_STEPS; s++) h = h * 33u + ac.line[v].step[s].note * 4u + ac.line[v].step[s].flags;
     return h;
 }
@@ -143,7 +144,7 @@ static void draw_pad_prog(int v, bool force)
     const int seg = ac.run ? pos * 1024 + (at + 1) * tw / of : -1;
     if (!force && seg == s_pad_seg[v]) return;
     s_pad_seg[v] = seg;
-    const color_t full = ac.mute[v] ? (color_t){70, 72, 78} : k_col[v];
+    const color_t full = ac.mute[v] ? (color_t){70, 72, 78} : (ac.host_mute & (1u << v)) ? (color_t){ (uint8_t)(k_col[v].r / 3), (uint8_t)(k_col[v].g / 3), (uint8_t)(k_col[v].b / 3) } : k_col[v];
     const int fill = seg < 0 ? 0 : (at + 1) * tw / of;
     TFT_fillRect(x + 3, y, fill, 4, full);
     TFT_fillRect(x + 3 + fill, y, tw - fill, 4, (color_t){36, 37, 42});
@@ -189,7 +190,8 @@ static void draw_lane(int v)
     // panel with a frame and a filled name tag; the other is drawn at half
     // brightness on black
     const bool sel = v == ac.sel;
-    const color_t full = ac.mute[v] ? (color_t){70, 72, 78} : k_col[v];
+    const bool rest = !ac.mute[v] && (ac.host_mute & (1u << v));       // a host is resting it (an arranger's intro, a break): dimmed, and it says so
+    const color_t full = ac.mute[v] ? (color_t){70, 72, 78} : rest ? (color_t){ (uint8_t)(k_col[v].r / 3), (uint8_t)(k_col[v].g / 3), (uint8_t)(k_col[v].b / 3) } : k_col[v];
     const color_t c = sel ? full : (color_t){ (uint8_t)(full.r / 2), (uint8_t)(full.g / 2), (uint8_t)(full.b / 2) };
     const color_t bgc = sel ? (color_t){ (uint8_t)(k_col[v].r / 22), (uint8_t)(k_col[v].g / 22), (uint8_t)(k_col[v].b / 22) } : TFT_BLACK;
     TFT_fillRect(0, y0, _width, LANE_H, bgc);
@@ -203,6 +205,7 @@ static void draw_lane(int v)
     TFT_print(v ? "B" : "A", 10, y0 + 4);
     _bg = bgc;
     if (ac.mute[v]) { _fg = (color_t){110, 112, 118}; TFT_print("off", 7, y0 + 22); }
+    else if (rest) { _fg = (color_t){150, 152, 160}; TFT_print("rst", 6, y0 + 36); }
     else if (AC_IS_PAD(ac.eng[v])) { _fg = c; TFT_print(ac.eng[v] == AC_ENG_GLASS ? "gls" : "pad", 6, y0 + 22); }
     else if (ac.eng[v] == AC_ENG_MOD) { _fg = c; TFT_print("mod", 6, y0 + 22); }
     TFT_setFont(DEFAULT_FONT, NULL);
@@ -328,6 +331,7 @@ static void live_full_redraw(void)
     s_head = -2;
     draw_head();
     draw_header(true);
+    if (ac.host_line) ac.host_line(LINE_Y, true);
 }
 
 static int acid_live_handler(int it_id, int event, void *ev_data)
@@ -386,6 +390,7 @@ static int acid_live_handler(int it_id, int event, void *ev_data)
             for (int v = 0; v < AC_VOICES; v++) draw_pad_prog(v, false);
             draw_head();
             draw_strip();
+            if (ac.host_line) ac.host_line(LINE_Y, false);
             if (event == EV_TIMER_REPEATING_SLOW) draw_header(false);
             break;
         case EV_LONG_PRESS: return ac.long_target ? ac.long_target : M_ACID_SETUP;
@@ -398,7 +403,7 @@ static int acid_live_handler(int it_id, int event, void *ev_data)
 enum { R_LINE = 0, R_ENG, R_PSEQ, R_PBARS, R_PATK, R_PREL, R_ON, R_NEW, R_DENS, R_ACC, R_SLD, R_DROP, R_ROOT, R_SCALE, R_BASE, R_OCT, R_POT0,
        R_SWING = R_POT0 + AC_POTS, R_RUN, R_CLK, R_MATRIX, R_N };
 static const setup_item_t ac_setup_items[R_N] = {
-    {"Line", ST_TOGGLE}, {"Voice", ST_TOGGLE}, {"Pad Plays", ST_TOGGLE}, {"Pad Speed", ST_TOGGLE}, {"Pad Attack", ST_RANGE}, {"Pad Release", ST_RANGE}, {"Playing", ST_TOGGLE}, {"New Line", ST_TOGGLE},
+    {"Line", ST_TOGGLE}, {"Voice", ST_TOGGLE}, {"Pad Plays", ST_TOGGLE}, {"Chord Length", ST_TOGGLE}, {"Pad Attack", ST_RANGE}, {"Pad Release", ST_RANGE}, {"Playing", ST_TOGGLE}, {"New Line", ST_TOGGLE},   // (New Line: a press writes one)
     {"Density", ST_RANGE}, {"Accents", ST_RANGE}, {"Slides", ST_RANGE}, {"Offbeat Chance", ST_RANGE},
     {"Root", ST_RANGE}, {"Scale", ST_TOGGLE}, {"Octave", ST_RANGE}, {"Range", ST_RANGE},
     {"Pot 1", ST_RANGE}, {"Pot 2", ST_RANGE}, {"Pot 3", ST_RANGE}, {"Pot 4", ST_RANGE},
@@ -418,9 +423,9 @@ static void ac_setup_val(int i, char *v, size_t n)
         case R_DROP:  snprintf(v, n, "%d%%", 100 - ac.drop[l]); return;
         case R_PATK:  if (AC_IS_PAD(ac.eng[l])) snprintf(v, n, "%d", ac.penv[l][0]); else snprintf(v, n, "-"); return;
         case R_PREL:  if (AC_IS_PAD(ac.eng[l])) snprintf(v, n, "%d", ac.penv[l][1]); else snprintf(v, n, "-"); return;
-        case R_PBARS: snprintf(v, n, "1/%d", 4 * (ac.pbars[l] ? ac.pbars[l] : 4)); return;   // of the main loop: the four chords take 4..32 bars
+        case R_PBARS: { const int b = ac.pbars[l] ? ac.pbars[l] : 4; snprintf(v, n, "%d bar%s", b, b > 1 ? "s" : ""); } return;   // of the main loop: the four chords take 4..32 bars
         case R_ON:    snprintf(v, n, "%s", ac.mute[l] ? "OFF" : "ON"); return;
-        case R_NEW:   snprintf(v, n, "%04X", (unsigned)(g->seed & 0xFFFF)); return;
+        case R_NEW:   snprintf(v, n, "press"); return;
         case R_DENS:  snprintf(v, n, "%d%%", g->density); return;
         case R_ACC:   snprintf(v, n, "%d%%", g->accent); return;
         case R_SLD:   snprintf(v, n, "%d%%", g->slide); return;
@@ -435,9 +440,9 @@ static void ac_setup_val(int i, char *v, size_t n)
         default: break;
     }
     const x0x_param_t *p = bass303_param(i - R_POT0);
-    if (!p) snprintf(v, n, "-");
-    else if (p->names) snprintf(v, n, "%s %s", p->name, p->names[ac.pot[l][i - R_POT0]]);
-    else snprintf(v, n, "%s %d", (AC_IS_PAD(ac.eng[l]) && i - R_POT0 < ACM_PER) ? pad_pot_name(i - R_POT0) : p->name, ac.pot[l][i - R_POT0]);
+    if (!p) snprintf(v, n, "-");                          // (the row's label is the pot's name: see ac_rows_build)
+    else if (p->names) snprintf(v, n, "%s", p->names[ac.pot[l][i - R_POT0]]);
+    else snprintf(v, n, "%d", ac.pot[l][i - R_POT0]);
 }
 
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -482,12 +487,50 @@ static void ac_adj(int i, int dir)
 
 static int ac_setup_action(int i) { return i == R_MATRIX ? M_ACID_MATRIX : 0; }
 
+// THE ROWS SHOWN (12-19). The page lists what the selected line's voice uses, by name: a 303 line has no pad
+// rows and a pad line has its four pots and no 303 ones; a pot's row carries the pot's name. Under a host that
+// owns the transport, the swing and the mix (Groove), Swing / Run / Clock and the 303's Volume are left out:
+// the first two were overwritten every block and did nothing.
+static setup_item_t s_rows[R_N];
+static uint8_t s_map[R_N];
+static setup_menu_t ac_setup;
+static void ac_rows_build(void)
+{
+    const int l = ac.sel; const bool pad = AC_IS_PAD(ac.eng[l]), hosted = ac.host_pat_adj != NULL;
+    const bool gen = !pad || ac.pseq[l] == AC_PS_LINE;          // the step line is heard: its generator rows
+    int n = 0;
+    for (int i = 0; i < R_N; i++) {
+        bool show = true; const char *lab = ac_setup_items[i].label;
+        if (i == R_PSEQ || i == R_PBARS || i == R_PATK || i == R_PREL) show = pad;
+        else if (i == R_NEW || i == R_DENS || i == R_ACC || i == R_SLD || i == R_DROP || i == R_BASE || i == R_OCT) show = gen;
+        else if (i >= R_POT0 && i < R_POT0 + AC_POTS) {
+            const int k = i - R_POT0; const x0x_param_t *p = bass303_param(k);
+            show = p && (pad ? k < ACM_PER : !(hosted && !strcmp(p->name, "Volume")));
+            if (p) lab = (pad && k < ACM_PER) ? pad_pot_name(k) : p->name;
+        }
+        else if (i == R_SWING || i == R_RUN || i == R_CLK) show = !hosted;
+        if (!show) continue;
+        s_rows[n] = (setup_item_t){ lab, ac_setup_items[i].kind };
+        s_map[n++] = (uint8_t)i;
+    }
+    ac_setup.n = n;
+    if (ac_setup.pos >= n) ac_setup.pos = n - 1;
+}
+static void ac_row_val(int i, char *v, size_t n) { ac_setup_val(s_map[i], v, n); }
+static void ac_row_adj(int i, int dir)
+{
+    const int r = s_map[i];
+    ac_adj(r, dir);
+    if (r == R_LINE || r == R_ENG || r == R_PSEQ) ac_rows_build();     // another voice: other rows (these three sit above every row that comes or goes)
+}
+static int ac_row_act(int i) { return ac_setup_action(s_map[i]); }
+
 static setup_menu_t ac_setup = {
-    .items = ac_setup_items, .n = R_N,
+    .items = s_rows, .n = R_N,
     .title = "Acid Setup",
     .aff_label = "Machine", .aff_target = M_MORE,
     .live_target = M_ACID_LIVE,
-    .render = ac_setup_val, .adjust = ac_adj, .action = ac_setup_action,
+    .render = ac_row_val, .adjust = ac_row_adj, .action = ac_row_act,
 };
 
 static int acid_setup_handler(int it_id, int event, void *ev_data)
@@ -495,7 +538,8 @@ static int acid_setup_handler(int it_id, int event, void *ev_data)
     (void)it_id; (void)ev_data;
     if (event == EV_ENTERED_MENU) {
         ac.focus_seq++;
-        if (ac.host_pat_adj) { ac_setup.aff_label = "Groove"; ac_setup.aff_target = M_GROOVE_HUB; }   // hosted: back to the hub that opened it
+        if (ac.host_pat_adj) { ac_setup.title = "Line Setup"; ac_setup.aff_label = "Groove"; ac_setup.aff_target = M_GROOVE_HUB; }   // hosted: named as the hub names it, and back to the hub
+        ac_rows_build();
     }
     return setup_menu_event(&ac_setup, event);
 }

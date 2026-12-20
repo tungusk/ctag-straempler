@@ -94,6 +94,8 @@ typedef enum{
     M_GROOVE_LOOP,
     M_GROOVE_MATRIX,
     M_GROOVE_MASTER,
+    M_GROOVE_ARR,      // Groove: the arranger's options
+    M_GROOVE_TOOLS,    // Groove: pattern tools (copy / paste / clear / new beat)
     M_STUB_HOME,
     M_SETTINGS,
     M_SETTINGS_INPUT,

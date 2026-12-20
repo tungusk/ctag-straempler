@@ -84,6 +84,8 @@ static esp_err_t groove_start(void)
     memset(&gv, 0, sizeof(gv));
     gs_reset();
     gv.dfx = 2;                                  // Drum FX: Mid
+    gv.arr_fixed = 1;                            // the arranger keeps YOUR track; "New Track Each Round" is the opt-in (12-19: it was on, and rewrote the track at every wrap)
+    gv.arr_noloop = 1;                           // the loop player is stashed
     for (int i = 0; i < GT_N; i++) gv.tn[i] = gv_tune[i].def;
     gv_pat_start();
     esp_err_t e = machine_beats.start();
@@ -94,7 +96,7 @@ static esp_err_t groove_start(void)
     bt.host_step = gv_drum_step;
     ac.drop[0] = ac.drop[1] = 35;              // off-beat chance: on in Groove (the plain Acid engine repeats exactly)
     gv_sfx_init();
-    ac.mute[1] = true;                         // one line; B is still there in Acid Setup
+    ac.mute[1] = false; ac.eng[1] = AC_ENG_PAD; ac.pseq[1] = AC_PS_PROG;     // A = the 303, B = a pad on four chords: what the arranger's scenes are written for (12-19; B used to start off)
     bt.long_target = M_ACID_LIVE;
     ac.long_target = M_GROOVE_MIX;
     gv.lite_auto = true;
@@ -115,6 +117,7 @@ static esp_err_t groove_start(void)
     master_set(&gv.mst, MST_PUMPSRC, PUMP_BOTH);
     for (int i = 0; i < MST_NPARAMS; i++) gv.mst_want[i] = -1;
     bt.host_pat_adj = ac.host_pat_adj = gv_pat_adj;
+    bt.host_line = ac.host_line = gv_btn_line;
     bt.host_beat_adj = gv_bank_adj; gv.bank_cur = -1; gv_bank_tag();   // the beat tag on the drum page
     gv_pat_tag();                                                       // the P tag on the drum and 303 pages
     gv.up = true;
