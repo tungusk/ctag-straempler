@@ -606,14 +606,16 @@ static int s_win_idx[2] = {-1, -1};          // window SLOT index while looping 
 // to share the filter's channel because CV8 was the clock input, and that sharing
 // is exactly the borrow machinery below. The core clock defaults to CV4 now, so
 // CV8 is free and the filter stops being borrowed at all.
-//   CV5 loop window   CV6 DJ filter (noon = bypass)   CV7 crossfade   CV8 loop length
 const char *const dd_mtx_labels[DDM_N] = {
     "DJ filter", "Crossfade", "Loop Win A", "Loop Len A", "Loop Win B", "Loop Len B",
 };
-static const int8_t dd_mtx_defaults[DDM_N] = { 5, 6, 4, 7, 4, 7 };
-// one deck: K5 loop window, K6 DJ filter, K7 speed, K8 loop length (the old Deck's)
+// TAPE'S ORDER (Arlo 12-19): the two loop knobs in the middle, as on Tape
+// (K5 speed, K6 scrub, K7 length, K8 cutoff). Here K5 is the fader.
+//   K5 crossfade   K6 loop window   K7 loop length   K8 DJ filter
+static const int8_t dd_mtx_defaults[DDM_N] = { 7, 4, 5, 6, 5, 6 };
+// one deck: K5 speed, K6 loop window, K7 loop length, K8 DJ filter (Tape's order)
 const char *const dd_mtx_labels1[DDM_N1] = { "DJ filter", "Speed", "Loop Window", "Loop Length" };
-static const int8_t dd_mtx_defaults1[DDM_N1] = { 5, 6, 4, 7 };
+static const int8_t dd_mtx_defaults1[DDM_N1] = { 7, 4, 5, 6 };
 
 static void dd_reset_statics(void)
 {
@@ -1621,7 +1623,7 @@ static cJSON *dualdeck_preset_save(void)
         cJSON_AddNumberToObject(o, "llen", dd.loop_len_beats);
         cJSON_AddNumberToObject(o, "lq", 1);
         cvmtx_save(&dd.mtx, o);
-        cJSON_AddNumberToObject(o, "cvv", 1);
+        cJSON_AddNumberToObject(o, "cvv", 2);
         return o;
     }
     cJSON_AddStringToObject(o, "ta", dd.d[0].track);
@@ -1631,7 +1633,7 @@ static cJSON *dualdeck_preset_save(void)
     cJSON_AddNumberToObject(o, "lq", 1);      // llen units = QUARTER-beats
     cJSON_AddNumberToObject(o, "lay", dd.layout);
     cvmtx_save(&dd.mtx, o);                 // "mxs"/"mxa"/"mxm" — was cvf/cvx/cvp*/cvl*
-    cJSON_AddNumberToObject(o, "cvv", 1);      // CV-map schema version (see preset_load)
+    cJSON_AddNumberToObject(o, "cvv", 2);      // CV-map schema version (see preset_load)
     cJSON_AddNumberToObject(o, "kmode", dd.knob_mode);
     cJSON_AddBoolToObject(o, "flock", dd.fader_lock);
     return o;
@@ -1677,7 +1679,7 @@ static void dualdeck_preset_load(const cJSON *node)
     // up with the behaviour we just removed. Only adopt a stored map if it declares the
     // current schema; otherwise keep the defaults set in start().
     cJSON *cvv = cJSON_GetObjectItemCaseSensitive(node, "cvv");
-    if (!(cvv && cJSON_IsNumber(cvv) && cvv->valueint >= 1)) goto cv_map_done;
+    if (!(cvv && cJSON_IsNumber(cvv) && cvv->valueint >= 2)) goto cv_map_done;   // 2 = Tape's knob order (12-19)
     cvmtx_load(&dd.mtx, node);
     cvmtx_rearm(&dd.mtx);      // knobs recapture against the loaded values
 cv_map_done:;
