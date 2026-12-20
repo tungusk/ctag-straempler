@@ -63,6 +63,10 @@ static esp_err_t acid_start(void)
     // control an unpatched jack sat at zero and, the first time it twitched, took the line's cutoff and
     // resonance to 0: in Groove that was the string line, which went dull and quiet.
     for (int d = ACM_PER; d < ACM_N; d++) { ac.mtx.mode[d] = CVM_OFFSET; ac.mtx.amt[d] = 1.0f; }
+    // (12-19, Arlo) the four knobs CATCH, as the drum page's and the mixer's do: a knob takes a pot only once
+    // it has been turned and has reached the pot's value. They jumped to the knob on the first move.
+    for (int d = 0; d < ACM_PER; d++) cvmtx_set_takeover(&ac.mtx, d, CVM_TK_CATCH);
+    ac.mtx.catch_move = true;
     audio_status_set_voices("acid", "");
     ESP_LOGI(TAG, "voice %u bytes x%d", (unsigned)sizeof(bass303_t), AC_VOICES);
     return ESP_OK;
@@ -266,6 +270,7 @@ MACHINE_HOT void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, b
     // once it moves (no jump).
     { static int8_t s_sel = -1;
       if (s_sel != (int8_t)ac.sel) { s_sel = (int8_t)ac.sel; cvmtx_rearm(&ac.mtx); } }
+    for (int d = 0; d < ACM_PER; d++) cvmtx_set_base(&ac.mtx, d, (float)ac.pot[ac.sel][k_dest_pot[d]] / 127.0f);   // what a knob has to reach
     cvmtx_track(&ac.mtx, cvm);
     for (int v = 0; v < AC_VOICES; v++) {
         int eff[AC_POTS];

@@ -35,12 +35,19 @@ static int track_named(int kit, const char *name)
 
 // audio task. A new beat is the whole beat, as a bank beat is: every row, both kits (it wrote five rows of the
 // playing kit, so the last beat's toms and percussion played on under it and the other kit kept the old beat)
-void gv_new_beat(void)
+// the generated beat that is playing: where on the map it came from, and a sum of what was written, so a
+// change of density can redo THE SAME beat denser or thinner (and leaves a beat that was edited since alone)
+static struct { uint32_t x, y, sum; bool clap, have; } s_gen;
+static uint32_t beat_sum(void)
 {
-    s_rng ^= gv.blocks * 2654435761u + 1u;
+    uint32_t h = 2166136261u;
+    const uint8_t *p = (const uint8_t *)bt.on; for (size_t i = 0; i < sizeof(bt.on); i++) h = (h ^ p[i]) * 16777619u;
+    p = (const uint8_t *)bt.acc;               for (size_t i = 0; i < sizeof(bt.acc); i++) h = (h ^ p[i]) * 16777619u;
+    return h;
+}
+static void beat_build(uint32_t x, uint32_t y, bool clap)
+{
     const int kit = bt.kit == BT_909 ? BT_909 : BT_808;
-    const uint32_t x = rnd() & 255u, y = rnd() & 255u;
-    const bool clap = (rnd() & 3u) == 0;                 // one beat in four backs on the clap
     const int cp = track_named(kit, "CP"), oh = track_named(kit, "OH");
     // density 0..100 -> how far down the map's levels count as hits (50 = Grids at noon)
     static const uint8_t k_fill[3] = { 120, 96, 150 };
@@ -73,6 +80,21 @@ void gv_new_beat(void)
     gv_bank_tag();
     bt.redraw_seq++;
     if (!gv.arr_auto) machine_state_dirty();
+    s_gen.x = x; s_gen.y = y; s_gen.clap = clap; s_gen.have = true; s_gen.sum = beat_sum();
+}
+void gv_new_beat(void)
+{
+    s_rng ^= gv.blocks * 2654435761u + 1u;
+    const uint32_t x = rnd() & 255u, y = rnd() & 255u;
+    const bool clap = (rnd() & 3u) == 0;                 // one beat in four backs on the clap
+    beat_build(x, y, clap);
+}
+// audio task: New Beat Density moved. The playing beat is redone at once if it is a generated one, untouched
+// since (F18: the row did nothing until the next New Beat). A bank beat or an edited one is left as it is.
+void gv_beat_redens(void)
+{
+    if (!s_gen.have || gv.bank_cur != (int8_t)gv_bank_n() || beat_sum() != s_gen.sum) return;
+    beat_build(s_gen.x, s_gen.y, s_gen.clap);
 }
 
 // ---- the beat BANK ----------------------------------------------------------

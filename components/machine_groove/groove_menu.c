@@ -45,7 +45,7 @@ static const struct { const char *label; uint8_t kind; } k_row[H_N] = {
     [H_ARR] = {"Section Length", ST_RANGE}, [H_EVO] = {"New Track Each Round", ST_TOGGLE}, [H_SFX] = {"Sound Effects", ST_TOGGLE},
     [H_DFX] = {"Drum Moves", ST_TOGGLE}, [H_WANDER] = {"Knob Wander", ST_TOGGLE}, [H_ALOOP] = {"Arrange Loops", ST_TOGGLE},
     [H_COPY] = {"Copy Pattern", ST_ACTION}, [H_PASTE] = {"Paste Pattern", ST_ACTION}, [H_CLEAR] = {"Clear Pattern", ST_ACTION},
-    [H_NEWBEAT] = {"New Beat", ST_ACTION}, [H_DENS] = {"New Beat Density", ST_RANGE},
+    [H_NEWBEAT] = {"New Beat", ST_ACTION}, [H_DENS] = {"Beat Density", ST_RANGE},
     [H_DSRC] = {"Drums From", ST_TOGGLE}, [H_LOOP1] = {"Loop 1", ST_ACTION}, [H_LOOP2] = {"Loop 2", ST_ACTION}, [H_LOOP3] = {"Loop 3", ST_ACTION},
     [H_LOOP4] = {"Loop 4", ST_ACTION}, [H_LPLAY] = {"Loop Play", ST_TOGGLE},
 };
@@ -135,7 +135,7 @@ static void gv_adj(int i, int dir)
         case H_INLVL: v = gv.level[GVM_IN] + dir * 4; gv.level[GVM_IN] = (uint8_t)(v < 0 ? 0 : v > 127 ? 127 : v); break;
         case H_INGATE: gv.in_gate = (uint8_t)((gv.in_gate + dir + GV_IG_N) % GV_IG_N); machine_state_dirty(); break;
         case H_DSRC:  gv.dsrc = (uint8_t)((gv.dsrc + dir + GV_LOOPS + 1) % (GV_LOOPS + 1)); gv_bank_tag(); machine_state_dirty(); break;
-        case H_DENS:  v = gv.beat_dens + dir * 5; gv.beat_dens = (uint8_t)(v < 0 ? 0 : v > 100 ? 100 : v); break;
+        case H_DENS:  v = gv.beat_dens + dir * 5; gv.beat_dens = (uint8_t)(v < 0 ? 0 : v > 100 ? 100 : v); gv.dens_ask = true; break;
         case H_DON:   gv.part_on[0] = !gv.part_on[0]; break;
         case H_AON:   gv.part_on[1] = !gv.part_on[1]; break;
         case H_KIT:   bt.kit = bt.kit ? BT_808 : BT_909; break;

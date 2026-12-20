@@ -106,6 +106,7 @@ void gv_pat_block(void)
         const int i = gv.bank_ask; gv.bank_ask = -1;
         if (i >= gv_bank_n()) gv_new_beat(); else gv_bank_load(i);
     }
+    if (gv.dens_ask) { gv.dens_ask = false; gv_beat_redens(); }
     if (gv.op) {
         const uint8_t op = gv.op; gv.op = 0;
         if (op & GV_OP_CLEAR) {
@@ -446,7 +447,8 @@ void gv_pat_save(cJSON *o)
     cJSON_AddBoolToObject(o, "sfx", !gv.sfx_off);
     cJSON_AddNumberToObject(o, "wander", gv.wander);
     cJSON_AddNumberToObject(o, "dfx", gv.dfx);
-    { cJSON *t = cJSON_AddObjectToObject(o, "tune"); if (t) for (int i = 0; i < GT_N; i++) cJSON_AddNumberToObject(t, gv_tune[i].key, gv.tn[i]); }
+    // "tune" (the engineering numbers) is NOT saved any more (12-19): a bench tool. POST it to /remote/params to
+    // try a value; it holds until the machine restarts.
     cJSON_AddNumberToObject(o, "dfxm", gv.dfx_move);
     cJSON_AddNumberToObject(o, "leng", ac.eng[0] * 10 + ac.eng[1]);      // (diagnostic) the engines playing NOW, line A x 10 + line B: a peak's borrowed 303 shows here, not in the saved "eng"
     cJSON_AddBoolToObject(o, "evolve", !gv.arr_fixed);

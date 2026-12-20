@@ -199,7 +199,8 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         float cv[GC_N];
         for (int d = 0; d < GC_N; d++) cv[d] = cvmtx_val(&gv.cmtx, cvm, d);
         // THE ARRANGER'S FILTER MOVES (Arlo 12-10), on top of the CV matrix:
-        //   a 303 line: a slow LFO on its cutoff, 16 bars a turn, +-20 pot units (the two lines a quarter turn apart)
+        //   a 303 line: nothing here. Knob Wander is the ONE thing that moves a 303's knobs (Arlo 12-19); its OFF
+        //               means still. (A 16-bar cutoff LFO ran here whenever the wander was off.)
         //   a pad line: closed at the start of each pattern and opening all the way through it (-34 .. +8)
         //   the drums:  a highpass that climbs (30 Hz -> 1 kHz) through the bar before a big rise, gone on the one
         float aoff[2] = { 0.0f, 0.0f };
@@ -208,11 +209,6 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
             const float bar = (float)gv.arr_count + (float)step * (1.0f / 16.0f);
             for (int v = 0; v < 2; v++) {
                 if (AC_IS_PAD(ac.eng[v])) aoff[v] = -34.0f + 42.0f * bar / (float)gv_arr_len(gv.pat_cur);
-                else if (!gv.wander) {                                      // (with Knob Wander on, the wander is the movement: the two together swamped the knob, Arlo 12-12)
-                    const uint32_t ph = ((gv.arr_total * 16u + (uint32_t)step + (uint32_t)v * 64u) & 255u) << 24;
-                    const float x = (float)(int32_t)ph * (1.0f / 2147483648.0f);
-                    aoff[v] = 20.0f * 4.0f * x * (1.0f - (x < 0.0f ? -x : x));
-                }
             }
             if (gv.arr_hp1 > 0.0f) {                                        // this bar's part of the climb (groove_pat.c)
                 const float into = gv.arr_hp0 + (gv.arr_hp1 - gv.arr_hp0) * (float)step * (1.0f / 16.0f);
@@ -624,7 +620,7 @@ static void groove_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "don")) && cJSON_IsBool(j)) gv.part_on[0] = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "aon")) && cJSON_IsBool(j)) gv.part_on[1] = cJSON_IsTrue(j);
     cvmtx_load(&gv.cmtx, node);
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "bdens")) && cJSON_IsNumber(j)) gv.beat_dens = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 100 ? 100 : j->valueint);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "bdens")) && cJSON_IsNumber(j)) { const uint8_t was = gv.beat_dens; gv.beat_dens = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 100 ? 100 : j->valueint); if (gv.beat_dens != was) gv.dens_ask = true; }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "mst")) && cJSON_IsArray(j))
         for (int i = 0; i < MST_NPARAMS; i++) {
             const cJSON *e = cJSON_GetArrayItem(j, i);

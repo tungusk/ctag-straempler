@@ -79,6 +79,7 @@ typedef struct {
     // asked for by the UI task, done by the audio task at the top of a block (the grids and lines are being
     // sequenced: written from the UI they were heard half old, half new)
     volatile uint8_t op;            // GV_OP_* bits
+    volatile bool dens_ask;         // the density row moved: redo the playing generated beat (audio task)
     volatile int8_t bank_ask;       // a bank beat to load: -1 none, gv_bank_n() = a new random one
     int8_t pat_cur, pat_next;       // playing / asked for at the next bar line (-1 = none)
     uint8_t arr_fixed;              // 1 = the arranger repeats one record; 0 = each time round is a new TRACK with a new feel
@@ -134,6 +135,7 @@ typedef struct {
 extern groove_state_t gv;
 #define GV_DSRC() (gv.arr_dsrc ? gv.arr_dsrc : gv.dsrc)     // what the drums are right now
 
+void gv_beat_redens(void);       // AUDIO TASK: the playing generated beat again, at the density now set
 void gv_new_beat(void);          // AUDIO TASK (the UI asks with gv_bank_ask(gv_bank_n()))
 void gv_btn_line(int y, bool force);     // the status line of the three play pages: what TR1 / TR2 do now, and the recorder (UI task)
 void gv_rec_toggle(void);        // the hub's Record row (UI task)
