@@ -11,13 +11,63 @@
 #define MARGIN 6
 #define ROW    12                                   // SMALL_FONT is 8x12, fixed
 
-// every line ends at the right margin (Arlo 12-20); `pad` leaves room after it (the cursor)
-static int rj(const char *t, int y, int pad)
+// every line is centred (Arlo 12-20); `pad` leaves room after it (the cursor). Returns where the text ended.
+static int cj(const char *t, int y, int pad)
 {
-    int x = _width - MARGIN - pad - TFT_getStringWidth((char *)t);
+    const int w = TFT_getStringWidth((char *)t);
+    int x = (_width - w - pad) / 2;
     if (x < 0) x = 0;
     TFT_print((char *)t, x, y);
-    return x;
+    return x + w;
+}
+
+// THE NAME, scaled up: the display library has no text scaling, so the 24-point font's glyphs are read here
+// and drawn `k` times their size as runs of filled rectangles. (Font layout: tft.c getCharPtr.)
+extern uint8_t tft_Dejavu24[];
+typedef struct { int yoff, w, h, xoff, adv; const uint8_t *bits; } hglyph_t;
+static bool hero_glyph(char ch, hglyph_t *g)
+{
+    const uint8_t *f = tft_Dejavu24; int p = 4;
+    for (;;) {
+        const uint8_t code = f[p];
+        if (code == 0xFF) return false;
+        const int yoff = f[p + 1], w = f[p + 2], h = f[p + 3], xo = f[p + 4], xd = f[p + 5];
+        p += 6;
+        if (code == (uint8_t)ch) {
+            g->yoff = yoff; g->w = w; g->h = h; g->xoff = xo < 0x80 ? xo : -(0xFF - xo);
+            g->adv = (w > xd ? w : xd) + 1; g->bits = f + p;
+            return true;
+        }
+        if (w) p += ((w * h - 1) / 8) + 1;
+    }
+}
+static int hero_width(const char *t, int k)
+{
+    int w = 0; hglyph_t g;
+    for (; *t; t++) if (hero_glyph(*t, &g)) w += g.adv * k;
+    return w - k;
+}
+// draws t with its left edge at x; *ax = the centre of the letter at index `mark` (the A, for its dots)
+static void hero_draw(const char *t, int x, int y, int k, int mark, int *ax)
+{
+    hglyph_t g;
+    for (int i = 0; t[i]; i++) {
+        if (!hero_glyph(t[i], &g)) continue;
+        if (i == mark && ax) *ax = x + (g.xoff + g.w / 2) * k + k / 2;
+        for (int r = 0; r < g.h; r++) {
+            int run = -1;
+            for (int c = 0; c <= g.w; c++) {
+                const int bit = r * g.w + c;
+                const bool on = c < g.w && (g.bits[bit >> 3] & (0x80 >> (bit & 7)));
+                if (on && run < 0) run = c;
+                if (!on && run >= 0) {
+                    TFT_fillRect(x + (g.xoff + run) * k, y + (g.yoff + r) * k, (c - run) * k, k, _fg);
+                    run = -1;
+                }
+            }
+        }
+        x += g.adv * k;
+    }
 }
 
 void bootscreen_draw(const char *version, const char *const *lines, int n){
@@ -25,17 +75,20 @@ void bootscreen_draw(const char *version, const char *const *lines, int n){
     _bg = TFT_BLACK;
     font_transparent = 0;
 
-    // the name
-    TFT_setFont(DEJAVU24_FONT, NULL);
+    // the name, twice the font's size if that fits the screen, centred, with its two dots over the A
     _fg = TFT_CYAN;
     const char *name = "STRAMPLER";
-    int fh = TFT_getfontheight();
-    int y = 10;
-    int x = rj(name, y, 0);
-    int cx = x + TFT_getStringWidth("STR") + TFT_getStringWidth("A") / 2;   // over the A
-    int d  = fh / 7;
-    TFT_fillRect(cx - d - d / 2 - 1, y - d - 2, d, d, _fg);
-    TFT_fillRect(cx + d / 2 + 1,     y - d - 2, d, d, _fg);
+    int k = 2;
+    if (hero_width(name, k) > _width - 2 * MARGIN) k = 1;
+    const int fh = 24 * k;
+    int y = 8 + (fh / 7) + 3, cx = _width / 2;
+    hero_draw(name, (_width - hero_width(name, k)) / 2, y, k, 3, &cx);
+    {   hglyph_t g; int top = y;
+        if (hero_glyph('A', &g)) top = y + g.yoff * k;          // the top of the capitals
+        const int d = fh / 7;
+        TFT_fillRect(cx - d - d / 2 - 1, top - d - 3, d, d, _fg);
+        TFT_fillRect(cx + d / 2 + 1,     top - d - 3, d, d, _fg);
+    }
 
     // the log: version tag (the first word of version.txt), then the caller's lines
     TFT_setFont(SMALL_FONT, NULL);
@@ -45,15 +98,15 @@ void bootscreen_draw(const char *version, const char *const *lines, int n){
     char *sp = strchr(tag, ' ');
     if (sp) *sp = 0;
     _fg = TFT_WHITE;
-    rj(tag, y, 0); y += ROW;
+    cj(tag, y, 0); y += ROW;
     _fg = TFT_LIGHTGREY;
     for (int i = 0; i < n && y < _height - 3 * ROW; i++, y += ROW)
-        rj(lines[i], y, 0);
+        cj(lines[i], y, 0);
 
     // the quip, with the cursor a verbose boot leaves blinking
     _fg = TFT_GREEN;
     y = _height - 2 * ROW - MARGIN;
-    rj("wrover, wanderer, nomad, vagabond,", y, 0); y += ROW;
-    rj("call me what you will", y, 10);
-    TFT_fillRect(_width - MARGIN - 7, y + 2, 7, ROW - 3, _fg);
+    cj("wrover, wanderer, nomad, vagabond,", y, 0); y += ROW;
+    {   const int xe = cj("call me what you will", y, 10);
+        TFT_fillRect(xe + 3, y + 2, 7, ROW - 3, _fg); }
 }
