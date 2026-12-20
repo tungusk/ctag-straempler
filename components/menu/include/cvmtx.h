@@ -33,7 +33,7 @@
 // longer arise by default). The clock's CV channel must never take over a
 // destination (skip_src, see clock_src_is_cv()); nodirty masks destinations
 // whose knob moves are performance-only and must not churn the autosave.
-#define CVMTX_MAX 16
+#define CVMTX_MAX 20      // (16 until 12-20; the per-dest bit masks below are 32 bits wide)
 #define CVM_OFFSET 0
 #define CVM_ABS    1
 
@@ -97,10 +97,10 @@ typedef struct {
                                  // and its crossfader 0.03 (looser — a fader jump
                                  // is only a gain step, and a dead fader mid-set
                                  // is worse than a small one).
-    uint16_t rearm;              // BIT PER DEST: next track() recaptures + un-lives
+    uint32_t rearm;              // BIT PER DEST: next track() recaptures + un-lives
     int8_t skip_src;             // -1, or the CV channel that must never take over (clock)
-    uint16_t nodirty;            // bit per dest: ABS moves there don't flag autosave
-    uint16_t hold;               // bit per dest: cannot take over while set. The
+    uint32_t nodirty;            // bit per dest: ABS moves there don't flag autosave
+    uint32_t hold;               // bit per dest: cannot take over while set. The
                                  // capture follows the knob meanwhile, so clearing
                                  // the bit arms it exactly where the knob sits —
                                  // that is Deck's re-arm-on-loop-disengage and

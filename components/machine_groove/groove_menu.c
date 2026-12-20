@@ -414,7 +414,8 @@ void gv_btn_line(int y, bool force)
     _fg = lab; TFT_print("TR1", x, y); x += TFT_getStringWidth("TR1") + 6;
     _fg = COL[ca]; TFT_print(a, x, y); x += TFT_getStringWidth(a) + 6;
     if (bt.run) { _fg = (color_t){84, 88, 102}; TFT_print("hold STOP", x, y); }
-    x = 142;
+    TFT_fillRect(141, y, 1, TFT_getfontheight(), (color_t){84, 88, 102});      // the divider between the two buttons (Arlo 12-20)
+    x = 146;
     _fg = lab; TFT_print("TR2", x, y); x += TFT_getStringWidth("TR2") + 6;
     if (gv.sl_on) {                                           // the badge: black on amber
         const int w = TFT_getStringWidth(b) + 6;

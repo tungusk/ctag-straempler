@@ -136,7 +136,7 @@ void ac_pad_chord(int v, int pos, int n[3])
 {
     const int o = 1 - v;
     const tb3po_cfg_t *key = !AC_IS_PAD(ac.eng[o]) ? &ac.line[o].gen : &ac.line[v].gen;
-    int base = 24 + 12 * (int)ac.line[v].gen.base_oct + (int)key->root + ac.host_transpose;
+    int base = 24 + 12 * (int)ac.line[v].gen.base_oct + (int)key->root + ac.host_transpose + ac.host_tr[v];
     if (key->root >= 7) base -= 12;                              // G..B sit under, not over
     if (ac.pseq[v] == AC_PS_PROG) {
         static const int8_t k_prog[4] = { 0, 5, 3, 4 };           // degrees of a seven-note scale
@@ -194,7 +194,7 @@ static void ac_fire(int v, int step)
                 { 0, 0, 7, 7, 12, 12, 19, 24 }, { 12, 0, 0, 12, 0, 12, 12, 24 } };
             int base = 48;
             for (int s = 0; s < bp->len; s++) if (bstep_gate(&bp->step[s]) == G_NOTE) { base = bp->step[s].note; break; }
-            const int note = base + k_f[ac.host_fill_var & 3][step - 8] + (int)bp->transpose - 24 + ac.host_transpose;
+            const int note = base + k_f[ac.host_fill_var & 3][step - 8] + (int)bp->transpose - 24 + ac.host_transpose + ac.host_tr[v];
             v_on(v, note, (step & 1) || step == 15, false);
             ac.sounding[v] = true; ac.prev_slide[v] = false;
             ac.off_in[v] = ac.step_frames > 2 ? ac.step_frames / 2 : 1;
@@ -209,6 +209,14 @@ static void ac_fire(int v, int step)
                 if ((r >> 16) % 100u < ac.drop[v]) gate = G_REST;
             }
         }
+        // A HOST'S DENSITY PUSH: which steps go first (or come in first) is fixed by the line's seed, so a slow
+        // CV thins and fills the SAME line. The one stays until the very end; an added step plays the root.
+        if (ac.host_dens[v]) {
+            const int p = (int)((((bp->gen.seed ^ ((uint32_t)step * 0x85EBCA6Bu)) * 2246822519u) >> 16) % 100u);
+            const int dn = ac.host_dens[v];
+            if (dn < 0 && gate != G_REST && p < -dn && (step || dn <= -95)) gate = G_REST;
+            else if (dn > 0 && gate == G_REST && p < dn) gate = G_NOTE;
+        }
     }
     if (gate == G_REST) {
         if (ac.sounding[v]) v_off(v);
@@ -216,7 +224,7 @@ static void ac_fire(int v, int step)
         return;
     }
     if (gate == G_NOTE || !ac.sounding[v]) {
-        int note = (int)st->note + (int)bp->transpose - 24 + ac.host_transpose;
+        int note = (int)st->note + (int)bp->transpose - 24 + ac.host_transpose + ac.host_tr[v];
         v_on(v, note, (st->flags & BS_ACCENT) != 0, ac.sounding[v] && ac.prev_slide[v]);
     }
     ac.sounding[v] = true;

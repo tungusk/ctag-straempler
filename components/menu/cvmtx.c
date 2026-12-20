@@ -85,7 +85,7 @@ int cvmtx_learn_end(cvmtx_t *m)
 
 void cvmtx_rearm(cvmtx_t *m) { m->rearm = 0xFFFFu; }
 void cvmtx_rearm_dest(cvmtx_t *m, int d)
-{ if (d >= 0 && d < CVMTX_MAX) m->rearm |= (uint16_t)(1u << d); }
+{ if (d >= 0 && d < CVMTX_MAX) m->rearm |= (1u << d); }
 
 void cvmtx_set_takeover(cvmtx_t *m, int d, int tk)
 { if (d >= 0 && d < CVMTX_MAX) m->tk[d] = (uint8_t)(tk == CVM_TK_CATCH ? CVM_TK_CATCH : CVM_TK_GRAB); }
@@ -119,8 +119,8 @@ int cvmtx_src(const cvmtx_t *m, int d)
 void cvmtx_hold(cvmtx_t *m, int d, bool held)
 {
     if (d < 0 || d >= CVMTX_MAX) return;
-    if (held) m->hold |=  (uint16_t)(1u << d);
-    else      m->hold &= (uint16_t)~(1u << d);
+    if (held) m->hold |=  (1u << d);
+    else      m->hold &= ~(1u << d);
 }
 
 bool cvmtx_is_default(const cvmtx_t *m, int d)
@@ -143,7 +143,7 @@ void cvmtx_track(cvmtx_t *m, const int cvm[8])
     // ABS takeover: capture on (re)arm, go live past the threshold, hold on
     // the clock channel, flag committed moves for the autosave (hysteresis —
     // a live knob tracks every block)
-    uint16_t rearm = m->rearm;
+    uint32_t rearm = m->rearm;
     m->rearm = 0;
     for (int d = 0, dn = cvm_n(m); d < dn; d++) {
         int sc = cvmtx_src(m, d);

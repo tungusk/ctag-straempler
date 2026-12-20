@@ -65,6 +65,8 @@ typedef struct {
     char host_tag[12];              // shown in the Live header ("P3")
     bool silent;                    // a host switched the part off: every line rests, nothing renders
     uint8_t host_mute;              // bit per line a host rests right now (Groove's arranger); not saved
+    int8_t host_tr[2];              // ...and one per line (Groove: CV1 / CV2 at 1 V/oct)
+    int8_t host_dens[2];            // a host's push on a line's note density, -100..+100: below 0 notes drop out, above 0 rests play the root
     int8_t host_transpose;          // a host's CV transpose, semitones, both lines (lands on the next note)
     int8_t ext_off[AC_VOICES][4];   // a host's CV offsets onto Cutoff / Reso / EnvMod / Decay, in pot units
     volatile uint32_t focus_seq;    // bumped when one of this machine's pages is entered (a host reads it)

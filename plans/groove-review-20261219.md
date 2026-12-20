@@ -225,3 +225,10 @@ destination on CV3 by default (middle of the source = no change, ends -+50).
 THE AUDIO TASK'S STACK OVERFLOWED on the unit under Groove (4096 bytes; the unit hung without a reboot, or
 restarted after a bar or two). Stack now 6144, the 303 engine's per-block step arrays are static, and /sysinfo
 reports `astk` (bytes never used): 2300 with Groove playing, looping at 1/256 and density moving.
+
+12-20, the jacks (Arlo): all CV MATRIX entries with defaults, movable there. CV1 = A Transp, CV2 = B Transp (1 V/oct,
+49 counts a semitone above the lowest level seen since the machine started, semitone steps; any other source: middle
+= no change, ends -+24). CV3 = Density (drums). CV4 = A Density (line A's notes drop out below the middle and rests
+play the root above it, fixed by the line's seed; reads as nothing while CV4 is the clock). The matrix widget holds
+20 destinations now (masks 32-bit). Loop Pos / Length stay on K6 / K7 (Arlo). Density finds the generated beat by its
+content and its recipe is saved (`gen`). Button line: a divider between TR1 and TR2. Playhead pages tick at 40 ms.

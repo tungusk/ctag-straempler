@@ -44,7 +44,7 @@ static const int8_t k_mix_defaults[GVM_N] = { 4, 5, 7, -1, 6, -1 };    // K5 Dru
 static const char *const k_cv_labels[GC_N] = {
     "A Cutoff", "A Reso", "A EnvMod", "A Decay", "B Cutoff",
     "BD Decay", "BD Tune", "SD Tone", "Hat Decay",
-    "Swing", "Drum Lvl", "303 Lvl", "Beat", "Transpose", "Density",
+    "Swing", "Drum Lvl", "303 Lvl", "Beat", "Transpose", "Density", "A Transp", "B Transp", "A Density",
 };
 // drum destinations by NAME, so they follow the kit: {matrix dest, track, pot}
 static const struct { uint8_t d; const char *trk, *pot; } k_drum_dest[BT_MODS] = {
@@ -77,6 +77,15 @@ static struct {
 } gst;
 
 // audio task. Which engines hold the window, from the target (all / drums / line A / line B)
+// The jacks' jobs out of the box: CV1 / CV2 transpose line A / B (1 V/oct), CV3 Beat Density, CV4 line A's
+// note density (nothing while CV4 is the clock). `have` = how many entries a saved map carried: only the
+// destinations it did not know yet get their default.
+static void gv_cv_defaults(int have)
+{
+    static const struct { uint8_t d; int8_t src; } k[] = { { GC_DENS, 2 }, { GC_A_TR, 0 }, { GC_B_TR, 1 }, { GC_A_DENS, 3 } };
+    for (unsigned i = 0; i < sizeof(k) / sizeof(k[0]); i++)
+        if (have <= k[i].d) { gv.cmtx.src[k[i].d] = k[i].src; gv.cmtx.amt[k[i].d] = 1.0f; gv.cmtx.mode[k[i].d] = CVM_OFFSET; }
+}
 static void gv_sl_apply(void)
 {
     const uint8_t n = gv.sl_on ? gv_sl_len[gv.sl_li < GV_SL_N ? gv.sl_li : 10] : 0, t = gv.sl_tgt & 3;
@@ -154,7 +163,8 @@ static esp_err_t groove_start(void)
     gv.mtx.catch_move = true;
     gv.settle = 90;
     cvmtx_init(&gv.cmtx, k_cv_labels, GC_N, NULL);
-    gv.cmtx.src[GC_DENS] = 2; gv.cmtx.amt[GC_DENS] = 1.0f;      // Beat Density on CV3 from the start (Arlo 12-20), an offset
+    gv.tr_ref[0] = gv.tr_ref[1] = 4095;
+    gv_cv_defaults(0);       // (Arlo 12-20) the jacks have jobs from the start, all of them matrix entries that can be moved
     gv.part_on[0] = gv.part_on[1] = true;
     gv.mod_kit = -1;
     gv.pat_next = -1; gv.chain_len = 1; gv.prev_step = -1; gv.beat_dens = 50; gv.sl_li = 10; gv.sweep = 1; gv.wander = 0;
@@ -415,6 +425,34 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         gv.lvl_off[1] = cv[GC_ACID_LVL] * 100.0f;
         // Transpose: +-100% = +-2 octaves, in semitones, on the next note of both lines
         { float s = cv[GC_TRANSP] * 24.0f; ac.host_transpose = (int8_t)(s < 0.0f ? s - 0.5f : s + 0.5f); }
+        // A line's own transpose. From CV1 / CV2 it is 1 V/oct (49 counts a semitone above the jack's rest level,
+        // times the amount); from any other source the middle is no change and the ends -+24. Semitones, and a
+        // new one is taken only once the CV is well inside it (no flicker on a boundary).
+        for (int v = 0; v < 2; v++) {
+            static float s_last[2];
+            const int d = GC_A_TR + v, sc = cvmtx_src(&gv.cmtx, d);
+            float x = 0.0f;
+            if (sc >= 0 && sc != gv.cmtx.skip_src && gv.cmtx.mode[d] != CVM_ABS) {
+                const float c = cvmtx_cv01(&gv.cmtx, cvm, sc), a = gv.cmtx.amt[d];
+                // (CV1 / CV2: NOT the widget's floor, which creeps up under a held voltage and would let a held
+                //  transpose sink back to nothing in seconds. The reference is the lowest level seen since the
+                //  machine started: the resting jack, or a sequence's lowest note.)
+                if (sc < 2 && cvm[sc] < gv.tr_ref[sc]) gv.tr_ref[sc] = (int16_t)cvm[sc];
+                x = sc < 2 ? a * (float)(cvm[sc] - gv.tr_ref[sc]) * (1.0f / 49.0f) : a * (c - 0.5f) * 48.0f;
+            }
+            if (x - s_last[v] > 0.65f || s_last[v] - x > 0.65f || (x == 0.0f && s_last[v] != 0.0f)) s_last[v] = x < 0.0f ? (float)(int)(x - 0.5f) : (float)(int)(x + 0.5f);
+            ac.host_tr[v] = (int8_t)(s_last[v] < -48.0f ? -48.0f : s_last[v] > 60.0f ? 60.0f : s_last[v]);
+        }
+        // Line A's note density: the middle of the source is no change (with a small dead band, a resting jack is
+        // never exactly centred), the ends -+100. (The clock's own jack reads as nothing: skip_src.)
+        {   const int sc = cvmtx_src(&gv.cmtx, GC_A_DENS); float x = 0.0f;
+            if (sc >= 0 && sc != gv.cmtx.skip_src && gv.cmtx.mode[GC_A_DENS] != CVM_ABS) {
+                x = cvmtx_cv01(&gv.cmtx, cvm, sc) - 0.5f;
+                x = x > 0.05f ? x - 0.05f : x < -0.05f ? x + 0.05f : 0.0f;
+                x *= gv.cmtx.amt[GC_A_DENS] * (100.0f / 0.45f);
+            }
+            ac.host_dens[0] = (int8_t)(x < -100.0f ? -100.0f : x > 100.0f ? 100.0f : x); ac.host_dens[1] = 0;
+        }
         // Beat: the bank laid along the CV (100% = all of it). A beat loads when the CV moves
         // into another slot, with a third of a slot of hysteresis; a still CV leaves the grid alone.
         if (gv.blocks > 1400 && cvmtx_src(&gv.cmtx, GC_BEAT) >= 0 && clock_core_src() != cvmtx_src(&gv.cmtx, GC_BEAT)) {
@@ -721,7 +759,7 @@ static void groove_preset_load(const cJSON *node)
     cvmtx_load(&gv.cmtx, node);
     {   // a map saved before Density was a destination: it starts on CV3, as a new one does
         const cJSON *ms = cJSON_GetObjectItemCaseSensitive(node, "mxs");
-        if (cJSON_IsArray(ms) && cJSON_GetArraySize(ms) <= GC_DENS) { gv.cmtx.src[GC_DENS] = 2; gv.cmtx.amt[GC_DENS] = 1.0f; }
+        if (cJSON_IsArray(ms)) gv_cv_defaults(cJSON_GetArraySize(ms));
     }
     gv_beat_gen_load(node);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "lpt")) && cJSON_IsNumber(j)) gv.sl_tgt = (uint8_t)(j->valueint & 3);
