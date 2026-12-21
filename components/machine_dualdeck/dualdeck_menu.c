@@ -24,6 +24,7 @@
 #include "dualdeck_priv.h"
 #include "clock_ui.h"
 #include "knobstrip.h"
+#include "btnline.h"
 
 static const color_t COL_ARM  = {230, 170, 0};
 static int s_load_ret;
@@ -331,9 +332,9 @@ info:;
 // =====================================================================
 static const color_t PANEL_BG = {5, 9, 28};
 #define H_PANEL_Y (TFT_getfontheight() + 30)
-#define H_PANEL_H 118
+#define H_PANEL_H 108      // (118 until 12-21: the button line took the rows)
 #define H_BAR_H   44
-#define H_XF_Y    (H_PANEL_Y + H_PANEL_H + 12)
+#define H_XF_Y    (H_PANEL_Y + H_PANEL_H + 8)
 
 static int h_px(int i){ return (i == 0) ? 4 : _width / 2 + 2; }
 static int h_pw(void){ return _width / 2 - 6; }
@@ -535,8 +536,7 @@ static void knob_cells(kstrip_cell_t c[KSTRIP_N]){
 // where the strip goes: under the one deck, under the side-by-side tiles; the
 // stacked two-deck layout has no room for it (-1)
 static int ks_y(void){
-    if (dd.ndecks == 1) return V_BAR_A + V_TB_H + 14;
-    if (dd.layout == DD_LAY_H) return H_XF_Y + 12;
+    if (dd.ndecks == 1 || dd.layout == DD_LAY_H) return _height - KSTRIP_H;   // along the bottom, the button line above it
     return -1;
 }
 static void draw_knobs(void){
@@ -548,60 +548,57 @@ static void draw_knobs(void){
     _bg = TFT_BLACK;
 }
 
-// ONE LINE for the two buttons (Groove's): what TR1 and TR2 will do if pressed
-// now, in the colour of what is going on — waiting for the bar, playing,
-// refusing. It replaces a hint line that was wrong half the time.
+// ONE LINE for the two buttons (the shared btnline, as on Tape and Groove): what
+// TR1 and TR2 will do if pressed now, in the colour of what is going on —
+// waiting for the bar, playing, refusing. What a HOLD does shows only while the
+// button is down. With a knob strip the line sits big in the gap above it; the
+// stacked two-deck layout has no strip and keeps a small line on the last rows.
 static void btn_line(bool force){
-    static const color_t COL[] = { {150, 155, 172}, {40, 210, 95}, {240, 70, 55}, {235, 180, 50} };   // plain, play, stop/refuse, waiting
-    static unsigned s_sig;
     int f = dd.focus & 1;
     dd_deck_t *v = &dd.d[f];
-    char a[16], h[12] = "", b[20], r[14] = "";
-    uint8_t ca = 0, cb = 0, cr = 0;
+    char a[16], b[20], r[14] = "";
+    color_t ca = BTNLINE_PLAIN, cb = BTNLINE_PLAIN, cr = BTNLINE_PLAIN;
+    bool badge = false;
+    const uint8_t held = dd.tr_held;
     const bool lk = clock_core()->clk.locked && clock_core_src() != CLK_SRC_OFF;
     const bool follows = (dd.ndecks == 2 || dd.sync);
-    if (v->resync_armed)      { snprintf(a, sizeof(a), "RESYNC"); snprintf(h, sizeof(h), "let go on 1"); ca = 3; }
+    if (v->resync_armed)      { snprintf(a, sizeof(a), "RESYNC"); ca = BTNLINE_WAIT; }
     else if (!v->track[0])    { snprintf(a, sizeof(a), "NO TRACK"); }
-    else if (v->arm_stop)     { snprintf(a, sizeof(a), "STOPS ON BAR"); ca = 3; }
-    else if (v->arm_start)    { snprintf(a, sizeof(a), "%s ON BAR", v->playing ? "RESTARTS" : "STARTS"); ca = 3; }
-    else if (v->loading && v->playing) { snprintf(a, sizeof(a), "LOADING"); ca = 3; }
-    else if (v->playing)      { snprintf(a, sizeof(a), "RESTART"); snprintf(h, sizeof(h), "hold STOP"); ca = 1; }
+    else if (v->arm_stop)     { snprintf(a, sizeof(a), "STOPS ON BAR"); ca = BTNLINE_WAIT; }
+    else if (v->arm_start)    { snprintf(a, sizeof(a), "%s ON BAR", v->playing ? "RESTARTS" : "STARTS"); ca = BTNLINE_WAIT; }
+    else if (v->loading && v->playing) { snprintf(a, sizeof(a), "LOADING"); ca = BTNLINE_WAIT; }
+    else if (v->playing && (held & 1)) { snprintf(a, sizeof(a), "hold: STOP"); ca = BTNLINE_WAIT; }
+    else if (v->playing)      { snprintf(a, sizeof(a), "RESTART"); ca = BTNLINE_PLAY; }
     else                      { snprintf(a, sizeof(a), "START"); }
-    if (dd.an_running && dd.an_deck == f) { snprintf(b, sizeof(b), "FINDING BEAT %d%%", dd.an_progress); cb = 3; }
+    if (v->resync_armed)      { snprintf(b, sizeof(b), "let go on 1"); cb = BTNLINE_WAIT; }
+    else if (dd.an_running && dd.an_deck == f) { snprintf(b, sizeof(b), "FINDING %d%%", dd.an_progress); cb = BTNLINE_WAIT; }
     else if (!v->track[0])    { snprintf(b, sizeof(b), "-"); }
-    else if (v->track_bpm <= 20.0f) { snprintf(b, sizeof(b), "NO GRID"); cb = 2; }   // why TR2 does nothing
+    else if (v->track_bpm <= 20.0f) { snprintf(b, sizeof(b), "NO GRID"); cb = BTNLINE_REC; }   // why TR2 does nothing
     else {
         char bt[8];
         dd_fmt_beats(v->loop_active ? v->loop_beats : dd.loop_len_beats, bt, sizeof(bt));
-        if (v->loop_active)   { snprintf(b, sizeof(b), "LOOP %s ON", bt); cb = 1; }
-        else if (!v->playing) { snprintf(b, sizeof(b), "loop %s", bt); }
-        else                  { snprintf(b, sizeof(b), "LOOP %s", bt); }
+        snprintf(b, sizeof(b), "LOOP %s", bt);
+        if (v->loop_active)   { cb = BTNLINE_WAIT; badge = true; }       // on: black on amber, as Groove's
+        if ((held & 2) && v->loop_active) { snprintf(b, sizeof(b), "let go: OUT"); badge = false; }
     }
     if (!follows)             { snprintf(r, sizeof(r), "FREE"); }
-    else if (!lk)             { snprintf(r, sizeof(r), "NO CLOCK"); cr = 3; }
-    else if (dd.ndecks == 1 && dd.speed_mult != 1.0f) { snprintf(r, sizeof(r), "%s", dd.speed_mult < 1.0f ? "HALF" : "DOUBLE"); cr = 1; }
-    else                      { snprintf(r, sizeof(r), "LOCK"); cr = 1; }
-    unsigned sig = 2166136261u + ca + cb * 5u + cr * 25u + (unsigned)f * 125u;
-    for (const char *q = a; *q; q++) sig = (sig ^ (unsigned char)*q) * 16777619u;
-    for (const char *q = b; *q; q++) sig = (sig ^ (unsigned char)*q) * 16777619u;
-    for (const char *q = r; *q; q++) sig = (sig ^ (unsigned char)*q) * 16777619u;
-    if (!force && sig == s_sig) return;
-    s_sig = sig;
-    const color_t fg0 = _fg, bg0 = _bg;
-    TFT_setFont(DEF_SMALL_FONT, NULL);
-    int y = _height - TFT_getfontheight() - 1;
-    _bg = TFT_BLACK; TFT_fillRect(0, y, _width, TFT_getfontheight() + 1, TFT_BLACK);
-    const color_t lab = {110, 114, 130};
-    int x = 4;
-    _fg = lab; TFT_print("TR1", x, y); x += TFT_getStringWidth("TR1") + 6;
-    _fg = COL[ca]; TFT_print(a, x, y); x += TFT_getStringWidth(a) + 6;
-    if (h[0]) { _fg = (color_t){84, 88, 102}; TFT_print(h, x, y); }
-    x = 150;
-    _fg = lab; TFT_print("TR2", x, y); x += TFT_getStringWidth("TR2") + 6;
-    _fg = COL[cb]; TFT_print(b, x, y);
-    _fg = COL[cr]; TFT_print(r, _width - 4 - TFT_getStringWidth(r), y);
-    TFT_setFont(DEFAULT_FONT, NULL);
-    _fg = fg0; _bg = bg0;
+    else if (!lk)             { snprintf(r, sizeof(r), "NO CLOCK"); cr = BTNLINE_WAIT; }
+    else if (dd.ndecks == 1 && dd.speed_mult != 1.0f) { snprintf(r, sizeof(r), "%s", dd.speed_mult < 1.0f ? "HALF" : "DOUBLE"); cr = BTNLINE_PLAY; }
+    else                      { snprintf(r, sizeof(r), "LOCK"); cr = BTNLINE_PLAY; }
+    const btnline_t l = { .a = a, .b = b, .r = r, .ca = ca, .cb = cb, .cr = cr, .badge_b = badge };
+    const int sy = ks_y();
+    if (sy < 0) {                                        // stacked decks: the small line on the last rows
+        TFT_setFont(DEF_SMALL_FONT, NULL);
+        const int fh = TFT_getfontheight();
+        TFT_setFont(DEFAULT_FONT, NULL);
+        btnline_draw(_height - fh - 1, _height, &l, force);
+        return;
+    }
+    // centred between what is above (the one deck's bar, or the fader under the tiles) and the strip
+    const int top = dd.ndecks == 1 ? V_BAR_A + V_TB_H + V_TB_BW : H_XF_Y + XF_OVER + 2;
+    int y = top + (sy - top - 20) / 2;
+    if (y < top + 1) y = top + 1;
+    btnline_draw(y, sy, &l, force);
 }
 
 static void live_full_redraw(void){

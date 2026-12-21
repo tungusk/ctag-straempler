@@ -152,6 +152,7 @@ typedef struct {
 typedef struct {
     dd_deck_t d[2];
     volatile int focus;            // encoder lane focus (0 = A, 1 = B)
+    volatile uint8_t tr_held;      // bit 0 / 1: TR1 / TR2 has been down ~0.15 s (the button line shows the hold's job)
     // ONE ENGINE, TWO MACHINES (merge 2026-12-19): "Deck" runs it with one
     // deck, "DoubleDecker" with two. One-deck mode has no fader, so that knob
     // is SPEED, and the encoder scrubs/nudges instead of picking a deck.

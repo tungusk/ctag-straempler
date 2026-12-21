@@ -21,6 +21,7 @@
 #include "beats_priv.h"
 #include "acid_priv.h"
 #include "knobstrip.h"
+#include "btnline.h"
 #include "groove_priv.h"
 #include "sample_browser.h"
 #include "sample_ram.h"
@@ -378,9 +379,7 @@ static void mix_strip(void)
 #define MX_LINE_Y 189
 void gv_btn_line(int y, bool force)
 {
-    static const color_t COL[] = { {150, 155, 172}, {40, 210, 95}, {240, 70, 55}, {235, 180, 50} };   // plain, play, record, waiting
-    static unsigned s_sig; static int s_y = -1;
-    char a[16], b[24], r[14] = ""; uint8_t ca = 0, cb = 0, cr = 2;
+    char a[16], b[24], r[14] = ""; uint8_t ca = 0, cb = 0, cr = 2;      // colours: 0 plain, 1 play, 2 record, 3 waiting
     const int cs = clock_core_src();
     const bool lk = clock_core()->clk.locked && cs != CLK_SRC_OFF;
     if (!bt.run)   { snprintf(a, sizeof(a), "START"); }
@@ -400,46 +399,11 @@ void gv_btn_line(int y, bool force)
     if (gv.rec == GV_REC_ARMED)       { snprintf(r, sizeof(r), "REC ARMED"); cr = 3; }
     else if (gv.rec == GV_REC_ON)     snprintf(r, sizeof(r), "REC %d", (int)gv.rec_bars);
     else if (gv.rec == GV_REC_ENDING) { snprintf(r, sizeof(r), "REC ENDS"); cr = 3; }
-    unsigned sig = 2166136261u + ca + (unsigned)cr * 7u + (unsigned)cb * 31u + (gv.sl_on ? 977u : 0u) + held * 131u;
-    for (const char *q = a; *q; q++) sig = (sig ^ (unsigned char)*q) * 16777619u;
-    for (const char *q = b; *q; q++) sig = (sig ^ (unsigned char)*q) * 16777619u;
-    for (const char *q = r; *q; q++) sig = (sig ^ (unsigned char)*q) * 16777619u;
-    if (!force && sig == s_sig && y == s_y) return;
-    s_sig = sig; s_y = y;
-    const color_t fg0 = _fg, bg0 = _bg;
-    // Like Tape's cells (Arlo 12-20): a small "TR1" / "TR2" label and the hint big beside it, the pair centred
-    // in its half of the screen. No divider. The hint takes the largest of two fonts that fits its half.
-    TFT_setFont(DEJAVU18_FONT, NULL);
-    const int fh = TFT_getfontheight(), top = 240 - KSTRIP_H;
-    if (y + fh > top) y = top - fh;                               // never into the knob strip under it
-    _bg = TFT_BLACK; TFT_fillRect(0, y - 1, _width, top - (y - 1), TFT_BLACK);
-    int rw = 0;
-    if (r[0]) {                                                   // the recorder: small, at the right end
-        TFT_setFont(DEF_SMALL_FONT, NULL);
-        rw = TFT_getStringWidth(r) + 8;
-        _fg = COL[cr]; TFT_print(r, _width - 4 - (rw - 8), y + (fh - TFT_getfontheight()) / 2);
-    }
-    for (int c = 0; c < 2; c++) {
-        const char *txt = c ? b : a;
-        const int x0 = c * (_width / 2), wmax = _width / 2 - (c ? rw : 0);
-        TFT_setFont(DEF_SMALL_FONT, NULL);
-        const int lw = TFT_getStringWidth("TR1") + 5, lh = TFT_getfontheight();
-        int font = DEJAVU18_FONT;
-        TFT_setFont(font, NULL);
-        if (lw + TFT_getStringWidth((char *)txt) > wmax - 6) { font = UBUNTU16_FONT; TFT_setFont(font, NULL); }
-        const int tw = TFT_getStringWidth((char *)txt), th = TFT_getfontheight();
-        int x = x0 + (wmax - (lw + tw)) / 2; if (x < x0 + 2) x = x0 + 2;
-        const int ty = y + (fh - th) / 2;
-        const bool badge = c && gv.sl_on && !(held & 2);          // the loop is on: black on amber
-        if (badge) TFT_fillRect(x + lw - 4, ty - 1, tw + 8, th + 1, COL[3]);
-        _bg = badge ? COL[3] : TFT_BLACK; _fg = badge ? TFT_BLACK : COL[c ? cb : ca];
-        TFT_print((char *)txt, x + lw, ty);
-        _bg = TFT_BLACK;
-        TFT_setFont(DEF_SMALL_FONT, NULL);
-        _fg = (color_t){110, 114, 130}; TFT_print(c ? "TR2" : "TR1", x, y + fh - lh - 2);
-    }
-    TFT_setFont(DEFAULT_FONT, NULL);
-    _fg = fg0; _bg = bg0;
+    // drawn by the shared widget (menu/btnline) since 12-21: Tape's cells, the same on the decks
+    const color_t *const K[] = { &BTNLINE_PLAIN, &BTNLINE_PLAY, &BTNLINE_REC, &BTNLINE_WAIT };
+    const btnline_t l = { .a = a, .b = b, .r = r, .ca = *K[ca], .cb = *K[cb], .cr = *K[cr],
+                          .badge_b = gv.sl_on && !(held & 2) };      // the loop is on: black on amber
+    btnline_draw(y, 240 - KSTRIP_H, &l, force);
 }
 
 static int groove_mix_handler(int it_id, int event, void *ev_data)

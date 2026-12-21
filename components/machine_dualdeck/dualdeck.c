@@ -1158,6 +1158,7 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
     // events are swallowed, or the same gesture would also stop the deck and
     // flip its loop on the way past.
     tc_event_t ec = trig_combo_step(&s_tc, d1, d2, frames);
+    dd.tr_held = (uint8_t)((s_tg[0].held > 6600 ? 1 : 0) | (s_tg[1].held > 6600 ? 2 : 0));   // for the button line
     if (ec == TC_FIRE) dualdeck_resync(fo);
     if (ec == TC_ARMED) dd.d[fo].resync_armed = true;
     if (!trig_combo_busy(&s_tc)) {
