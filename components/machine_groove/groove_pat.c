@@ -191,7 +191,7 @@ void gv_pat_block(void)
             // now and then (three big rises in eight, a different three each track) the fill is a SNARE BUILD:
             // the last bar, or the last two where the climb is two bars long
             const bool sbuild = big_up && (((unsigned)(gv.arr_track * 32 + pat * 4 + ph) + 5u) * 2654435761u >> 29) < (unsigned)gv.tn[GT_BUILD];
-            {   // the knob wander's intensity for the bar that starts now (groove.c)
+            {   // the track's intensity for the bar that starts now (Drum Moves, groove.c)
                 const float base = !(sc & K) ? -0.5f : (pat == 3 || pat == 6) ? 0.3f : 0.0f;
                 const int left = pl - (gv.arr_count % pl), nb = pl < 4 ? pl : 4;      // bars to the phrase's end; a build is the last four at most
                 float tgt = base;

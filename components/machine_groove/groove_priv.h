@@ -24,11 +24,8 @@ enum { GT_DFX_RATE = 0,   // drum FX: chance base per level, of 256 (a move is l
        GT_DFX_HAT,        // drum FX: hat decay movement with the track's energy, % of the pot's range
        GT_DFX_BD,         // drum FX: kick decay at the top of a build, %
        GT_DFX_SD,         // drum FX: snare tone drift, %
-       GT_W_SPAN,         // knob wander: random drift, % of the built-in spans
-       GT_W_BIAS,         // knob wander: the arranger's push into and out of builds, %
        GT_DUAL,           // two 303s (a peak borrows the pad line): the second one up by this, tenths of a dB; the first down by a quarter of it
        GT_SOLO,           // one 303 beside a pad line: the 303 up by this, tenths of a dB
-       GT_LFO,            // knob wander: how often a 303 line's cutoff goes onto a tempo LFO for a few bars, % of the built-in chance
        GT_SFX_LVL,        // arrange SFX level, %
        GT_SFX_ECHO,       // SFX echo feedback, %
        GT_BUILD,          // snare builds: how many big rises in 8 get one
@@ -60,8 +57,6 @@ typedef struct {
     volatile uint32_t t_us[4];      // smoothed cost: mixer knobs / drums / 303 / out+rack (diagnostic)
     volatile uint16_t t_wst[9];     // the costliest 16-block stretch since the last read (mean per block): the four stages, then pat, bar, drum FX move, build, fill ("wst")
     volatile uint16_t t_rush;       // times the fast load guard stepped in since the last read ("rush")
-    struct { float ph, beats, depth, amt; uint8_t bars; } lfo[2];     // the wander's LFO, a line each: phase 0..1, beats a cycle, pot units, fade 0..1, bars left
-    uint16_t lfo_n;                 // LFO spells started (diagnostic)
     volatile uint16_t t_over;       // 16-block stretches averaging over 640 us since the last read
     volatile uint32_t blocks;       // process() calls since start (diagnostic: 1378.1/s when on time)
     bool lite_auto;                 // Groove picks the 303's light mode itself (drive on / two lines)
@@ -123,19 +118,11 @@ typedef struct {
     uint8_t in_gate;                // GV_IG_*
     uint8_t seen_kick_in; int in_att;   // the input's own duck: kick counter last seen, attack samples left
     float in_env, in_duck;          // step gate 0..1 (slewed); duck 0..1 (1 = fully down)
-    // KNOB WANDER (Arlo 12-12, after the Endless Acid Banger): each 303 line's Cutoff / Reso / EnvMod / Decay
-    // drifts on a slow random walk around where its pot sits; a pot you move holds still for a while
     volatile uint8_t arr_auto;      // the arranger is loading its next track: nothing it does here asks for an autosave
-    uint8_t wander;                 // ALWAYS 0 since 12-19 (Arlo: drop the wander, keep the arranger's sweep). The drift,
-                                    // its LFO and its bias are still in groove.c, switched off by this; nothing sets it.
     uint8_t sweep;                  // the arranger's 16-bar cutoff sweep on the 303 lines (saved "sweep", default on)
-    float w_off[2][4], w_vel[2][4]; // the drift, in pot units, and its speed
-    uint8_t w_seen[2][4];           // the pots as last seen
-    uint8_t w_touch[2][4];          // 100 ms ticks left of "hands on": 200..100 still, 100..0 easing back in
-    // THE WANDER KNOWS THE ARRANGEMENT (Arlo 12-12: "fades the knobs up and down intelligently leading into and
-    // out of builds"): an intensity the arranger sets a bar at a time, -1..1, this bar's start and end. Up through
-    // the bars before a big rise (cutoff, resonance, env mod and decay all climb), let down over the bars after
-    // it, low and closed while the kick rests, a little up in the peaks.
+    // THE TRACK'S ENERGY: an intensity the arranger sets a bar at a time, -1..1, this bar's start and end. Up
+    // through the bars before a big rise, let down over the bars after it, low while the kick rests, a little up
+    // in the peaks. Drum Moves follow it (Knob Wander, which it was made for, was cut 12-19).
     float w_i0, w_i1;
     // RECORD TO CARD (Arlo 12-11: "record this to card as it plays"): the core's output bounce (a BNC_ take in
     // usr/REC), started and ended on a bar line so a take is a whole number of bars

@@ -33,7 +33,7 @@
 // The sampled-loop player is stashed (Arlo 12-11, until there are better loops): GV_LOOP_UI brings its rows back.
 #define GV_LOOP_UI 0
 enum { H_CLK = 0, H_BPM, H_RUN, H_PAT, H_CHAIN, H_ARRPG, H_KIT, H_SWING, H_DON, H_AON, H_TOOLS, H_REC, H_INLVL, H_INGATE, H_MASTER, H_MATRIX, H_DSETUP, H_ASETUP,
-       H_ARR, H_EVO, H_SFX, H_DFX, H_WANDER, H_ALOOP,
+       H_ARR, H_EVO, H_SFX, H_DFX, H_SWEEP, H_ALOOP,
        H_COPY, H_PASTE, H_CLEAR, H_NEWBEAT, H_DENS, H_SLTGT, H_SLREL,
        H_DSRC, H_LOOP1, H_LOOP2, H_LOOP3, H_LOOP4, H_LPLAY, H_N };
 static const struct { const char *label; uint8_t kind; } k_row[H_N] = {
@@ -44,7 +44,7 @@ static const struct { const char *label; uint8_t kind; } k_row[H_N] = {
     [H_INLVL] = {"Input Level", ST_RANGE}, [H_INGATE] = {"Input Gate", ST_TOGGLE},
     [H_MASTER] = {"Master", ST_ACTION}, [H_MATRIX] = {"CV Matrix", ST_ACTION}, [H_DSETUP] = {"Drum Setup", ST_ACTION}, [H_ASETUP] = {"Line Setup", ST_ACTION},
     [H_ARR] = {"Section Length", ST_RANGE}, [H_EVO] = {"New Track Each Round", ST_TOGGLE}, [H_SFX] = {"Sound Effects", ST_TOGGLE},
-    [H_DFX] = {"Drum Moves", ST_TOGGLE}, [H_WANDER] = {"Filter Sweep", ST_TOGGLE}, [H_ALOOP] = {"Arrange Loops", ST_TOGGLE},
+    [H_DFX] = {"Drum Moves", ST_TOGGLE}, [H_SWEEP] = {"Filter Sweep", ST_TOGGLE}, [H_ALOOP] = {"Arrange Loops", ST_TOGGLE},
     [H_COPY] = {"Copy Pattern", ST_ACTION}, [H_PASTE] = {"Paste Pattern", ST_ACTION}, [H_CLEAR] = {"Clear Pattern", ST_ACTION},
     [H_SLTGT] = {"Loop Holds", ST_TOGGLE}, [H_SLREL] = {"Loop Release", ST_TOGGLE},
     [H_NEWBEAT] = {"New Beat", ST_ACTION}, [H_DENS] = {"Beat Density", ST_RANGE},
@@ -56,7 +56,7 @@ static const uint8_t k_hub[] = { H_CLK, H_BPM, H_RUN, H_PAT, H_CHAIN, H_ARRPG, H
     H_DSRC, H_LOOP1, H_LOOP2, H_LOOP3, H_LOOP4, H_LPLAY,
 #endif
     H_MASTER, H_MATRIX, H_DSETUP, H_ASETUP };
-static const uint8_t k_arr[] = { H_ARR, H_EVO, H_SFX, H_DFX, H_WANDER,
+static const uint8_t k_arr[] = { H_ARR, H_EVO, H_SFX, H_DFX, H_SWEEP,
 #if GV_LOOP_UI
     H_ALOOP,
 #endif
@@ -92,7 +92,7 @@ static void gv_val(int i, char *v, size_t n)
         case H_PASTE: if (gv_pat_clip() >= 0) snprintf(v, n, "from P%d", gv_pat_clip() + 1); else snprintf(v, n, "-"); break;
         case H_CLEAR: snprintf(v, n, "%s", s_ask == H_CLEAR ? "clears it: again" : "press"); break;
         case H_SFX:   snprintf(v, n, "%s", gv.sfx_off ? "OFF" : "ON"); break;
-        case H_WANDER: snprintf(v, n, "%s", gv.sweep ? "ON" : "OFF"); break;     // the arranger's 16-bar cutoff sweep
+        case H_SWEEP: snprintf(v, n, "%s", gv.sweep ? "ON" : "OFF"); break;     // the arranger's 16-bar cutoff sweep
         case H_DFX: { static const char *const k_w[4] = { "OFF", "Low", "Mid", "High" }; snprintf(v, n, "%s", k_w[gv.dfx & 3]); } break;
         case H_REC:   if (gv.rec == GV_REC_ARMED) snprintf(v, n, "armed"); else if (gv.rec == GV_REC_ON) snprintf(v, n, "REC %d", gv.rec_bars); else if (gv.rec == GV_REC_ENDING) snprintf(v, n, "ending"); else snprintf(v, n, "press"); break;
         case H_EVO:   snprintf(v, n, "%s", gv.arr_fixed ? "OFF" : "ON"); break;
@@ -128,7 +128,7 @@ static void gv_adj(int i, int dir)
             c += dir; c = c < 0 ? 0 : c > 4 ? 4 : c;      // (a turn, both ways: as a press-to-step row 8 and 16 could not be reached)
             if (!gv.arr_bars && c) c = 3;               // switching on starts at 32
             gv.arr_bars = k[c]; gv.arr_count = 0; gv_pat_tag(); machine_state_dirty(); break; }
-        case H_WANDER: gv.sweep = !gv.sweep; machine_state_dirty(); break;
+        case H_SWEEP: gv.sweep = !gv.sweep; machine_state_dirty(); break;
         case H_SLTGT: if (!gv.sl_on) { gv.sl_tgt = (uint8_t)((gv.sl_tgt + dir + 4) & 3); machine_state_dirty(); } break;   // (while it is on: the long TR2 press)
         case H_SLREL: gv.sl_stay = !gv.sl_stay; machine_state_dirty(); break;
         case H_DFX: gv.dfx = (uint8_t)((gv.dfx + dir + 4) & 3); machine_state_dirty(); break;

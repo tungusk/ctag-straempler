@@ -2,7 +2,7 @@
 // side by side on the core clock, into Beats' FX rack. The drum grid IS Beats'
 // Live page and the line page IS Acid's, working on the same state; Groove adds
 // the mixer, the hub, the patterns and arranger (groove_pat.c), the master bus,
-// the line input, the knob wander and the load guards. A long press walks
+// the line input and the load guards. A long press walks
 //   acid line > mixer > hub > drum grid > acid line
 // and the four knobs belong to whichever of grid / line / mixer was entered last.
 #include <string.h>
@@ -37,7 +37,7 @@
 groove_state_t gv;
 const struct gv_tune gv_tune[GT_N] = {
     { "dfx_rate", 30, 0, 120 }, { "dfx_throw", 80, 0, 150 }, { "dfx_hat", 16, 0, 50 }, { "dfx_bd", 10, 0, 50 }, { "dfx_sd", 12, 0, 50 },
-    { "w_span", 100, 0, 300 }, { "w_bias", 100, 0, 300 }, { "dual", 60, 0, 100 }, { "solo", 10, 0, 60 }, { "lfo", 100, 0, 400 }, { "sfx_lvl", 100, 0, 300 }, { "sfx_echo", 32, 0, 80 }, { "build", 3, 0, 8 },
+    { "dual", 60, 0, 100 }, { "solo", 10, 0, 60 }, { "sfx_lvl", 100, 0, 300 }, { "sfx_echo", 32, 0, 80 }, { "build", 3, 0, 8 },
 };
 static const char *const k_mix_labels[GVM_N] = { "Drums", "303 A", "Master", "Pump", "303 B", "Input" };
 static const int8_t k_mix_defaults[GVM_N] = { 4, 5, 7, -1, 6, -1 };    // K5 Drums, K6 303 A, K7 303 B, K8 Master: the first four faders, left to right (12-19); the input has no knob, Pump is on the Master page
@@ -70,11 +70,11 @@ const char *const gv_sl_name[GV_SL_N] = { "1/64", "1/48", "1/32",       // (down
 // outlived a machine switch (a phantom restart on the first block, a held TR2 remembered, the load guard's
 // hold and the knob medians carried over).
 static struct {
-    int8_t rstep, ls; uint8_t ctl, wt, prev, acc_n; uint16_t hold; int32_t owed;
+    int8_t rstep; uint8_t ctl, prev, acc_n; uint16_t hold; int32_t owed;
     int16_t k6, k7, c6, c7; bool m6, m7; uint16_t tr2_held; int64_t p_bi, p_ai;     // the loop: K6 / K7 now, where they were when it came on, moved since
-    uint32_t wr, lr, rt, acc[4];
+    uint32_t rt, acc[4];
     cvmed_t med[8];
-    float cyc, tr[2], tg[2]; int key;
+    float tr[2], tg[2]; int key;
 } gst;
 
 // audio task. Which engines hold the window, from the target (all / drums / line A / line B)
@@ -128,8 +128,7 @@ static void gv_sl_set(bool on, int64_t bi, int64_t ai)
 static void gs_reset(void)
 {
     memset(&gst, 0, sizeof(gst));
-    gst.rstep = -1; gst.ls = -1; gst.prev = 0x03; gst.wr = 0x2545F491u; gst.lr = 0x9E3779B9u;
-    gst.cyc = 120.0f / (60.0f * 344.53f);
+    gst.rstep = -1; gst.prev = 0x03;
     gst.tr[0] = gst.tr[1] = gst.tg[0] = gst.tg[1] = 1.0f; gst.key = -1;
 }
 
@@ -168,7 +167,7 @@ static esp_err_t groove_start(void)
     gv_cv_defaults(0);       // (Arlo 12-20) the jacks have jobs from the start, all of them matrix entries that can be moved
     gv.part_on[0] = gv.part_on[1] = true;
     gv.mod_kit = -1;
-    gv.pat_next = -1; gv.chain_len = 1; gv.prev_step = -1; gv.beat_dens = 50; gv.sl_li = 6; gv.sweep = 1; gv.wander = 0;
+    gv.pat_next = -1; gv.chain_len = 1; gv.prev_step = -1; gv.beat_dens = 50; gv.sl_li = 6; gv.sweep = 1;
     master_init(&gv.mst);
     master_set(&gv.mst, MST_LIMIT, 0);          // the rack's soft limiter follows; this one costs a look-ahead
     master_set(&gv.mst, MST_PUMPSRC, PUMP_BOTH);
@@ -304,91 +303,6 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
         for (int d = 0; d < 4; d++) ac.ext_off[0][d] = (int8_t)(cv[GC_A_CUT + d] * 64.0f);
         ac.ext_off[1][0] = (int8_t)(cv[GC_B_CUT] * 64.0f);
         for (int d = 1; d < 4; d++) ac.ext_off[1][d] = 0;
-        // KNOB WANDER: a 100 ms tick. Each pot's drift is a random walk on its speed (damped), turned back
-        // near the ends of its span and near the ends of the pot. A pot that was just moved (knob, encoder,
-        // preset) drops its drift at once, holds still 10 s and eases back in over the next 10.
-        {
-          if (++gst.wt >= 34) {
-            gst.wt = 0;
-            static const float k_span[4] = { 0.0f, 8.0f, 16.0f, 28.0f };
-            static const float k_part[4] = { 1.0f, 0.7f, 0.8f, 0.7f };          // Cutoff moves the most
-            for (int v = 0; v < 2; v++) for (int d = 0; d < 4; d++) {
-                float *o = &gv.w_off[v][d], *u = &gv.w_vel[v][d];
-                const int pot = ac.pot[v][d];
-                if (pot - gv.w_seen[v][d] >= 2 || gv.w_seen[v][d] - pot >= 2) { /* one unit is knob noise */ gv.w_seen[v][d] = (uint8_t)pot; gv.w_touch[v][d] = 200; *o = 0.0f; *u = 0.0f; continue; }
-                if (gv.w_touch[v][d]) gv.w_touch[v][d]--;
-                const float span = k_span[gv.wander & 3] * k_part[d] * GT(GT_W_SPAN) * 0.01f;
-                if (span <= 0.0f || AC_IS_PAD(ac.eng[v])) { *o *= 0.9f; *u = 0.0f; continue; }   // off, or a pad line: back to the pot
-                if (gv.w_touch[v][d] >= 100) continue;
-                const float sc = span * (1.0f / 110.0f);
-                #define GV_WR() (gst.wr ^= gst.wr << 13, gst.wr ^= gst.wr >> 17, gst.wr ^= gst.wr << 5, (float)(gst.wr >> 8) * (1.0f / 16777216.0f))
-                *u = *u * (gv.w_touch[v][d] ? 0.8f : 0.98f) + (GV_WR() - 0.5f) * sc;
-                *o += *u;
-                const float at = (float)pot + *o;
-                if (*o > 0.6f * span || at > 114.0f) *u -= GV_WR() * sc;
-                else if (*o < -0.6f * span || at < 13.0f) *u += GV_WR() * sc;
-                #undef GV_WR
-                if (*o > span) { *o = span; *u = 0.0f; } else if (*o < -span) { *o = -span; *u = 0.0f; }
-            }
-          }
-        }
-        // THE LFO (Arlo 12-13: "occasionally have the 303 parts kick in an lfo for a more dramatic drift"). At a
-        // bar line a 303 line that is playing may put its cutoff on a tempo LFO for four or eight bars: a cycle
-        // of one, two, four or eight beats, about twice as far as the drift goes, faded in and out over a second.
-        // How often follows Knob Wander (off = never) and the "lfo" tuning.
-        {
-          const bool newbar = bt.step == 0 && gst.ls != 0;
-          gst.ls = (int8_t)bt.step;
-          // gst.cyc: LFO cycles a control tick at one beat a cycle (read once a bar: the tempo call is not cheap)
-          if (newbar) { float bpm = clock_core_beat_bpm(); if (bpm < 30.0f || bpm > 300.0f) bpm = 120.0f; gst.cyc = bpm * (1.0f / (60.0f * 344.53f)); }
-          for (int v = 0; v < 2; v++) {
-              const bool can = gv.wander && bt.run && gv.part_on[1] && !ac.mute[v] && !AC_IS_PAD(ac.eng[v]) && gv.w_touch[v][0] < 100;
-              if (!can) gv.lfo[v].bars = 0;
-              else if (newbar) {
-                  if (gv.lfo[v].bars) gv.lfo[v].bars--;
-                  else if (gv.lfo[v].amt <= 0.0f) {
-                      gst.lr ^= gst.lr << 13; gst.lr ^= gst.lr >> 17; gst.lr ^= gst.lr << 5;
-                      static const uint16_t k_ch[4] = { 0, 30, 50, 80 };                // in 1000 a bar: about once in 33 / 20 / 12 bars a line
-                      if ((gst.lr >> 8) % 1000u < (uint32_t)k_ch[gv.wander & 3] * (uint32_t)GT(GT_LFO) / 100u) {
-                          static const float k_beats[4] = { 4.0f, 2.0f, 8.0f, 1.0f };
-                          static const float k_dep[4] = { 0.0f, 18.0f, 30.0f, 44.0f };
-                          gv.lfo[v].beats = k_beats[(gst.lr >> 20) & 3];
-                          gv.lfo[v].bars = (gst.lr >> 24) & 1 ? 8 : 4;
-                          gv.lfo[v].depth = k_dep[gv.wander & 3];
-                          gv.lfo[v].ph = 0.0f;
-                          if (gv.lfo_n < 65000) gv.lfo_n++;
-                      }
-                  }
-              }
-              float *const a = &gv.lfo[v].amt;
-              if (gv.lfo[v].bars) { *a += 1.0f / 344.0f; if (*a > 1.0f) *a = 1.0f; }
-              else if (*a > 0.0f) { *a -= 1.0f / 344.0f; if (*a < 0.0f) *a = 0.0f; }
-              if (*a > 0.0f) { gv.lfo[v].ph += gst.cyc / gv.lfo[v].beats; if (gv.lfo[v].ph >= 1.0f) gv.lfo[v].ph -= 1.0f; }
-          }
-        }
-        // ...and the arranger's hand on the same four pots (see w_i0): not on a pad line, and not on a pot just moved
-        float woff[2][4];
-        { static const float k_lvl[4] = { 0.0f, 0.5f, 0.75f, 1.0f };
-          const float in = gv.arr_bars ? gv.w_i0 + (gv.w_i1 - gv.w_i0) * (float)(bt.step < 0 ? 0 : bt.step) * (1.0f / 16.0f) : 0.0f;
-          const float up = in > 0.0f ? in : 0.0f, lv = k_lvl[gv.wander & 3] * GT(GT_W_BIAS) * 0.01f;
-          const float bias[4] = { in * 24.0f * lv, up * 18.0f * lv, up * 12.0f * lv, in * 14.0f * lv };
-          for (int v = 0; v < 2; v++) for (int d = 0; d < 4; d++) {
-              const int t = gv.w_touch[v][d];
-              const float yield = AC_IS_PAD(ac.eng[v]) || t >= 100 ? 0.0f : 1.0f - (float)t * 0.01f;
-              // AN OFFSET ON THE KNOB, and the knob stays in charge (Arlo 12-12: "the knobs don't seem to be doing much
-              // any more"): the movement shrinks as the pot nears the end it is moving toward, so a knob all the way
-              // down stays down and one all the way up stays up
-              float o = gv.w_off[v][d] + bias[d] * yield; const float pot = (float)ac.pot[v][d];
-              if ((d == 0 || d == 2) && gv.lfo[v].amt > 0.0f) {                       // the LFO: cutoff, and the envelope's reach with it at a third
-                  const float x = gv.lfo[v].ph, s = x < 0.5f ? 16.0f * x * (0.5f - x) : -16.0f * (x - 0.5f) * (1.0f - x);
-                  o += s * gv.lfo[v].depth * gv.lfo[v].amt * yield * (d ? 0.33f : 1.0f);
-              }
-              const float room = (o > 0.0f ? 127.0f - pot : pot) * (1.0f / 48.0f);
-              woff[v][d] = o * (room < 1.0f ? room : 1.0f);
-          }
-        }
-        aoff[0] += woff[0][0]; aoff[1] += woff[1][0];
-        for (int v = 0; v < 2; v++) for (int d = 1; d < 4; d++) { float e = (float)ac.ext_off[v][d] + woff[v][d]; ac.ext_off[v][d] = (int8_t)(e < -100.0f ? -100.0f : e > 100.0f ? 100.0f : e); }
         for (int v = 0; v < 2; v++) { float e = (float)ac.ext_off[v][0] + aoff[v]; ac.ext_off[v][0] = (int8_t)(e < -100.0f ? -100.0f : e > 100.0f ? 100.0f : e); }
         const int kit = bt.kit == BT_909;
         if (kit != gv.mod_kit) {                         // drum destinations by name, per kit
@@ -399,8 +313,8 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
                 else bt.mod[m].trk = -1;
             }
         }
-        // DRUM FX, the slow part: the kit's voices follow the track's energy (the arranger's intensity, as the
-        // knob wander uses it). Hats open toward a build and tighten in a break, the kick rings longer at the
+        // DRUM FX, the slow part: the kit's voices follow the track's energy (the intensity the
+        // arranger sets it, gv.w_i0 / w_i1). Hats open toward a build and tighten in a break, the kick rings longer at the
         // top, the snare's tone drifts over 32 bars.
         float dmv[BT_MODS] = { 0 };
         if (gv.arr_bars && gv.dfx) {
@@ -734,10 +648,9 @@ static cJSON *groove_preset_save(void)
 #ifdef ESP_PLATFORM
     cJSON_AddNumberToObject(o, "tms", (double)(esp_timer_get_time() / 1000));
 #endif
-    { int t[8]; for (int i = 0; i < 8; i++) t[i] = (int)gv.w_off[i >> 2][i & 3]; cJSON_AddItemToObject(o, "wdr", cJSON_CreateIntArray(t, 8)); cJSON_AddNumberToObject(o, "recst", gv.rec); cJSON_AddNumberToObject(o, "recbars", gv.rec_bars); cJSON_AddNumberToObject(o, "win", (int)(gv.w_i1 * 100.0f)); }   // the knob wander right now, pot units: line A cut/res/env/dec, line B (diagnostic)
+    { cJSON_AddNumberToObject(o, "recst", gv.rec); cJSON_AddNumberToObject(o, "recbars", gv.rec_bars); cJSON_AddNumberToObject(o, "win", (int)(gv.w_i1 * 100.0f)); }   // win: the arranger's intensity this bar, % (diagnostic)
     { int t[4]; for (int i = 0; i < 4; i++) t[i] = (int)(gv.t_us[i] / 256u); cJSON_AddItemToObject(o, "tus", cJSON_CreateIntArray(t, 4)); }
     { int t[10]; for (int i = 0; i < 9; i++) { t[i] = gv.t_wst[i]; } t[9] = gv.t_over; cJSON_AddItemToObject(o, "wst", cJSON_CreateIntArray(t, 10)); cJSON_AddNumberToObject(o, "rush", gv.t_rush); }
-    { int t[5] = { gv.lfo_n, gv.lfo[0].bars, (int)(gv.lfo[0].beats * gv.lfo[0].amt), gv.lfo[1].bars, (int)(gv.lfo[1].beats * gv.lfo[1].amt) }; cJSON_AddItemToObject(o, "wlfo", cJSON_CreateIntArray(t, 5)); }      // (cleared by posting "wst": the web card reads this state every 2 s)
     return o;
 }
 
