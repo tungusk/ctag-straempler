@@ -129,9 +129,11 @@ track; its old CV map does not (different slots), so the knob defaults apply.
   beat off); a resize still waiting at the reader bent the pitch; the seam fade ate the attack at the loop start (it
   now sits before the wrap); back from a scrub or a catch-up release the cursor steps onto the beat.
 - Two decks at different tempos: both within 0.6 ms.
-- **T5 open, needs hands.** The lock aims 6.8 ms ahead of the clock to cancel the unit's output delay. That figure was
-  tuned by capture on 07-13; the output buffer went from 2.9 ms to 8.7 ms on 07-27, so the real unit may now be several
-  ms late. Measuring it needs the clock and the unit's output on two Scarlett inputs at once.
+- **T5 done 12-21.** Measured on the unit with a 120 BPM clock played from the Scarlett into CV8 (the Scarlett's own
+  leak into its inputs is the time reference, no loopback cable): at the old 6.8 ms lead the click landed 5.9 ms
+  late (64 beats, sd 0.09 ms), matching the output buffer's growth from 2.9 to 8.7 ms on 07-27. Lead raised to
+  12.7 ms; re-measured -0.3 ms (64 beats, sd 0.24 ms). The Scarlett's output knob must be at full for CV8 to see
+  the clock (the input needs a 900-count step; at 75 % it gets about 800).
 
 **Bugs**: D2 fixed (scrub reads the position first). D3 fixed (a refill in flight no longer unmutes a waiting seek).
 D4, D12, D13 do not exist in this engine. X1 fixed (remap under the reader's commit lock). X2 fixed. X3 / D6 fixed

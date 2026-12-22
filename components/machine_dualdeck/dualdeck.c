@@ -33,7 +33,10 @@ dd_state_t dd;
 // EARLY against the clock (60 s, 125 beats: mean -4.32 ms, std 2.53). The deck's
 // calibration curve is ~-1.8 ms of offset per +1 ms of lead, so the lead comes
 // DOWN by ~2.5 ms to put the beat on the pulse.
-#define DD_LAG_LEAD_FR (0.0068f * 44100.0f)
+// RE-TUNED BY CAPTURE 2026-12-21: with the 8.7 ms output buffer (07-27) the beat
+// landed 5.9 ms LATE (CV8 clock from the Scarlett, 64 beats, sd 0.09 ms). The
+// lock is 1:1 since the 12-19 timing fixes, so the lead goes up by that much.
+#define DD_LAG_LEAD_FR (0.0127f * 44100.0f)
 #define DD_SLEW_GAIN 0.0006f  // drains the resync shift over ~1 s
 #define DD_SLEW_MAX  0.15f    // max +/-15% rate bend — a bend, not a jump
 #define DD_XF_GRAB 220        // knob counts of movement that grab the fader back
