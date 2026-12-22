@@ -192,14 +192,12 @@ static void draw_scroll(bool force){
     }
     const int cw = VIS_W / nch, w = cw > 2 ? cw - 1 : cw;
     if (s_vis_step < 0) force = true;                   // the first look at a module: everything, meters' floor too
-    {   // the channel K5 picked to play over: a mark under its column, green while the voice sounds
+    // the channel K5 picked to play over: its whole column on a faint blue (Arlo 12-22: "a faint blue bg on the
+    // track instead of the single underline")
+    const int oc = trk.ov_chan < nch ? trk.ov_chan : -1;
+    {
         static int s_ovm = -3;
-        const int oc = trk.ov_chan, sig = oc < 0 ? -1 : oc * 2 + (trk.ov_sound ? 1 : 0);
-        if (force || sig != s_ovm){
-            TFT_fillRect(VIS_X, MET_Y, VIS_W, MET_H, TFT_BLACK);
-            if (oc >= 0 && oc < nch) TFT_fillRect(VIS_X + oc * cw, MET_Y, w, MET_H, (sig & 1) ? (color_t){70, 215, 115} : (color_t){200, 204, 216});
-            s_ovm = sig;
-        }
+        if (oc != s_ovm){ s_ovm = oc; force = true; }
     }
     // THE LINES MOVE AT MOST EVERY THIRD TICK (about eight times a second). A fast IT module steps sixteen rows a
     // second; repainting fifteen busy lines for each cost 12 ms of every 50 on the unit, for a blur nobody reads.
@@ -239,6 +237,8 @@ static void draw_scroll(bool force){
         // (the whole row height: a note name's box is a pixel taller than the cell and left its colour in the gap)
         TFT_fillRect(VIS_X, y, VIS_W, rh, (color_t){0, 0, 0});
         if (mid || lp) TFT_fillRect(VIS_X, y, VIS_W, lp && !text ? rh : rh - 1, band);
+        const color_t pick = { (uint8_t)(band.r + 6), (uint8_t)(band.g + 14), (uint8_t)(band.b + 40) };
+        if (oc >= 0) TFT_fillRect(VIS_X + oc * cw, y, w, rh, pick);       // (the full row height: one unbroken column)
         if (!c) continue;
         // THE OLD TRACKER LOOK (Arlo 12-21: "they dont need to be on a colored background to represent a note. i
         // want to make it look like an og tracker"): letters on black. The note in white, the sample number after
@@ -249,7 +249,7 @@ static void draw_scroll(bool force){
                 if (iv) TFT_fillRect(x, y, w, rh - 1, hue_col(45 + (iv & 63) * 47 % 260, mid ? 255 : 105 + (iv >> 6) * 40));
                 continue;
             }
-            _bg = band;
+            _bg = k == oc ? pick : band;
             if (iv && note >= 1 && note <= 120){
                 static const char k_nm[12][3] = { "C-", "C#", "D-", "D#", "E-", "F-", "F#", "G-", "G#", "A-", "A#", "B-" };
                 char t[5]; snprintf(t, sizeof(t), "%s%d", k_nm[(note - 1) % 12], (note - 1) / 12);
@@ -394,6 +394,7 @@ static void draw_mid(bool force){
     if (mode) draw_body(force); else draw_scroll(force);
 }
 
+static bool s_btn_again;
 // K5..K8 by what the CV matrix gives them (defaults: K6 window, K7 length, K8 filter)
 static void draw_knobs(void){
     kstrip_cell_t c[KSTRIP_N];
@@ -434,7 +435,9 @@ static void draw_knobs(void){
             c[k].v01 = (float)trk.flt_res_cv / 4095.0f;
         }
     }
+    unsigned was[KSTRIP_N]; memcpy(was, s_ks.sig, sizeof(was));
     kstrip_draw(&s_ks, STRIP_Y, c, (color_t){40, 200, 90});
+    if (memcmp(was, s_ks.sig, sizeof(was))) s_btn_again = true;       // a repainted cell wiped the rows the button line shares
     _bg = TFT_BLACK;
 }
 
@@ -463,7 +466,10 @@ static void btn_line(bool force){
     const btnline_t l = { .a = a, .b = b, .r = r, .ca = ca, .cb = cb, .cr = cr, .badge_b = badge };
     // hard against the strip (Arlo 12-21: "more pad than needed between the button hint and the knob lines"):
     // the strip's own top rows are the gap, and the scroll gets the rows the centring spent
-    btnline_draw(STRIP_Y - 20, STRIP_Y, &l, force);
+    // 12-22, "could maybe reduce line spacing even a little more": three rows INTO the strip's empty top
+    #define BTN_INTO 3
+    btnline_draw(STRIP_Y - 20 + BTN_INTO, STRIP_Y + BTN_INTO, &l, force || s_btn_again);
+    s_btn_again = false;
     _bg = TFT_BLACK;
 }
 
