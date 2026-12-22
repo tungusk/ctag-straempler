@@ -24,7 +24,7 @@
 #define GX 28
 #define GY 20
 #define CW 18
-#define RH 15                       // (16 until 12-19: the eleven rows gave up a pixel each for a host's status line)
+#define RH (bt.host_line ? 14 : 16)  // eleven rows: 16 px each on their own, 14 when a host draws its button line under them (at 15 the line cut the last row, 12-21)
 #define LINE_BOT (GY + BT_TRACKS * RH)
 #define LINE_Y (LINE_BOT + (240 - KSTRIP_H + 5 - LINE_BOT - 20) / 2)      // centred between the grid and the strip's labels (acid_menu.c)
 #define STRIP_Y (240 - KSTRIP_H)
