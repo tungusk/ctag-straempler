@@ -356,7 +356,8 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
                 x = sc < 2 ? a * (float)(cvm[sc] - gv.tr_ref[sc]) * (1.0f / 49.0f) : a * (c - 0.5f) * 48.0f;
             }
             if (x - s_last[v] > 0.65f || s_last[v] - x > 0.65f || (x == 0.0f && s_last[v] != 0.0f)) s_last[v] = x < 0.0f ? (float)(int)(x - 0.5f) : (float)(int)(x + 0.5f);
-            ac.host_tr[v] = (int8_t)(s_last[v] < -48.0f ? -48.0f : s_last[v] > 60.0f ? 60.0f : s_last[v]);
+            { const int8_t nt = (int8_t)(s_last[v] < -48.0f ? -48.0f : s_last[v] > 60.0f ? 60.0f : s_last[v]);
+              if (nt != ac.host_tr[v]) { ac.host_tr[v] = nt; gv.tr_chg++; } }
         }
         // Line A's note density: the middle of the source is no change (with a small dead band, a resting jack is
         // never exactly centred), the ends -+100. (The clock's own jack reads as nothing: skip_src.)
@@ -648,6 +649,7 @@ static cJSON *groove_preset_save(void)
 #ifdef ESP_PLATFORM
     cJSON_AddNumberToObject(o, "tms", (double)(esp_timer_get_time() / 1000));
 #endif
+    { int t[5] = { ac.host_tr[0], ac.host_tr[1], gv.tr_chg, gv.tr_ref[0], gv.tr_ref[1] }; cJSON_AddItemToObject(o, "htr", cJSON_CreateIntArray(t, 5)); }   // CV transpose: semitones A, B; changes so far; the two reference levels
     { cJSON_AddNumberToObject(o, "recst", gv.rec); cJSON_AddNumberToObject(o, "recbars", gv.rec_bars); cJSON_AddNumberToObject(o, "win", (int)(gv.w_i1 * 100.0f)); }   // win: the arranger's intensity this bar, % (diagnostic)
     { int t[4]; for (int i = 0; i < 4; i++) t[i] = (int)(gv.t_us[i] / 256u); cJSON_AddItemToObject(o, "tus", cJSON_CreateIntArray(t, 4)); }
     { int t[10]; for (int i = 0; i < 9; i++) { t[i] = gv.t_wst[i]; } t[9] = gv.t_over; cJSON_AddItemToObject(o, "wst", cJSON_CreateIntArray(t, 10)); cJSON_AddNumberToObject(o, "rush", gv.t_rush); }

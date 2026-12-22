@@ -103,6 +103,7 @@ typedef struct {
     // K7 sets its length while it is on (borrowed from the page). The song carries on underneath.
     volatile uint8_t sl_on;       // audio task writes
     int16_t tr_ref[2];              // CV1 / CV2 transpose: the lowest level seen since the machine started (its 0)
+    volatile uint16_t tr_chg;       // times a line's CV transpose took a new semitone (diagnostic, "htr")
     volatile uint8_t tr_held;       // bit 0 / 1: TR1 / TR2 has been down ~0.15 s (the button line shows the hold's job)
     int8_t dens_off;                // the CV matrix's push on Beat Density, in its 0..100 units (GC_DENS)
     uint8_t sl_tgt;                 // what it holds: 0 all, 1 drums, 2 line A, 3 line B (saved "lpt"; a long TR2 press steps it)
