@@ -171,8 +171,7 @@ static void draw_map(bool force){
 }
 
 // ---- THE BLOCK SCROLL and THE METERS. Fifteen rows, the sounding one in the middle on a grey band; a cell is a
-// note starting on that channel, its colour the instrument, its brightness the volume. In a loop the rows shown
-// are the ones that will play (the window, round and round). A meter jumps when its channel starts a note.
+// note starting on that channel, its colour the instrument, its brightness the volume. The rows a loop holds are tinted. A meter jumps when its channel starts a note.
 static int s_vis_step = -2, s_met_step = -2;
 static uint8_t s_vis_wait;
 static uint32_t s_vis_line[VIS_MAXR];       // what each line shows now (a hash): a line that would look the same is not redrawn
@@ -227,7 +226,7 @@ static void draw_scroll(bool force){
     if (s_vis_wait) s_vis_wait--;
     if (!force && (st == s_vis_step || s_vis_wait)) return;
     s_vis_step = st; s_vis_wait = 2;
-    // the loop: the rows that will play
+    // the loop's window, in steps
     int la = -1, ll = 0;
     if (trk.loop_engage && trk.loop_len > 0 && trk.loop_start_ord >= 0 && trk.loop_start_ord < trk.n_orders){
         la = (int)trk.order_step0[trk.loop_start_ord] + trk.loop_start_row; ll = trk.loop_len;
@@ -244,20 +243,22 @@ static void draw_scroll(bool force){
     if ((int)text != s_text) { s_text = text; force = true; TFT_fillRect(0, VIS_Y, _width, VIS_H, TFT_BLACK); }
     for (int i = 0; i < rows; i++){
         int rs = st + i - midr;
-        if (la >= 0 && st >= la && st < la + ll){ int m = (rs - la) % ll; if (m < 0) m += ll; rs = la + m; }
+        const bool lp = la >= 0 && rs >= la && rs < la + ll;      // a row of the loop's window
         const int y = VIS_Y + i * rh;
         int row = -1; const uint8_t *c = vis_cells(rs, &row);
         const bool mid = i == midr, in = rs >= 0 && (uint32_t)rs < trk.total_steps;
         {   // most rows are empty, and an empty row scrolling onto an empty row is nothing to draw
-            uint32_t h = 2166136261u ^ (uint32_t)(mid ? 1 : 0) ^ (uint32_t)(in ? 2 : 0);
+            uint32_t h = 2166136261u ^ (uint32_t)(mid ? 1 : 0) ^ (uint32_t)(in ? 2 : 0) ^ (uint32_t)(lp ? 4 : 0);
             if (c) for (int k = 0; k < nch * 2; k++) h = (h ^ c[k]) * 16777619u;
             if (!force && h == s_vis_line[i]) continue;
             s_vis_line[i] = h;
         }
-        const color_t band = mid ? (color_t){24, 26, 34} : (color_t){0, 0, 0};       // (darker, Arlo 12-21)
+        // the sounding row's band (darker, Arlo 12-21); the rows a loop holds, a faint green just off black
+        // (Arlo: "can we subtle highlight looped rows in the scroll")
+        const color_t band = mid ? (lp ? (color_t){20, 38, 26} : (color_t){24, 26, 34}) : lp ? (color_t){0, 20, 8} : (color_t){0, 0, 0};
         // (the whole row height: a note name's box is a pixel taller than the cell and left its colour in the gap)
         TFT_fillRect(VIS_X, y, VIS_W, rh, (color_t){0, 0, 0});
-        if (mid) TFT_fillRect(VIS_X, y, VIS_W, rh - 1, band);
+        if (mid || lp) TFT_fillRect(VIS_X, y, VIS_W, lp && !text ? rh : rh - 1, band);
         if (!c) continue;
         // THE OLD TRACKER LOOK (Arlo 12-21: "they dont need to be on a colored background to represent a note. i
         // want to make it look like an og tracker"): letters on black. The note in white, the sample number after
