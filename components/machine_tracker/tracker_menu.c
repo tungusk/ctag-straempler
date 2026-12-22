@@ -39,27 +39,27 @@ static void refresh_mods(void){
 }
 
 // ---- Live -------------------------------------------------------------------
-// Live layout (320x240, 12-21): header (name of the machine, module type), big title, one status line, THE SONG
-// MAP (the order list as blocks coloured by pattern, playhead, loop window), THE BLOCK SCROLL (the rows around
-// the one that is sounding, a cell a channel, coloured by instrument), CHANNEL METERS under its columns, the
-// shared button line and knob strip. With Info Text on, the sample-name panel takes the scroll's place.
+// Live layout (320x240, 12-21): header (name of the machine, module type), big title, one status line, THE
+// SCROLL (the rows around the one that is sounding, a cell a channel, coloured by instrument, with the note's
+// name where there is room), CHANNEL METERS under its columns, the shared button line and knob strip. Above
+// the scroll, THE SONG MAP: the order list as blocks, the playhead and the loop's window (Arlo 12-21: "the h bar
+// is important for the looper"). With Info Text on, the sample-name panel takes the scroll's place.
 #define HDR_Y    4
 #define TITLE_Y  22
 #define STAT_Y   52
 #define MAP_X    8
 #define MAP_W    (_width - 16)
-#define MAP_Y    72
-#define MAP_H    16
+#define MAP_Y    70
+#define MAP_H    14
 #define MAP_HEAD 3
 #define LOOP_MIN_W 6         // a 4-step loop in a 1000-step song is ~1px: floor it
 #define VIS_X    8
 #define VIS_W    (_width - 16)
-#define VIS_Y    92
-#define VIS_ROWS 15
-#define VIS_RH   4
-#define VIS_MID  7
-#define MET_Y    (VIS_Y + VIS_ROWS * VIS_RH + 2)
-#define MET_H    10
+#define VIS_Y    87
+#define VIS_H    80           // eight rows of note names, or twenty of plain blocks
+#define VIS_MAXR 20
+#define MET_Y    (VIS_Y + VIS_H + 2)
+#define MET_H    8
 #define BODY_Y   VIS_Y       // the sample-name panel (Info Text): in place of the scroll and the meters
 #define BODY_BOT (MET_Y + MET_H)
 #define STRIP_Y  (_height - KSTRIP_H)
@@ -175,14 +175,14 @@ static void draw_map(bool force){
 // are the ones that will play (the window, round and round). A meter jumps when its channel starts a note.
 static int s_vis_step = -2, s_met_step = -2;
 static uint8_t s_vis_wait;
-static uint32_t s_vis_line[VIS_ROWS];       // what each line shows now (a hash): a line that would look the same is not redrawn
+static uint32_t s_vis_line[VIS_MAXR];       // what each line shows now (a hash): a line that would look the same is not redrawn
 static uint8_t s_lv[TRK_VIS_CH], s_lv_drawn[TRK_VIS_CH], s_lv_ins[TRK_VIS_CH];
 static const uint8_t *vis_cells(int st, int *row){
     if (st < 0 || (uint32_t)st >= trk.total_steps || !trk.vis || !trk.vis_ch || !trk.order_pat) return NULL;
     const int o = order_of((uint32_t)st), r = st - (int)trk.order_step0[o], p = trk.order_pat[o];
     *row = r;
     if (trk.vis_off[p] == 0xFFFFFFFFu || r >= trk.vis_rows[p]) return NULL;
-    return trk.vis + trk.vis_off[p] + (uint32_t)r * (uint32_t)trk.vis_ch;
+    return trk.vis + trk.vis_off[p] + (uint32_t)r * (uint32_t)trk.vis_ch * 2;
 }
 static void draw_scroll(bool force){
     const int nch = trk.vis_ch;
@@ -199,7 +199,7 @@ static void draw_scroll(bool force){
         if (force || d < 1 || d > 8) d = 1;
         for (int k = d - 1; k >= 0; k--){
             int r; const uint8_t *c = vis_cells(st - k, &r);
-            if (c) for (int i = 0; i < nch; i++) if (c[i]) { s_lv[i] = (uint8_t)(4 + (c[i] >> 6) * 2); s_lv_ins[i] = c[i] & 63; }
+            if (c) for (int i = 0; i < nch; i++) if (c[i * 2 + 1]) { s_lv[i] = (uint8_t)(2 + (c[i * 2 + 1] >> 6) * 2); s_lv_ins[i] = c[i * 2 + 1] & 63; }
         }
     }
     // (one rectangle a change, and the fall is every other tick: on the unit a rectangle costs about as much as
@@ -232,30 +232,67 @@ static void draw_scroll(bool force){
     if (trk.loop_engage && trk.loop_len > 0 && trk.loop_start_ord >= 0 && trk.loop_start_ord < trk.n_orders){
         la = (int)trk.order_step0[trk.loop_start_ord] + trk.loop_start_row; ll = trk.loop_len;
     }
-    for (int i = 0; i < VIS_ROWS; i++){
-        int rs = st + i - VIS_MID;
+    // NOTE NAMES where a channel is wide enough for three small letters (Arlo 12-21: "with the width of the channel
+    // bars we could probably put smallest letters there"): eight taller rows, black letters on the instrument's
+    // colour. Narrower than that, the plain blocks, twenty-two rows.
+    Font f0 = cfont;
+    TFT_setFont(DEF_SMALL_FONT, NULL);
+    const int fh = TFT_getfontheight();
+    const bool text = cw >= 22;
+    const int rh = text ? VIS_H / 8 : 4, rows = VIS_H / rh, midr = text ? 3 : rows / 2;
+    static int8_t s_text = -1;
+    if ((int)text != s_text) { s_text = text; force = true; TFT_fillRect(0, VIS_Y, _width, VIS_H, TFT_BLACK); }
+    for (int i = 0; i < rows; i++){
+        int rs = st + i - midr;
         if (la >= 0 && st >= la && st < la + ll){ int m = (rs - la) % ll; if (m < 0) m += ll; rs = la + m; }
-        const int y = VIS_Y + i * VIS_RH;
+        const int y = VIS_Y + i * rh;
         int row = -1; const uint8_t *c = vis_cells(rs, &row);
-        const bool mid = i == VIS_MID, in = rs >= 0 && (uint32_t)rs < trk.total_steps;
-        {   // most rows are empty, and an empty row scrolling onto an empty row is nothing to draw (the unit spent
-            // 20 ms a row step repainting all fifteen lines, 12-21)
+        const bool mid = i == midr, in = rs >= 0 && (uint32_t)rs < trk.total_steps;
+        {   // most rows are empty, and an empty row scrolling onto an empty row is nothing to draw
             uint32_t h = 2166136261u ^ (uint32_t)(mid ? 1 : 0) ^ (uint32_t)(in ? 2 : 0);
-            h = (h ^ (uint32_t)(!in ? 0 : row == 0 ? 1 : (row & 3) == 0 ? 2 : 3)) * 16777619u;
-            if (c) for (int k = 0; k < nch; k++) h = (h ^ c[k]) * 16777619u;
+            if (c) for (int k = 0; k < nch * 2; k++) h = (h ^ c[k]) * 16777619u;
             if (!force && h == s_vis_line[i]) continue;
             s_vis_line[i] = h;
         }
-        TFT_fillRect(VIS_X, y, VIS_W, VIS_RH - 1, mid ? (color_t){44, 47, 60} : TFT_BLACK);
-        // the left margin: a tick on every fourth row, a longer white one where a pattern begins
-        TFT_fillRect(1, y, 6, VIS_RH - 1, !in ? TFT_BLACK : row == 0 ? (color_t){230, 230, 230} : TFT_BLACK);
-        if (in && row > 0 && (row & 3) == 0) TFT_fillRect(4, y, 3, VIS_RH - 1, (color_t){90, 96, 116});
+        const color_t band = mid ? (color_t){24, 26, 34} : (color_t){0, 0, 0};       // (darker, Arlo 12-21)
+        // (the whole row height: a note name's box is a pixel taller than the cell and left its colour in the gap)
+        TFT_fillRect(VIS_X, y, VIS_W, rh, (color_t){0, 0, 0});
+        if (mid) TFT_fillRect(VIS_X, y, VIS_W, rh - 1, band);
         if (!c) continue;
-        for (int k = 0; k < nch; k++) if (c[k])
-            TFT_fillRect(VIS_X + k * cw, y, w, VIS_RH - 1, hue_col(45 + (c[k] & 63) * 47 % 260, mid ? 255 : 105 + (c[k] >> 6) * 40));
+        // THE OLD TRACKER LOOK (Arlo 12-21: "they dont need to be on a colored background to represent a note. i
+        // want to make it look like an og tracker"): letters on black. The note in white, the sample number after
+        // it (hex, where the column has the room) in that instrument's colour, dim dots for an empty cell. The sounding row is the same, brighter, on its band.
+        for (int k = 0; k < nch; k++){
+            const int note = c[k * 2], iv = c[k * 2 + 1], x = VIS_X + k * cw;
+            if (!text){
+                if (iv) TFT_fillRect(x, y, w, rh - 1, hue_col(45 + (iv & 63) * 47 % 260, mid ? 255 : 105 + (iv >> 6) * 40));
+                continue;
+            }
+            _bg = band;
+            if (iv && note >= 1 && note <= 120){
+                static const char k_nm[12][3] = { "C-", "C#", "D-", "D#", "E-", "F-", "F#", "G-", "G#", "A-", "A#", "B-" };
+                char t[5]; snprintf(t, sizeof(t), "%s%d", k_nm[(note - 1) % 12], (note - 1) / 12);
+                const int v = mid ? 255 : 150 + (iv >> 6) * 30;
+                _fg = (color_t){v, v, v};
+                TFT_print(t, x + 1, y + (rh - 1 - fh) / 2);
+                if (cw >= 44){
+                    snprintf(t, sizeof(t), "%02X", (iv & 63) - 1);
+                    _fg = hue_col(45 + (iv & 63) * 47 % 260, mid ? 255 : 190);
+                    TFT_print(t, x + 30, y + (rh - 1 - fh) / 2);
+                }
+            } else if (note == 255){                          // a key-off
+                _fg = (color_t){110, 116, 136};
+                TFT_print("==", x + 1, y + (rh - 1 - fh) / 2);
+            } else {                                          // nothing here: dots (Arlo 12-21)
+                _fg = (color_t){70, 76, 96};
+                TFT_print("...", x + 1, y + (rh - 1 - fh) / 2);
+            }
+        }
     }
-    // the sounding row's marks, on the right edge
-    TFT_fillRect(_width - 6, VIS_Y + VIS_MID * VIS_RH, 5, VIS_RH - 1, (color_t){255, 255, 255});
+    _bg = TFT_BLACK;
+    cfont = f0;
+    // the sounding row's mark, on the right edge
+    TFT_fillRect(_width - 6, VIS_Y + midr * rh, 5, rh - 1, (color_t){255, 255, 255});
 }
 
 static void draw_title(void){
@@ -437,8 +474,9 @@ static void btn_line(bool force){
     else if (!lk)   { snprintf(r, sizeof(r), "NO CLOCK"); cr = BTNLINE_WAIT; }
     else            { snprintf(r, sizeof(r), "LOCK"); cr = BTNLINE_PLAY; }
     const btnline_t l = { .a = a, .b = b, .r = r, .ca = ca, .cb = cb, .cr = cr, .badge_b = badge };
-    const int top = BODY_BOT + 1;
-    btnline_draw(top + (STRIP_Y - top - 20) / 2, STRIP_Y, &l, force);
+    // hard against the strip (Arlo 12-21: "more pad than needed between the button hint and the knob lines"):
+    // the strip's own top rows are the gap, and the scroll gets the rows the centring spent
+    btnline_draw(STRIP_Y - 20, STRIP_Y, &l, force);
     _bg = TFT_BLACK;
 }
 

@@ -38,7 +38,7 @@ extern const char *const trk_mtx_labels[TRKM_N];
 #define TRK_MAX_NAMES    48                   // captured sample/instrument names
 #define TRK_NM_LEN       24                   // per name (libxmp gives up to 31)
 #define TRK_MAX_ORDERS   256                  // order-list map for cross-pattern loop
-#define TRK_VIS_BYTES     (128 * 1024)         // the screen's cell table (PSRAM)
+#define TRK_VIS_BYTES     (192 * 1024)         // the screen's cell table (PSRAM), two bytes a cell
 #define TRK_VIS_CH       32                   // channels the screen shows at most
 #define TRK_HIST         64
 
@@ -146,9 +146,10 @@ typedef struct {
     svf_t flt_l, flt_r;
 
     // --- THE SCREEN'S VIEW OF THE SCORE (12-21: song map, block scroll, channel meters) ---
-    // order_pat: the pattern each order plays (the map's colours). vis: one byte a cell, built at load, PSRAM,
-    // allocated once at start: 0 = nothing, else (volume quarter << 6) | (instrument % 63 + 1) where a note
-    // starts. vis_off[pat] is that pattern's first cell (0xFFFFFFFF = did not fit), rows x vis_ch cells each.
+    // order_pat: the pattern each order plays. vis: two bytes a cell, built at load, PSRAM, allocated once at
+    // start: [0] the note (0 = nothing, 1..120 = libxmp's note number, 255 = a key-off or cut), [1] where a note
+    // starts (volume quarter << 6) | (instrument % 63 + 1), else 0. vis_off[pat] is that pattern's first byte
+    // (0xFFFFFFFF = did not fit), rows x vis_ch cells each.
     // ALL OF IT LIVES IN PSRAM, one block carved up at start (any pointer may be NULL: no table, plain screen).
     // As plain members these 2.3 KB of internal RAM were enough that the render task's stack no longer fit on
     // the unit ("no RAM for render", 12-21).

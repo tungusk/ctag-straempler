@@ -271,9 +271,9 @@ static void do_load(void)
             trk.vis_off[p] = 0xFFFFFFFFu; trk.vis_rows[p] = 0;
             if (p >= m->pat || !m->xxp || !m->xxp[p] || nch < 1) continue;
             const int rows = m->xxp[p]->rows;
-            if (rows < 1 || rows > 1024 || used + (uint32_t)rows * nch > TRK_VIS_BYTES) continue;
+            if (rows < 1 || rows > 1024 || used + (uint32_t)rows * nch * 2 > TRK_VIS_BYTES) continue;
             uint8_t *d = trk.vis + used;
-            memset(d, 0, (size_t)rows * nch);
+            memset(d, 0, (size_t)rows * nch * 2);
             for (int c = 0; c < nch; c++){
                 const int ti = m->xxp[p]->index[c];
                 const struct xmp_track *t = (ti >= 0 && ti < m->trk && m->xxt) ? m->xxt[ti] : NULL;
@@ -281,14 +281,16 @@ static void do_load(void)
                 const int tr = t->rows < rows ? t->rows : rows;
                 for (int r = 0; r < tr; r++){
                     const struct xmp_event *e = &t->event[r];
-                    if (e->note == 0 || e->note >= 0x80) continue;          // nothing, or a key-off / cut
+                    if (e->note == 0) continue;
+                    if (e->note > 120) { d[(r * nch + c) * 2] = 255; continue; }         // a key-off or a cut
                     int vq = 3;
                     if (e->vol) { const int v = e->vol - 1; vq = v >= 48 ? 3 : v >= 32 ? 2 : v >= 16 ? 1 : 0; }
-                    d[r * nch + c] = (uint8_t)((vq << 6) | (e->ins % 63 + 1));
+                    d[(r * nch + c) * 2] = e->note;
+                    d[(r * nch + c) * 2 + 1] = (uint8_t)((vq << 6) | (e->ins % 63 + 1));
                 }
             }
             trk.vis_off[p] = used; trk.vis_rows[p] = (uint16_t)rows;
-            used += (uint32_t)rows * nch;
+            used += (uint32_t)rows * nch * 2;
         }
         trk.vis_ch = nch;
     }
