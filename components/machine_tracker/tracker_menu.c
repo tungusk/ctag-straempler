@@ -23,6 +23,9 @@
 #include "setup_menu.h"
 #include "tracker_priv.h"
 #include "clock_ui.h"
+#include "knobstrip.h"
+#include "btnline.h"
+#include "ui_call.h"
 
 static char (*s_mods)[TRK_NAME_LEN] = NULL;
 static int  s_n_mods = 0, s_mod_idx = 0;
@@ -36,141 +39,223 @@ static void refresh_mods(void){
 }
 
 // ---- Live -------------------------------------------------------------------
-// Live layout (320x240, absolute coords — pages resetclipwin before drawing):
-// header, big module title, full module type, status, slim transport bar, then
-// the module "message" panel — the sample/instrument name slots in a small
-// font, scrolled by knob7/CV7 (toggled by trk.show_text; off => blank).
+// Live layout (320x240, 12-21): header (name of the machine, module type), big title, one status line, THE SONG
+// MAP (the order list as blocks coloured by pattern, playhead, loop window), THE BLOCK SCROLL (the rows around
+// the one that is sounding, a cell a channel, coloured by instrument), CHANNEL METERS under its columns, the
+// shared button line and knob strip. With Info Text on, the sample-name panel takes the scroll's place.
 #define HDR_Y    4
 #define TITLE_Y  22
-#define TYPE_Y   58
-#define STAT_Y   80
-#define BODY_Y   140        // sample-name panel: BELOW the bar (off by default)
+#define STAT_Y   52
+#define MAP_X    8
+#define MAP_W    (_width - 16)
+#define MAP_Y    72
+#define MAP_H    16
+#define MAP_HEAD 3
+#define LOOP_MIN_W 6         // a 4-step loop in a 1000-step song is ~1px: floor it
+#define VIS_X    8
+#define VIS_W    (_width - 16)
+#define VIS_Y    92
+#define VIS_ROWS 15
+#define VIS_RH   4
+#define VIS_MID  7
+#define MET_Y    (VIS_Y + VIS_ROWS * VIS_RH + 2)
+#define MET_H    10
+#define BODY_Y   VIS_Y       // the sample-name panel (Info Text): in place of the scroll and the meters
+#define BODY_BOT (MET_Y + MET_H)
+#define STRIP_Y  (_height - KSTRIP_H)
 static char s_type[48] = "", s_stat[48] = "";
 // Redraw-speed discipline (2026-09-09): a FULL redraw clears the screen once;
-// the per-element clears below are skipped then (they re-blacked ~65k px on
-// top of the 77k px fillScreen).
+// the per-element clears below are skipped then.
 static bool s_skip_clear = false;
 #define CLEAR_RECT(x, y, w, h) do { if (!s_skip_clear) TFT_fillRect((x), (y), (w), (h), TFT_BLACK); } while (0)
 static char s_title[TRK_TITLE_LEN] = "";
 static char s_body_sig[32] = "";
 static int  s_body_top = -999;
-static int  s_last_barx = -1;
-static int  s_bar_state = -1;
-static int  s_bar_loop  = -1;
-static int  s_last_loopa = -1, s_last_loopb = -1;
+static kstrip_t s_ks;
 
-static const char *state_word(void){
-    switch (trk.state){
-        case TRK_LOADING: return "LOAD";
-        case TRK_READY:   return trk.playing ? (trk.loading ? "BUF" : "PLAY") : "STOP";
-        case TRK_FAIL:    return "FAIL";
-        default:          return "----";
+// full-saturation colour off the hue wheel (the house palette, Arlo 12-11), at brightness v. The callers keep
+// to yellow .. violet (45 .. 305): red is the recording colour and stays out of a player's screen.
+static color_t hue_col(int h, int v){
+    h %= 360; if (h < 0) h += 360;
+    const int f = (h % 60) * v / 60;
+    switch (h / 60){
+        case 0:  return (color_t){v, f, 0};
+        case 1:  return (color_t){v - f, v, 0};
+        case 2:  return (color_t){0, v, f};
+        case 3:  return (color_t){0, v - f, v};
+        case 4:  return (color_t){f, 0, v};
+        default: return (color_t){v, 0, v - f};
     }
 }
 
-// THE PLAY BAR (Arlo: "beef the whole thing up... make it glorious"). A big
-// solid bar: LIGHT green body with the LOOP WINDOW punched into it DARK ("invert
-// the greens so the loop is dark on light"). The loop reads as a hole cut in the
-// song rather than a bright sticker laid on top — and the white playhead pops
-// against both.
-//
-// Both the window and the playhead are measured in STEPS. They used to disagree
-// — the head came from module TIME while the window came from step positions, so
-// on any module whose tempo moves, the two axes drift apart and the window never
-// sat where the head was (Arlo: "i'm not seeing the loop size").
-#define TBAR_X  8
-#define TBAR_Y  106        // clear of the status line (the beefy bar ran into it)
-#define TBAR_H  26           // beefy
-#define TBAR_W  (_width - 16)
-#define TBAR_HEAD_W 4
-#define LOOP_MIN_W  6        // a 4-step loop in a 1000-step song is ~1px: floor it
-
-// LIGHT = the song (the bar's body), DARK = the loop window cut into it. Green
-// while playing, blue when stopped, red on a failed load — same pairing either way.
-static color_t bar_body(void){
-    if (trk.state == TRK_FAIL) return (color_t){190, 70, 70};
-    return trk.playing ? (color_t){70, 215, 115} : (color_t){70, 130, 210};
+// the row that is SOUNDING, as an absolute step of the song (-1: nothing to show)
+static int now_step(void){
+    int o, r;
+    if (!trk.n_orders || !trk.total_steps) return -1;
+    if (!trk_vis_now(&o, &r)) { o = trk.cur_pos; r = trk.cur_row; }
+    if (o < 0 || o >= trk.n_orders) return -1;
+    uint32_t st = trk.order_step0[o] + (uint32_t)r;
+    if (st >= trk.total_steps) st = trk.total_steps - 1;
+    return (int)st;
 }
-static color_t bar_loop(void){
-    if (trk.state == TRK_FAIL) return (color_t){70, 20, 20};
-    // RETRIG is not a loop of the song — it is a stutter of the BUFFER, and the
-    // song is frozen under it. Give it its own colour so the two never read alike.
-    if (trk.retrig_div > 0) return (color_t){120, 20, 70};
-    return trk.playing ? (color_t){16, 62, 32} : (color_t){22, 42, 88};
+static int order_of(uint32_t st){
+    int lo = 0, hi = trk.n_orders - 1;
+    while (lo < hi){ const int m = (lo + hi + 1) / 2; if (trk.order_step0[m] <= st) lo = m; else hi = m - 1; }
+    return lo;
 }
 
-// the playhead's position in per-mille of the song — in STEPS, the same axis the
-// loop window uses (falls back to time only if the step map is missing)
-static int bar_pos_pm(void){
-    if (trk.total_steps && trk.n_orders && trk.cur_pos >= 0 &&
-        trk.cur_pos < trk.n_orders){
-        uint32_t st = trk.order_step0[trk.cur_pos] + (uint32_t)trk.cur_row;
-        if (st > trk.total_steps) st = trk.total_steps;
-        return (int)((uint64_t)st * 1000 / trk.total_steps);
-    }
-    if (trk.total_ms > 0) return (int)((int64_t)trk.time_ms * 1000 / trk.total_ms);
-    return 0;
-}
-
-static int bar_x_of(int pm){ return TBAR_X + 2 + pm * (TBAR_W - 8) / 1000; }
-
+// ---- THE SONG MAP. Each order is a block as wide as its rows, in its pattern's shade, so a repeated pattern
+// reads as the same block coming back. While a loop is on, everything outside the window goes dim.
+static int s_map_head = -1, s_map_sig = -1;
+static int map_x_of(uint32_t st){ return MAP_X + 1 + (int)((uint64_t)st * (MAP_W - 2) / (trk.total_steps ? trk.total_steps : 1)); }
 static void loop_px(int *pa, int *pb){
-    int a = bar_x_of(trk.loop_a_pm), b = bar_x_of(trk.loop_b_pm);
+    int a = MAP_X + 1 + trk.loop_a_pm * (MAP_W - 2) / 1000, b = MAP_X + 1 + trk.loop_b_pm * (MAP_W - 2) / 1000;
     if (b < a + LOOP_MIN_W) b = a + LOOP_MIN_W;
-    int lim = TBAR_X + TBAR_W - 2;
+    const int lim = MAP_X + MAP_W - 1;
     if (b > lim) { b = lim; if (a > b - LOOP_MIN_W) a = b - LOOP_MIN_W; }
     *pa = a; *pb = b;
 }
+static void map_paint(int sx, int sw){
+    int ex = sx + sw;
+    if (sx < MAP_X + 1) sx = MAP_X + 1;
+    if (ex > MAP_X + MAP_W - 1) ex = MAP_X + MAP_W - 1;
+    if (ex <= sx) return;
+    const int iy = MAP_Y + 1, ih = MAP_H - 2;
+    if (!trk.n_orders || !trk.total_steps){ TFT_fillRect(sx, iy, ex - sx, ih, (color_t){16, 18, 26}); return; }
+    int la = -1, lb = -1;
+    if (trk.loop_engage) loop_px(&la, &lb);
+    // THE COLOUR IS THE TRANSPORT (Arlo 12-21: "red would mean recording. convention is red=rec, green=playing,
+    // blue=stopped"): green or blue, never a hue of its own. The PATTERN is the shade, six of them, so a repeat
+    // still reads as the same block coming back.
+    const color_t base = trk.state == TRK_FAIL ? (color_t){120, 124, 136} : trk.playing ? (color_t){70, 215, 115} : (color_t){70, 130, 210};
+    static const uint8_t k_shade[6] = { 100, 62, 82, 48, 92, 72 };
+    for (int o = 0; o < trk.n_orders; o++){
+        if (!trk.order_rows[o]) continue;
+        int x0 = map_x_of(trk.order_step0[o]), x1 = map_x_of(trk.order_step0[o] + trk.order_rows[o]);
+        if (x1 <= sx) continue;
+        if (x0 >= ex) break;
+        const int gap = (x1 - x0 >= 4) ? 1 : 0;              // a hairline between blocks that have the room
+        // up to three runs: before the window, inside it, after it
+        const int cut[4] = { x0, la > x0 && la < x1 ? la : x0, lb > x0 && lb < x1 ? lb : x1, x1 - gap };
+        for (int k = 0; k < 3; k++){
+            int a = cut[k], b = cut[k + 1];
+            if (k == 2 && cut[2] == x1) b = x1 - gap;
+            if (a < sx) a = sx;
+            if (b > ex) b = ex;
+            if (b <= a) continue;
+            const bool in = la < 0 || (a >= la && a < lb);
+            const int sh = k_shade[trk.order_pat ? trk.order_pat[o] % 6 : 0] * (in ? 4 : 1);          // /400: outside a loop's window, a quarter
+            TFT_fillRect(a, iy, b - a, ih, (color_t){base.r * sh / 400, base.g * sh / 400, base.b * sh / 400});
+        }
+        if (gap && x1 - 1 >= sx && x1 - 1 < ex) TFT_fillRect(x1 - 1, iy, 1, ih, TFT_BLACK);
+    }
+}
+static void draw_map(bool force){
+    int la = 0, lb = 0;
+    if (trk.loop_engage) loop_px(&la, &lb);
+    const int sig = (trk.playing ? 1 : 0) | (trk.loop_engage ? 2 : 0) | (trk.state << 2) | (la << 6) | (lb << 16) | (trk.n_orders << 26);
+    if (force || sig != s_map_sig){
+        s_map_sig = sig;
+        TFT_drawRect(MAP_X, MAP_Y, MAP_W, MAP_H, (color_t){60, 70, 90});
+        map_paint(MAP_X + 1, MAP_W - 2);
+        s_map_head = -1;
+    }
+    const int st = now_step();
+    if (st < 0) return;
+    int x = map_x_of((uint32_t)st);
+    if (x > MAP_X + MAP_W - 1 - MAP_HEAD) x = MAP_X + MAP_W - 1 - MAP_HEAD;
+    if (x == s_map_head) return;
+    if (s_map_head > 0) map_paint(s_map_head, MAP_HEAD);
+    TFT_fillRect(x, MAP_Y + 1, MAP_HEAD, MAP_H - 2, (color_t){255, 255, 255});
+    s_map_head = x;
+}
 
-// paint the bar across [sx, sx+sw): the body is LIGHT, the loop window is cut
-// into it DARK (all light when there is no loop). Doubles as the playhead's erase.
-static void bar_paint_bg(int sx, int sw){
-    if (sw <= 0) return;
-    int iy = TBAR_Y + 1, ih = TBAR_H - 2;          // inside the frame
-    if (!trk.loop_engage){
-        TFT_fillRect(sx, iy, sw, ih, bar_body());
+// ---- THE BLOCK SCROLL and THE METERS. Fifteen rows, the sounding one in the middle on a grey band; a cell is a
+// note starting on that channel, its colour the instrument, its brightness the volume. In a loop the rows shown
+// are the ones that will play (the window, round and round). A meter jumps when its channel starts a note.
+static int s_vis_step = -2, s_met_step = -2;
+static uint8_t s_vis_wait;
+static uint32_t s_vis_line[VIS_ROWS];       // what each line shows now (a hash): a line that would look the same is not redrawn
+static uint8_t s_lv[TRK_VIS_CH], s_lv_drawn[TRK_VIS_CH], s_lv_ins[TRK_VIS_CH];
+static const uint8_t *vis_cells(int st, int *row){
+    if (st < 0 || (uint32_t)st >= trk.total_steps || !trk.vis || !trk.vis_ch || !trk.order_pat) return NULL;
+    const int o = order_of((uint32_t)st), r = st - (int)trk.order_step0[o], p = trk.order_pat[o];
+    *row = r;
+    if (trk.vis_off[p] == 0xFFFFFFFFu || r >= trk.vis_rows[p]) return NULL;
+    return trk.vis + trk.vis_off[p] + (uint32_t)r * (uint32_t)trk.vis_ch;
+}
+static void draw_scroll(bool force){
+    const int nch = trk.vis_ch;
+    const int st = now_step();
+    if (nch < 1 || st < 0){
+        if (force || s_vis_step != -1){ CLEAR_RECT(0, VIS_Y, _width, BODY_BOT - VIS_Y); s_vis_step = -1; }
         return;
     }
-    int a, b;
-    loop_px(&a, &b);
-    int x = sx, end = sx + sw;
-    while (x < end){
-        int run;
-        color_t c;
-        if (x < a)      { run = a < end ? a : end; c = bar_body(); }
-        else if (x < b) { run = b < end ? b : end; c = bar_loop(); }
-        else            { run = end;               c = bar_body(); }
-        if (run > x) TFT_fillRect(x, iy, run - x, ih, c);
-        x = run;
+    const int cw = VIS_W / nch, w = cw > 2 ? cw - 1 : cw;
+    if (s_vis_step < 0) force = true;                   // the first look at a module: everything, meters' floor too
+    // the meters: every row passed since the last look starts its notes
+    if (st != s_met_step && trk.playing){
+        int d = st - s_met_step;
+        if (force || d < 1 || d > 8) d = 1;
+        for (int k = d - 1; k >= 0; k--){
+            int r; const uint8_t *c = vis_cells(st - k, &r);
+            if (c) for (int i = 0; i < nch; i++) if (c[i]) { s_lv[i] = (uint8_t)(4 + (c[i] >> 6) * 2); s_lv_ins[i] = c[i] & 63; }
+        }
     }
-}
-
-static void draw_bar_frame(void){
-    _fg = (color_t){60, 70, 90};
-    TFT_drawRect(TBAR_X, TBAR_Y, TBAR_W, TBAR_H, _fg);      // a thin containing frame
-    bar_paint_bg(TBAR_X + 1, TBAR_W - 2);
-    _bg = TFT_BLACK;
-    s_last_barx = -1;
-    s_last_loopa = -1; s_last_loopb = -1;
-    s_bar_state = trk.playing ? 1 : 0;
-    s_bar_loop  = trk.loop_engage ? 1 : 0;
-}
-
-static void draw_bar(void){
-    int a = -1, b = -1;
-    if (trk.loop_engage) loop_px(&a, &b);
-    if ((trk.playing ? 1 : 0) != s_bar_state ||
-        (trk.loop_engage ? 1 : 0) != s_bar_loop ||
-        a != s_last_loopa || b != s_last_loopb){
-        draw_bar_frame();
-        s_last_loopa = a; s_last_loopb = b;
-        s_last_barx = -1;
+    // (one rectangle a change, and the fall is every other tick: on the unit a rectangle costs about as much as
+    //  the pixels of a whole meter, and eleven channels falling every tick was most of a 17 ms tick, 12-21)
+    s_met_step = st;
+    static uint8_t s_fall;
+    s_fall ^= 1;
+    for (int i = 0; i < nch; i++){
+        const int x = VIS_X + i * cw, h = s_lv[i], was = force ? 255 : s_lv_drawn[i];
+        if (h != was){
+            const color_t col = hue_col(45 + s_lv_ins[i] * 47 % 260, 150);
+            if (was == 255 || was == 0 || h == 0){                 // everything: the floor line shows where the channels are
+                TFT_fillRect(x, MET_Y, w, MET_H, TFT_BLACK);
+                if (h) TFT_fillRect(x, MET_Y + MET_H - h, w, h, col);
+                else TFT_fillRect(x, MET_Y + MET_H - 1, w, 1, (color_t){40, 44, 58});
+            }
+            else if (h > was) TFT_fillRect(x, MET_Y + MET_H - h, w, h - was, col);
+            else TFT_fillRect(x, MET_Y + MET_H - was, w, was - h, TFT_BLACK);
+            s_lv_drawn[i] = (uint8_t)h;
+        }
+        if (s_lv[i] && s_fall) s_lv[i] = s_lv[i] > 2 ? s_lv[i] - 2 : 0;
     }
-    int x = bar_x_of(bar_pos_pm());
-    if (x == s_last_barx) return;
-    if (s_last_barx > 0) bar_paint_bg(s_last_barx, TBAR_HEAD_W);       // erase
-    TFT_fillRect(x, TBAR_Y + 1, TBAR_HEAD_W, TBAR_H - 2, (color_t){245, 245, 245});
-    s_last_barx = x;
+    // THE LINES MOVE AT MOST EVERY THIRD TICK (about eight times a second). A fast IT module steps sixteen rows a
+    // second; repainting fifteen busy lines for each cost 12 ms of every 50 on the unit, for a blur nobody reads.
+    if (s_vis_wait) s_vis_wait--;
+    if (!force && (st == s_vis_step || s_vis_wait)) return;
+    s_vis_step = st; s_vis_wait = 2;
+    // the loop: the rows that will play
+    int la = -1, ll = 0;
+    if (trk.loop_engage && trk.loop_len > 0 && trk.loop_start_ord >= 0 && trk.loop_start_ord < trk.n_orders){
+        la = (int)trk.order_step0[trk.loop_start_ord] + trk.loop_start_row; ll = trk.loop_len;
+    }
+    for (int i = 0; i < VIS_ROWS; i++){
+        int rs = st + i - VIS_MID;
+        if (la >= 0 && st >= la && st < la + ll){ int m = (rs - la) % ll; if (m < 0) m += ll; rs = la + m; }
+        const int y = VIS_Y + i * VIS_RH;
+        int row = -1; const uint8_t *c = vis_cells(rs, &row);
+        const bool mid = i == VIS_MID, in = rs >= 0 && (uint32_t)rs < trk.total_steps;
+        {   // most rows are empty, and an empty row scrolling onto an empty row is nothing to draw (the unit spent
+            // 20 ms a row step repainting all fifteen lines, 12-21)
+            uint32_t h = 2166136261u ^ (uint32_t)(mid ? 1 : 0) ^ (uint32_t)(in ? 2 : 0);
+            h = (h ^ (uint32_t)(!in ? 0 : row == 0 ? 1 : (row & 3) == 0 ? 2 : 3)) * 16777619u;
+            if (c) for (int k = 0; k < nch; k++) h = (h ^ c[k]) * 16777619u;
+            if (!force && h == s_vis_line[i]) continue;
+            s_vis_line[i] = h;
+        }
+        TFT_fillRect(VIS_X, y, VIS_W, VIS_RH - 1, mid ? (color_t){44, 47, 60} : TFT_BLACK);
+        // the left margin: a tick on every fourth row, a longer white one where a pattern begins
+        TFT_fillRect(1, y, 6, VIS_RH - 1, !in ? TFT_BLACK : row == 0 ? (color_t){230, 230, 230} : TFT_BLACK);
+        if (in && row > 0 && (row & 3) == 0) TFT_fillRect(4, y, 3, VIS_RH - 1, (color_t){90, 96, 116});
+        if (!c) continue;
+        for (int k = 0; k < nch; k++) if (c[k])
+            TFT_fillRect(VIS_X + k * cw, y, w, VIS_RH - 1, hue_col(45 + (c[k] & 63) * 47 % 260, mid ? 255 : 105 + (c[k] >> 6) * 40));
+    }
+    // the sounding row's marks, on the right edge
+    TFT_fillRect(_width - 6, VIS_Y + VIS_MID * VIS_RH, 5, VIS_RH - 1, (color_t){255, 255, 255});
 }
 
 static void draw_title(void){
@@ -198,72 +283,52 @@ static void nudge_note(int dir){
     s_nudge_tick = tk;
 }
 
+// header right: the module's type and channel count. Status line: where in the song, and the tempo (the
+// EXTERNAL one, tagged EXT, while the module follows a locked clock). Transport and loop are the button line's.
 static void draw_info(void){
     TFT_setFont(DEFAULT_FONT, NULL);
     int fh = TFT_getfontheight();
     char ty[48], st[48];
     if (trk.state == TRK_FAIL){
-        snprintf(ty, sizeof(ty), "FAIL: %.36s", trk.fail_why);
-        st[0] = 0;
+        ty[0] = 0;
+        snprintf(st, sizeof(st), "FAIL: %.36s", trk.fail_why);
     } else {
-        // full module type on its own line (no longer truncated to 10 chars)
-        snprintf(ty, sizeof(ty), "%s   %d ch", trk.fmt[0] ? trk.fmt : "(unknown)", trk.channels);
-        // bpm slot: when clock-synced and locked, show the EXTERNAL tempo the
-        // module is actually following, tagged EXT — the sync-is-live indicator
+        snprintf(ty, sizeof(ty), "%.19s  %d ch", trk.fmt[0] ? trk.fmt : "(no module)", trk.channels);
         char bs[16];
         if (trk.sync && clock_core()->clk.locked && clock_core()->clk.bpm > 0)
-            snprintf(bs, sizeof(bs), "%d bpm EXT",
-                     (int)(clock_core()->clk.bpm / TRK_PPB_EFF() + 0.5f));
+            snprintf(bs, sizeof(bs), "%d bpm EXT", (int)(clock_core()->clk.bpm / TRK_PPB_EFF() + 0.5f));
         else
             snprintf(bs, sizeof(bs), "%d bpm", trk.mod_bpm);
-        if (trk.loop_engage && trk.retrig_div > 0)
-            snprintf(st, sizeof(st), "RETRIG  1/%d step  @ %02d:%02d  %s",
-                     trk.retrig_div, trk.loop_start_ord, trk.loop_start_row, bs);
+        int o = trk.cur_pos, r = trk.cur_row;
+        trk_vis_now(&o, &r);
+        if (s_nudge_val != 0 && xTaskGetTickCount() - s_nudge_tick < pdMS_TO_TICKS(800))
+            snprintf(st, sizeof(st), "NUDGE %+d   pat %02d/%02d   %s", s_nudge_val, o, trk.num_pat, bs);
         else if (trk.loop_engage)
-            snprintf(st, sizeof(st), "LOOP  %d step%s  @ %02d:%02d  %s",
-                     trk.loop_len, trk.loop_len > 1 ? "s" : "",
-                     trk.loop_start_ord, trk.loop_start_row, bs);
-        else if (s_nudge_val != 0 &&
-                 xTaskGetTickCount() - s_nudge_tick < pdMS_TO_TICKS(800))
-            snprintf(st, sizeof(st), "NUDGE %+d   pat %02d/%02d   %s",
-                     s_nudge_val, trk.cur_pos, trk.num_pat, bs);
-        else if (trk.flt_mode)
-            snprintf(st, sizeof(st), "%s  pat %02d/%02d  %s  %s",
-                     state_word(), trk.cur_pos, trk.num_pat, bs,
-                     trk.flt_mode == 1 ? "LP" : "HP");
+            snprintf(st, sizeof(st), "pat %02d/%02d   loop @ %02d:%02d   %s", o, trk.num_pat, trk.loop_start_ord, trk.loop_start_row, bs);
         else
-            snprintf(st, sizeof(st), "%s   pat %02d/%02d   %s",
-                     state_word(), trk.cur_pos, trk.num_pat, bs);
+            snprintf(st, sizeof(st), "pat %02d/%02d   %s", o, trk.num_pat, bs);
     }
     if (strcmp(ty, s_type) != 0){
         strcpy(s_type, ty);
-        _bg = TFT_BLACK; CLEAR_RECT(0, TYPE_Y, _width, fh + 4);
-        _fg = (trk.state == TRK_FAIL) ? (color_t){230, 120, 120} : (color_t){120, 200, 255};
-        TFT_print(ty, 8, TYPE_Y);
+        _bg = TFT_BLACK; CLEAR_RECT(90, HDR_Y, _width - 90, fh + 2);
+        _fg = (color_t){120, 200, 255};
+        if (ty[0]) TFT_print(ty, _width - 8 - TFT_getStringWidth(ty), HDR_Y);
     }
     if (strcmp(st, s_stat) != 0){
         strcpy(s_stat, st);
-        _bg = TFT_BLACK; CLEAR_RECT(0, STAT_Y, _width, fh + 4);
-        _fg = trk.loop_engage ? (color_t){235, 120, 175} : TFT_WHITE;
+        _bg = TFT_BLACK; CLEAR_RECT(0, STAT_Y, _width, fh + 2);
+        _fg = (trk.state == TRK_FAIL) ? BTNLINE_WAIT : (color_t){150, 155, 172};      // (amber: red is recording)
         if (st[0]) TFT_print(st, 8, STAT_Y);
     }
 }
 
 // Module "message" panel: the sample/instrument name slots in a small font,
-// scrolled by knob7/CV7. When trk.show_text is off, the panel stays blank.
-// Redraws only when scroll position or content changes.
+// scrolled by knob7/CV7. Redraws only when scroll position or content changes.
 static void draw_body(bool force){
     Font f = cfont;
-    if (!trk.show_text){
-        if (!force && s_body_top == -1){ cfont = f; return; }   // already blank
-        s_body_top = -1; s_body_sig[0] = 0;
-        _bg = TFT_BLACK; CLEAR_RECT(0, BODY_Y, _width, _height - BODY_Y);
-        cfont = f;
-        return;
-    }
     TFT_setFont(DEF_SMALL_FONT, NULL);
     int lh = TFT_getfontheight() + 2;
-    int rows = (_height - BODY_Y) / lh; if (rows < 1) rows = 1;
+    int rows = (BODY_BOT - BODY_Y) / lh; if (rows < 1) rows = 1;
     int n = trk.n_names;
     int maxtop = n > rows ? n - rows : 0;
 
@@ -287,7 +352,7 @@ static void draw_body(bool force){
     char sig[32]; snprintf(sig, sizeof(sig), "N%d.%d:%.10s", n, top, n ? trk.names[0] : "");
     if (!force && top == s_body_top && strcmp(sig, s_body_sig) == 0){ cfont = f; return; }
     s_body_top = top; strlcpy(s_body_sig, sig, sizeof(s_body_sig));
-    _bg = TFT_BLACK; CLEAR_RECT(0, BODY_Y, _width, _height - BODY_Y);
+    _bg = TFT_BLACK; CLEAR_RECT(0, BODY_Y, _width, BODY_BOT - BODY_Y);
     int y = BODY_Y;
     for (int i = 0; i < rows && top + i < n; i++){
         int has = trk.names[top + i][0] != 0;
@@ -299,6 +364,84 @@ static void draw_body(bool force){
     cfont = f;
 }
 
+// the scroll and the meters, or (Info Text on) the sample names in their place
+static int s_mid_mode = -1;
+static void draw_mid(bool force){
+    const int mode = trk.show_text ? 1 : 0;
+    if (mode != s_mid_mode){
+        s_mid_mode = mode; force = true;
+        CLEAR_RECT(0, VIS_Y, _width, BODY_BOT - VIS_Y);
+        s_body_sig[0] = 0; s_body_top = -999;
+    }
+    if (mode) draw_body(force); else draw_scroll(force);
+}
+
+// K5..K8 by what the CV matrix gives them (defaults: K6 window, K7 length, K8 filter)
+static void draw_knobs(void){
+    kstrip_cell_t c[KSTRIP_N];
+    uint16_t cv[8]; audio_get_cv(cv);
+    const int clk = clock_core_src();
+    memset(c, 0, sizeof(c));
+    for (int k = 0; k < KSTRIP_N; k++){
+        const int ch = 4 + k;
+        if (ch == clk) continue;                           // that knob is the clock input
+        // (v01 in steps of 1/32: a raw knob's noise repainted the cell every other tick)
+        c[k].knob01 = (float)cv[ch] / 4095.0f; c[k].v01 = (float)(cv[ch] >> 7) / 31.0f; c[k].live = true;
+        if (cvmtx_src(&trk.mtx, TRKM_SPEED) == ch){
+            const float m = trk.speed_mult;
+            snprintf(c[k].label, sizeof(c[k].label), "Speed");
+            if (m == 0.5f || m == 1.0f || m == 2.0f) snprintf(c[k].val, sizeof(c[k].val), "%s", m == 0.5f ? "x0.5" : m == 2.0f ? "x2" : "x1");
+            else snprintf(c[k].val, sizeof(c[k].val), "%.2f", m);
+            c[k].v01 = (float)trk.speed_cv / 4095.0f;
+        } else if (cvmtx_src(&trk.mtx, TRKM_LPOS) == ch){
+            snprintf(c[k].label, sizeof(c[k].label), "Pos");
+            if (trk.loop_engage) snprintf(c[k].val, sizeof(c[k].val), "%02d:%02d", trk.loop_start_ord, trk.loop_start_row);
+            else snprintf(c[k].val, sizeof(c[k].val), "-");
+        } else if (cvmtx_src(&trk.mtx, TRKM_LLEN) == ch){
+            snprintf(c[k].label, sizeof(c[k].label), "Length");
+            if (trk.retrig_div > 0) snprintf(c[k].val, sizeof(c[k].val), "1/%d", trk.retrig_div);
+            else snprintf(c[k].val, sizeof(c[k].val), "%d", trk.loop_len);
+        } else if (cvmtx_src(&trk.mtx, TRKM_FILT) == ch){
+            snprintf(c[k].label, sizeof(c[k].label), "Filter");
+            snprintf(c[k].val, sizeof(c[k].val), "%s", trk.flt_mode == 1 ? "low" : trk.flt_mode == 2 ? "high" : "off");
+            c[k].v01 = (float)trk.filt_cv / 4095.0f;
+        } else if (cvmtx_src(&trk.mtx, TRKM_RESO) == ch){
+            snprintf(c[k].label, sizeof(c[k].label), "Reso");
+            snprintf(c[k].val, sizeof(c[k].val), "%d", trk.flt_res_cv * 100 / 4095);
+            c[k].v01 = (float)trk.flt_res_cv / 4095.0f;
+        }
+    }
+    kstrip_draw(&s_ks, STRIP_Y, c, (color_t){40, 200, 90});
+    _bg = TFT_BLACK;
+}
+
+// the two buttons, as on Tape, Groove and the decks: what a press does now, what a hold does only while held
+static void btn_line(bool force){
+    char a[16], b[20], r[12] = "";
+    color_t ca = BTNLINE_PLAIN, cb = BTNLINE_PLAIN, cr = BTNLINE_PLAIN;
+    bool badge = false;
+    const uint8_t held = trk.tr_held;
+    if (trk.state == TRK_LOADING)      { snprintf(a, sizeof(a), "LOADING"); ca = BTNLINE_WAIT; }
+    else if (trk.state != TRK_READY)   { snprintf(a, sizeof(a), "NO MODULE"); }
+    else if (held & 1)                 { snprintf(a, sizeof(a), "let go: TOP"); ca = BTNLINE_WAIT; }
+    else if (trk.playing)              { snprintf(a, sizeof(a), "STOP"); ca = BTNLINE_PLAY; }
+    else                               { snprintf(a, sizeof(a), "PLAY"); }
+    char len[8];
+    if (trk.retrig_div > 0) snprintf(len, sizeof(len), "1/%d", trk.retrig_div); else snprintf(len, sizeof(len), "%d", trk.loop_len);
+    if (trk.state != TRK_READY)        { snprintf(b, sizeof(b), "-"); }
+    else if (trk.loop_engage && (held & 2)) { snprintf(b, sizeof(b), "let go: OUT"); cb = BTNLINE_WAIT; }
+    else if (trk.loop_engage)          { snprintf(b, sizeof(b), "%s %s", trk.retrig_div > 0 ? "RETRIG" : "LOOP", len); badge = true; cb = BTNLINE_WAIT; }
+    else                               { snprintf(b, sizeof(b), "LOOP %s", len); }
+    const bool lk = clock_core()->clk.locked && clock_core_src() != CLK_SRC_OFF;
+    if (!trk.sync)  { snprintf(r, sizeof(r), "FREE"); }
+    else if (!lk)   { snprintf(r, sizeof(r), "NO CLOCK"); cr = BTNLINE_WAIT; }
+    else            { snprintf(r, sizeof(r), "LOCK"); cr = BTNLINE_PLAY; }
+    const btnline_t l = { .a = a, .b = b, .r = r, .ca = ca, .cb = cb, .cr = cr, .badge_b = badge };
+    const int top = BODY_BOT + 1;
+    btnline_draw(top + (STRIP_Y - top - 20) / 2, STRIP_Y, &l, force);
+    _bg = TFT_BLACK;
+}
+
 static void live_full_redraw(void){
     TFT_resetclipwin();
     TFT_fillScreen(TFT_BLACK);
@@ -308,8 +451,10 @@ static void live_full_redraw(void){
     s_skip_clear = true;                 // the screen is already black
     s_title[0] = 0; draw_title();
     s_type[0] = 0; s_stat[0] = 0; draw_info();
-    s_bar_state = -1; draw_bar();
-    s_body_sig[0] = 0; s_body_top = -999; draw_body(true);
+    draw_map(true);
+    s_mid_mode = -1; s_vis_step = -2; memset(s_lv, 0, sizeof(s_lv)); draw_mid(true);
+    kstrip_reset(&s_ks); draw_knobs();
+    btn_line(true);
     s_skip_clear = false;
 }
 
@@ -320,10 +465,13 @@ static int tracker_live_handler(int it_id, int event, void *ev_data){
         case EV_ENTERED_MENU: live_full_redraw(); break;
         case EV_TIMER_REPEATING_FAST:
         case EV_TIMER_REPEATING_SLOW:
+            if (event == EV_TIMER_REPEATING_FAST) ui_fast_tick_request(40);      // the scroll and the meters animate
             draw_title();
             draw_info();
-            draw_bar();
-            draw_body(false);
+            draw_map(false);
+            draw_mid(false);
+            draw_knobs();
+            btn_line(false);
             // commit a pattern scrub only once the encoder has SETTLED (no new
             // detent for a tick); jumping on every detent mid-scrub is choppy.
             // The engine then applies it on the next beat.

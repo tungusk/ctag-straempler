@@ -254,10 +254,43 @@ static void do_load(void)
             if (rows < 1) rows = 1;
             trk.order_rows[o]  = (uint16_t)rows;
             trk.order_step0[o] = acc;
+            if (trk.order_pat) trk.order_pat[o] = (uint8_t)pat;
             acc += rows;
             trk.n_orders++;
         }
         trk.total_steps = acc;
+    }
+    // the screen's cell table: where a note starts, with its instrument and volume
+    trk.vis_ch = 0;
+    trk.hist_n = 0;
+    if (mi.mod && trk.vis){
+        struct xmp_module *m = mi.mod;
+        const int nch = m->chn > TRK_VIS_CH ? TRK_VIS_CH : m->chn;
+        uint32_t used = 0;
+        for (int p = 0; p < 256; p++){
+            trk.vis_off[p] = 0xFFFFFFFFu; trk.vis_rows[p] = 0;
+            if (p >= m->pat || !m->xxp || !m->xxp[p] || nch < 1) continue;
+            const int rows = m->xxp[p]->rows;
+            if (rows < 1 || rows > 1024 || used + (uint32_t)rows * nch > TRK_VIS_BYTES) continue;
+            uint8_t *d = trk.vis + used;
+            memset(d, 0, (size_t)rows * nch);
+            for (int c = 0; c < nch; c++){
+                const int ti = m->xxp[p]->index[c];
+                const struct xmp_track *t = (ti >= 0 && ti < m->trk && m->xxt) ? m->xxt[ti] : NULL;
+                if (!t) continue;
+                const int tr = t->rows < rows ? t->rows : rows;
+                for (int r = 0; r < tr; r++){
+                    const struct xmp_event *e = &t->event[r];
+                    if (e->note == 0 || e->note >= 0x80) continue;          // nothing, or a key-off / cut
+                    int vq = 3;
+                    if (e->vol) { const int v = e->vol - 1; vq = v >= 48 ? 3 : v >= 32 ? 2 : v >= 16 ? 1 : 0; }
+                    d[r * nch + c] = (uint8_t)((vq << 6) | (e->ins % 63 + 1));
+                }
+            }
+            trk.vis_off[p] = used; trk.vis_rows[p] = (uint16_t)rows;
+            used += (uint32_t)rows * nch;
+        }
+        trk.vis_ch = nch;
     }
     trk.loop_engage = false;        // a fresh module starts in normal play
     trk.loop_toggle_req = false;
@@ -288,6 +321,21 @@ static void ring_flush(void)                    // drop buffered audio, refill
     trk.loading = true;
     vTaskDelay(1);                              // 1 tick; pdMS_TO_TICKS(4)==0 at 100Hz
     trk.wpos = trk.rpos = 0;
+    trk.hist_n = 0;                             // the logged rows belonged to the old frames
+}
+
+// UI task. The newest logged row the play cursor has reached (the log is written by the render task; a torn
+// read costs one frame of a wrong row, nothing more).
+bool trk_vis_now(int *order, int *row)
+{
+    const uint32_t n = trk.hist_n, r = trk.rpos;
+    if (n == 0 || !trk.hist) return false;
+    const uint32_t lo = n > TRK_HIST ? n - TRK_HIST : 0;
+    for (uint32_t i = n; i-- > lo; ) {
+        if ((int32_t)(r - trk.hist[i % TRK_HIST].w) >= 0) { *order = trk.hist[i % TRK_HIST].pos; *row = trk.hist[i % TRK_HIST].row; return true; }
+    }
+    *order = trk.hist[lo % TRK_HIST].pos; *row = trk.hist[lo % TRK_HIST].row;
+    return true;
 }
 
 // copy nf stereo int16 frames from src into the PSRAM ring at wpos (wrapping)
@@ -424,9 +472,10 @@ static void render_task(void *pv)
                     float tgt = (float)lb / ext_beat;   // time factor: live mod bpm / ext
                     if (tgt < 0.5f) tgt = 0.5f;
                     if (tgt > 2.0f) tgt = 2.0f;
+                    tgt /= trk.speed_mult;              // K5: half / double (a TIME factor: smaller = faster)
                     trk.tf_cur += 0.05f * (tgt - trk.tf_cur);
                 } else {
-                    trk.tf_cur += 0.05f * (1.0f - trk.tf_cur);
+                    trk.tf_cur += 0.05f * (1.0f / trk.speed_mult - trk.tf_cur);
                 }
                 xmp_set_tempo_factor(s_ctx, trk.tf_cur);
                 xmp_play_frame(s_ctx);
@@ -549,7 +598,9 @@ static void render_task(void *pv)
                         float ph_r = fmodf((float)trk.ph_row * (float)trk.ph_speed
                                            + (float)trk.ph_frame, 24.0f) / 24.0f;
                         float lead_b = (float)(trk.wpos - trk.rpos) / beat_fr;
-                        float p_trk = (ph_r - lead_b) * TRK_PPB_EFF();
+                        // (K5 half / double: a module beat is 1 / mult clock beats long)
+                        const float sm = trk.speed_mult, ppmb = TRK_PPB_EFF() / sm;
+                        float p_trk = (ph_r - lead_b * sm) * ppmb;
                         p_trk -= floorf(p_trk);
                         float p_ext = (float)clock_core()->clk.since / (float)clock_core()->clk.period;
                         if (p_ext > 1.0f) p_ext = 1.0f;
@@ -558,13 +609,15 @@ static void render_task(void *pv)
                         if (err < -0.5f) err += 1.0f;
                         if (err > 0.3f)  err = 0.3f;        // bounded pull (~15% bend max)
                         if (err < -0.3f) err = -0.3f;
+                        if (ppmb >= 0.999f)                 // (under one pulse a module beat there is no phase to pull to)
                         tgt *= (1.0f - 0.5f * err);         // behind -> smaller factor = faster
                     }
                     if (tgt < 0.5f) tgt = 0.5f;
                     if (tgt > 2.0f) tgt = 2.0f;
+                    tgt /= trk.speed_mult;              // K5: half / double
                     trk.tf_cur += 0.05f * (tgt - trk.tf_cur);
                 } else {
-                    trk.tf_cur += 0.05f * (1.0f - trk.tf_cur);
+                    trk.tf_cur += 0.05f * (1.0f / trk.speed_mult - trk.tf_cur);
                     trk.nudge_req = 0;    // sync dropped: no stale nudge firings
                 }
                 xmp_set_tempo_factor(s_ctx, trk.tf_cur);
@@ -622,6 +675,11 @@ static void render_task(void *pv)
                 last_norm_row = fi.row;
             }
 
+            if (trk.hist && (fi.pos != trk.cur_pos || fi.row != trk.cur_row || trk.hist_n == 0)) {      // a new row: log where it starts
+                const uint32_t n = trk.hist_n;
+                trk.hist[n % TRK_HIST].w = trk.wpos; trk.hist[n % TRK_HIST].pos = (uint16_t)fi.pos; trk.hist[n % TRK_HIST].row = (uint16_t)fi.row;
+                trk.hist_n = n + 1;
+            }
             trk.cur_pos = fi.pos; trk.cur_pat = fi.pattern; trk.cur_row = fi.row;
             trk.time_ms = fi.time; trk.total_ms = fi.total_time; trk.cur_bpm = fi.bpm;
             trk.ph_row = fi.row; trk.ph_frame = fi.frame; trk.ph_speed = fi.speed;
@@ -643,14 +701,14 @@ static void render_task(void *pv)
 
 // ---- lifecycle --------------------------------------------------------------
 const char *const trk_mtx_labels[TRKM_N] = {
-    "Loop Pos", "Filter", "Loop Len", "Reso"
+    "Loop Pos", "Filter", "Loop Len", "Reso", "Speed"
 };
 // TAPE'S ORDER (Arlo 12-19), shared by the sample players (Tape, Deck,
 // DoubleDecker): K6 loop position, K7 loop length, K8 filter. Resonance is a
 // Setup row (still a matrix row, unassigned, for anyone who wants it on a
 // knob or a jack); K5 is free.
 static const int8_t trk_mtx_defaults[TRKM_N] = {
-    /* LPOS */ 5, /* FILT */ 7, /* LLEN */ 6, /* RESO */ -1
+    /* LPOS */ 5, /* FILT */ 7, /* LLEN */ 6, /* RESO */ -1, /* SPEED */ 4
 };
 
 static esp_err_t tracker_start(void)
@@ -665,6 +723,17 @@ static esp_err_t tracker_start(void)
     memset(&trk, 0, sizeof(trk));
     trk.ring = heap_caps_malloc((size_t)TRK_RING_FRAMES * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM);
     if (!trk.ring) { ESP_LOGE(TAG, "PSRAM ring alloc failed"); return ESP_ERR_NO_MEM; }
+    {   // the screen's tables, one PSRAM block (none: the screen shows the map without shades and no scroll)
+        uint8_t *b = heap_caps_malloc(256 * 4 + TRK_HIST * sizeof(struct trk_hist) + 256 * 2 + TRK_MAX_ORDERS + TRK_VIS_BYTES, MALLOC_CAP_SPIRAM);
+        if (b) {
+            trk.vis_off = (uint32_t *)b; b += 256 * 4;
+            trk.hist = (struct trk_hist *)b; b += TRK_HIST * sizeof(struct trk_hist);
+            trk.vis_rows = (uint16_t *)b; b += 256 * 2;
+            trk.order_pat = b; b += TRK_MAX_ORDERS;
+            trk.vis = b;
+            memset(trk.order_pat, 0, TRK_MAX_ORDERS);
+        }
+    }
     // ensure the module folder exists (harmless if already there); uploads and
     // the browser both live under it
     sd_lock_take();
@@ -679,6 +748,8 @@ static esp_err_t tracker_start(void)
     cvmtx_init(&trk.mtx, trk_mtx_labels, TRKM_N, trk_mtx_defaults);
     cvmtx_set_takeover(&trk.mtx, TRKM_FILT, CVM_TK_CATCH);   // was TRK_PASSTOL
     cvmtx_set_takeover(&trk.mtx, TRKM_RESO, CVM_TK_CATCH);
+    cvmtx_set_takeover(&trk.mtx, TRKM_SPEED, CVM_TK_CATCH);
+    trk.speed_cv = 2048; trk.speed_mult = 1.0f;
     trk.mtx.nodirty = (uint16_t)(1u << TRKM_LPOS);   // window moves are performance
     strlcpy(trk.file, keep_file, sizeof(trk.file));
     trk.tf_cur = 1.0f;
@@ -720,6 +791,8 @@ static void tracker_stop(void)
     if (!worker_stop(&s_rd, 3000)) { ESP_LOGE(TAG, "render task did not stop; leaking ring"); return; }
     free(trk.ring);
     trk.ring = NULL;
+    trk.vis_ch = 0; trk.hist_n = 0;
+    { void *b = trk.vis_off; trk.vis = NULL; trk.order_pat = NULL; trk.vis_rows = NULL; trk.hist = NULL; trk.vis_off = NULL; free(b); }
 }
 
 static void tracker_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_BLOCK],
@@ -748,6 +821,7 @@ static void tracker_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE
     if (e1 == TG_REL_SHORT) trk.playing = !trk.playing;
     else if (e1 == TG_REL_LONG) trk.restart_req = true;
     if (e2 == TG_PRESS || e2 == TG_REL_LONG) trk.loop_toggle_req = true;
+    trk.tr_held = (uint8_t)((tg1.held > 6600 ? 1 : 0) | (tg2.held > 6600 ? 2 : 0));
 
     // loop window from CV: CV7 (idx 6) = length selector, CV6 (idx 5) = position.
     // Deadband the raw CVs so ADC noise can't jitter length/position — otherwise
@@ -851,6 +925,19 @@ static void tracker_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE
     cvmtx_set_base(&trk.mtx, TRKM_RESO, (float)trk.flt_res_cv / 4095.0f);
     if (cvmtx_abs(&trk.mtx, TRKM_FILT, &kk)) trk.filt_cv    = (int)(kk * 4095.0f);
     if (cvmtx_abs(&trk.mtx, TRKM_RESO, &kk)) trk.flt_res_cv = (int)(kk * 4095.0f);
+    cvmtx_set_base(&trk.mtx, TRKM_SPEED, (float)trk.speed_cv / 4095.0f);
+    if (cvmtx_abs(&trk.mtx, TRKM_SPEED, &kk)) trk.speed_cv = (int)(kk * 4095.0f);
+    {   // the Deck's curve: snapped while a clock is followed (hysteresis, a knob on a boundary must not flap)
+        const int pc = trk.speed_cv;
+        float m = trk.speed_mult;
+        if (trk.sync && clock_core()->clk.locked) {
+            if (m != 0.5f && m != 2.0f) m = 1.0f;
+            if (pc < 964) m = 0.5f; else if (pc > 3132) m = 2.0f; else if (pc > 1084 && pc < 3012) m = 1.0f;
+        } else if (pc >= 1843 && pc <= 2253) m = 1.0f;
+        else if (pc > 2253) m = 1.0f + (float)(pc - 2253) / 1842.0f;
+        else m = 0.5f + (float)pc / 1843.0f * 0.5f;
+        trk.speed_mult = m;
+    }
     {
         int fcv = trk.filt_cv;
         int mode = 0;

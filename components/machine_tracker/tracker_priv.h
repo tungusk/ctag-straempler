@@ -11,7 +11,7 @@
 // released they were the DJ filter and its resonance. Demultiplexed now, one
 // job per knob. The filter's takeover is CATCH (was TRK_PASSTOL) — it must not
 // jump, which is the whole reason the widget grew a second takeover style.
-enum { TRKM_LPOS = 0, TRKM_FILT, TRKM_LLEN, TRKM_RESO, TRKM_N };
+enum { TRKM_LPOS = 0, TRKM_FILT, TRKM_LLEN, TRKM_RESO, TRKM_SPEED, TRKM_N };   // (new ones at the END: saved maps are by index)
 extern const char *const trk_mtx_labels[TRKM_N];
 
 // Tracker — a multi-format module player (MOD/XM/IT/S3M/669/… via libxmp).
@@ -38,6 +38,9 @@ extern const char *const trk_mtx_labels[TRKM_N];
 #define TRK_MAX_NAMES    48                   // captured sample/instrument names
 #define TRK_NM_LEN       24                   // per name (libxmp gives up to 31)
 #define TRK_MAX_ORDERS   256                  // order-list map for cross-pattern loop
+#define TRK_VIS_BYTES     (128 * 1024)         // the screen's cell table (PSRAM)
+#define TRK_VIS_CH       32                   // channels the screen shows at most
+#define TRK_HIST         64
 
 enum { TRK_EMPTY = 0, TRK_LOADING, TRK_READY, TRK_FAIL };
 
@@ -142,6 +145,30 @@ typedef struct {
     float flt_f, flt_q;
     svf_t flt_l, flt_r;
 
+    // --- THE SCREEN'S VIEW OF THE SCORE (12-21: song map, block scroll, channel meters) ---
+    // order_pat: the pattern each order plays (the map's colours). vis: one byte a cell, built at load, PSRAM,
+    // allocated once at start: 0 = nothing, else (volume quarter << 6) | (instrument % 63 + 1) where a note
+    // starts. vis_off[pat] is that pattern's first cell (0xFFFFFFFF = did not fit), rows x vis_ch cells each.
+    // ALL OF IT LIVES IN PSRAM, one block carved up at start (any pointer may be NULL: no table, plain screen).
+    // As plain members these 2.3 KB of internal RAM were enough that the render task's stack no longer fit on
+    // the unit ("no RAM for render", 12-21).
+    uint8_t  *order_pat;           // [TRK_MAX_ORDERS]
+    uint8_t  *vis;                 // [TRK_VIS_BYTES]
+    uint32_t *vis_off;             // [256]
+    uint16_t *vis_rows;            // [256]
+    volatile int vis_ch;           // channels in the table (0 = no table)
+    // WHAT IS SOUNDING: the renderer runs up to half a second ahead of the cursor, so cur_pos / cur_row are
+    // the future. It logs each new row with the ring frame it starts at; the screen takes the newest one the
+    // cursor has passed (trk_vis_now).
+    struct trk_hist { uint32_t w; uint16_t pos, row; } *hist;    // [TRK_HIST]
+    volatile uint32_t hist_n;      // entries logged so far (index = n % TRK_HIST)
+    // SPEED on K5 (Arlo 12-21: "we need a 4th knob function for tracker too"; K5 = how it plays, as on Tape and
+    // the Deck). Following a locked clock it snaps: half / straight / double. Free, it is continuous, 0.5 .. 2
+    // with a flat spot at noon. The knob CATCHES (starts at noon whatever the knob says). Not saved.
+    volatile int   speed_cv;       // 0..4095, 2048 = straight
+    volatile float speed_mult;     // what the renderer plays at, x the module's (or the clock's) tempo
+    volatile uint8_t tr_held;      // bit 0 / 1: TR1 / TR2 held long enough that letting go is the long action
+
     float out_gain;                // declick ramp (0..1)
     volatile uint32_t dbg_starve;  // blocks muted mid-play: render fell behind
 } trk_state_t;
@@ -157,3 +184,4 @@ extern trk_state_t trk;
 int  tracker_list_modules(char (**out)[TRK_NAME_LEN]);   // browser list
 void tracker_request_load(const char *name);
 void tracker_toggle_play(void);
+bool trk_vis_now(int *order, int *row);       // the row that is SOUNDING (false: nothing logged yet)
