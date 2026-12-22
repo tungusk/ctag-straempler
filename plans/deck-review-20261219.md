@@ -134,6 +134,11 @@ track; its old CV map does not (different slots), so the knob defaults apply.
   late (64 beats, sd 0.09 ms), matching the output buffer's growth from 2.9 to 8.7 ms on 07-27. Lead raised to
   12.7 ms; re-measured -0.3 ms (64 beats, sd 0.24 ms). The Scarlett's output knob must be at full for CV8 to see
   the clock (the input needs a 900-count step; at 75 % it gets about 800).
+- **Loop release, measured on the unit 12-21.** Loop on and looping: within 0.35 ms of the clock. After a release
+  the beats were 5 to 10 ms early for about a bar (the simulator's card read is instant, so it never showed): the
+  lock loop kept integrating while the cursor stood still during the catch-up seek. It now idles during a seek;
+  re-measured within 0.5 ms from the first beat after the release. The beat that falls inside the release's
+  duck can lose its attack; that is the duck, not timing.
 
 **Bugs**: D2 fixed (scrub reads the position first). D3 fixed (a refill in flight no longer unmutes a waiting seek).
 D4, D12, D13 do not exist in this engine. X1 fixed (remap under the reader's commit lock). X2 fixed. X3 / D6 fixed

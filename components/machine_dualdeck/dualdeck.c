@@ -1010,6 +1010,11 @@ static float deck_rate(dd_deck_t *v)
     if (dd_lock_err(v, m, &e, &pf, &ppb)) {
         float base = (float)(beat * (double)m / (double)ppb) / pf;   // track frames per clock frame
         float err = (float)e * ppb;                  // in PULSES: the loop's own unit
+        // A SEEK IN FLIGHT (loop release, scrub): the cursor stands still while the card is read, so the
+        // error only measures the wait. Fed to the loop it wound the integrator up (measured on the unit
+        // 12-21: beats 5 to 10 ms early for a bar after a release). The snap puts the cursor on the beat
+        // when the ring is back; until then there is nothing to correct.
+        if (v->loading || v->seek_req) { err = 0.0f; v->phase_int = 0; }
         // far off (a scrub, a tempo jump): pull in at a fixed bend rather than
         // one that grows with the distance — at most 8 % + the integrator
         float ec = err > 1.0f ? 1.0f : (err < -1.0f ? -1.0f : err);
