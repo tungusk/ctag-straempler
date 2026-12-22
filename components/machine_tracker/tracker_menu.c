@@ -394,6 +394,7 @@ static void draw_mid(bool force){
     if (mode) draw_body(force); else draw_scroll(force);
 }
 
+static const char *s_mlabel_short(int d){ static const char *n[TRKM_N] = {"LoopPos","Filter","LoopLen","Reso","Speed","Chan"}; return n[d]; }
 // K5..K8 by what the CV matrix gives them (defaults: K6 window, K7 length, K8 filter)
 static void draw_knobs(void){
     kstrip_cell_t c[KSTRIP_N];
@@ -435,6 +436,22 @@ static void draw_knobs(void){
         }
     }
     kstrip_draw(&s_ks, STRIP_Y, c, (color_t){40, 200, 90});
+    {   // MOCK: the CV row. CV1 = the play-over voice's pitch, CV4 = the clock when it is the source, the rest bare
+        kstrip_cv_t v[KSTRIP_N]; memset(v, 0, sizeof(v));
+        for (int k = 0; k < KSTRIP_N; k++){
+            const int mv = ((int)cv[k] - 877) * 100 / 588;            // hundredths of a volt above the jack's idle
+            v[k].v01 = (float)(cv[k] >> 5) / 127.0f;
+            snprintf(v[k].val, sizeof(v[k].val), "%s%d.%dV", mv < 0 ? "-" : "+", abs(mv) / 100, abs(mv) % 100 / 10);
+            for (int d = 0; d < TRKM_N; d++) if (cvmtx_src(&trk.mtx, d) == k) snprintf(v[k].label, sizeof(v[k].label), "%.7s", s_mlabel_short(d));
+        }
+        if (trk.ov_chan >= 0){
+            int semis = ((int)cv[0] - 877 + 24) / 49; if (semis < 0) semis = 0; if (semis > 60) semis = 60;
+            snprintf(v[0].label, sizeof(v[0].label), "Pitch"); snprintf(v[0].val, sizeof(v[0].val), "+%d", semis);
+            v[0].v01 = (float)semis / 60.0f;
+        }
+        if (clk == 3){ snprintf(v[3].label, sizeof(v[3].label), "Clock"); snprintf(v[3].val, sizeof(v[3].val), "%d", (int)(clock_core()->clk.bpm + 0.5f)); }
+        kstrip_draw_cv(&s_ks, STRIP_Y, v, (color_t){40, 200, 90});
+    }
     _bg = TFT_BLACK;
 }
 
@@ -478,7 +495,7 @@ static void live_full_redraw(void){
     s_type[0] = 0; s_stat[0] = 0; draw_info();
     draw_map(true);
     s_mid_mode = -1; s_vis_step = -2; draw_mid(true);
-    kstrip_reset(&s_ks); draw_knobs();
+    kstrip_reset(&s_ks); kstrip_two_rows(&s_ks, true); draw_knobs();
     btn_line(true);
     s_skip_clear = false;
 }
