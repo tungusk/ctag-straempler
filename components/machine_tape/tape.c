@@ -623,6 +623,7 @@ static void tp_meter(const int32_t *in, int frames)
     const bool st = tp_st();
     for (int f = 0; f < frames; f++) {
         int32_t l = (int16_t)(in[f * 2] >> 16), r = (int16_t)(in[f * 2 + 1] >> 16);
+        scope_put(&tp.scope, (int16_t)((l + r) >> 1));          // the screen's input scope (menu/scope.h)
         if (!st) l = r = (l + r) >> 1;
         if (l < 0) l = -l;
         if (r < 0) r = -r;

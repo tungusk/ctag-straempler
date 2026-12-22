@@ -459,6 +459,8 @@ static void draw_crop_sel(void)
     }
 }
 
+static scope_view_t s_scope;
+static bool scope_up(void) { return tp.len == 0 && !tp.tr2_armed && tp.rec_dest != TPD_CARD && tp_ui_stopped(); }
 static void draw_wave(void)
 {
     int y0 = w_y(), h = w_h();
@@ -479,9 +481,10 @@ static void draw_wave(void)
             TFT_print("CARD RECORD - TR2 punches a long take", W_X + 16, y0 + h / 2 - TFT_getfontheight());
             TFT_print("straight to the card (no 30s limit)", W_X + 16, y0 + h / 2 + 2);
         } else {
-            _fg = (color_t){90, 90, 100};
-            TFT_print("TR2 records line-in  -  or select the", W_X + 16, y0 + h / 2 - TFT_getfontheight());
-            TFT_print("name up top to load a sample", W_X + 16, y0 + h / 2 + 2);
+            // THE INPUT, LIVE (Arlo 12-21: the scope's first job, "tape when stopped, showing input signal being
+            // live"): the empty strip is a scope on the line input; the fast tick sweeps it. The two lines of
+            // help that stood here are the button line's and the hint row's job now.
+            scope_reset(&s_scope);
         }
         s_last_ph = -1;
         s_wave_len = 0;
@@ -1037,6 +1040,13 @@ static int tape_main_handler(int it_id, int event, void *ev_data)
             tape_drop_adopt_kick();          // finish a crop once its file is closed
             tape_card_service();
             ui_fast_tick_request(40);        // this page animates: ~25 frames a second while it is up
+            {   // the input scope, while the tape is empty and stopped (blue: the stopped colour)
+                static bool s_scope_was;
+                const bool up = scope_up();
+                if (up && !s_scope_was) scope_reset(&s_scope);
+                s_scope_was = up;
+                if (up) scope_draw(&s_scope, &tp.scope, W_X, w_y(), W_W, w_h(), (color_t){70, 130, 210}, (color_t){40, 44, 58});
+            }
             wave_follow();
             unsigned hs = head_sig(), ps = pos_sig();
             if (hs != s_sig_head) {
