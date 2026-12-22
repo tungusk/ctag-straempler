@@ -6,7 +6,7 @@
 file(GLOB LIBXMP_SRCS "src/*.c" "src/loaders/*.c")
 
 idf_component_register(
-    SRCS ${LIBXMP_SRCS} "xmp_mem.c"
+    SRCS ${LIBXMP_SRCS} "xmp_mem.c" "xmp_peek.c"
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "src" "src/loaders")
 

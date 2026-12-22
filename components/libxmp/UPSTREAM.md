@@ -23,7 +23,8 @@ MOD/XM/IT/S3M/669/MTM/OKT/ULT/FAR/MED/DBM/AMF/PTM/… — everything in libxmp's
 
 - **None to upstream .c/.h** (clean vendor — refresh by re-copying `src/`,
   `src/loaders/` top level + `include/xmp.h`).
-- `CMakeLists.txt`, `xmp_mem.c`, `UPSTREAM.md`, `LICENSE` are ours.
+- `CMakeLists.txt`, `xmp_mem.c`, `xmp_peek.c` (reads the module's base sample rate for the Tracker's
+  play-over voice), `UPSTREAM.md`, `LICENSE` are ours.
 - Heap redirected to PSRAM-first via `-Dmalloc=…` defines → `xmp_mem.c`.
 
 ## Flash cost (measured 2026-07-08, -Os, IDF 4.3)

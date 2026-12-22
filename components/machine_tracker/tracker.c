@@ -104,23 +104,29 @@ void tracker_toggle_play(void)
 // ---- render task (sole libxmp caller) ---------------------------------------
 static xmp_context s_ctx;
 static bool s_have_module;
-#define TRK_OV_LEAD (TRK_CHUNK * 3)             // ~70 ms
+#define TRK_OV_LEAD (TRK_CHUNK * 2)             // ~46 ms
 static int16_t s_scratch[TRK_CHUNK * 2];   // internal RAM staging (libxmp -> ring)
 
 // ---- PLAY OVER: what the picked channel holds, for the audio task's voice (see tracker_priv.h) ----
 static struct xmp_module *s_mod;       // the loaded module (render task only)
 static int s_ov_key = -2, s_ov_smp = -1, s_ov_ch = -1, s_ov_muted = -1;
-static void ov_publish(const struct xmp_frame_info *fi)
+extern int xmp_peek_c4rate(xmp_context);           // components/libxmp/xmp_peek.c
+// the mute: the picked channel, while the voice sounds (libxmp applies it at the next tick's volume update,
+// and the note carries on underneath, so letting go brings the part back mid-note). Called just BEFORE a
+// chunk is rendered, so the newest state of the voice is in the very next audio.
+static void ov_mute(void)
 {
     const int ch = trk.ov_chan;
-    // the mute: the picked channel, while the voice sounds (libxmp applies it at the next tick's volume update,
-    // and the note carries on underneath, so letting go brings the part back mid-note)
     const int want = (ch >= 0 && trk.ov_sound) ? ch : -1;
     if (want != s_ov_muted) {
         if (s_ov_muted >= 0) xmp_channel_mute(s_ctx, s_ov_muted, 0);
         if (want >= 0) xmp_channel_mute(s_ctx, want, 1);
         s_ov_muted = want;
     }
+}
+static void ov_publish(const struct xmp_frame_info *fi)
+{
+    const int ch = trk.ov_chan;
     if (ch < 0 || !s_mod || ch >= s_mod->chn || ch >= XMP_MAX_CHANNELS) { trk.ov_ok = false; s_ov_key = -2; return; }
     const struct xmp_channel_info *ci = &fi->channel_info[ch];
     const int key = ci->note, smp = ci->sample, ins = ci->instrument;
@@ -137,7 +143,7 @@ static void ov_publish(const struct xmp_frame_info *fi)
     o->loop = (xs->flg & XMP_SAMPLE_LOOP) && xs->lpe > xs->lps + 2 && xs->lpe <= xs->len;
     o->lps = xs->lps; o->lpe = xs->lpe;
     const float semi = (float)(key - 60) + (sub ? (float)sub->xpo + (float)sub->fin / 128.0f : 0.0f);
-    o->step0 = 8363.0f / (float)TRK_RATE * powf(2.0f, semi / 12.0f);
+    o->step0 = (float)xmp_peek_c4rate(s_ctx) / (float)TRK_RATE * powf(2.0f, semi / 12.0f);
     o->vol = sub ? (float)sub->vol / 64.0f : 1.0f;
     if (o->vol > 1.0f) o->vol = 1.0f;
     trk.ov_cur ^= 1;
@@ -667,6 +673,7 @@ static void render_task(void *pv)
                 }
                 xmp_set_tempo_factor(s_ctx, trk.tf_cur);
 
+                ov_mute();
                 int r = xmp_play_buffer(s_ctx, s_scratch, TRK_CHUNK * 4, trk.loop ? 0 : 1);
                 if (r < 0) trk.playing = false;       // module ended (loop off)
                 else       ring_write(s_scratch, TRK_CHUNK);
