@@ -153,7 +153,9 @@ static void draw_big_bpm(void){
 // =====================================================================
 #define V_TB_X   8
 #define V_TB_W   (_width - 16)
-#define V_TB_H   (dd.ndecks == 1 ? 56 : 36)   // one deck has the room for a taller bar
+#define V_TB_H   (dd.ndecks == 1 ? 68 : 36)   // one deck has the room for a taller bar
+#define V_LAG_Y  (V_BAR_A + V_TB_H + 5)  // one deck: the sync-lag meter under the bar
+#define V_LAG_H  7
 #define V_TB_BW  3                       // fat state border (deck idiom)
 #define V_NAME_H 30                      // the big track-name row (DEJAVU24)
 #define V_A_NAME 34
@@ -553,6 +555,42 @@ static void draw_knobs(void){
 // waiting for the bar, playing, refusing. What a HOLD does shows only while the
 // button is down. With a knob strip the line sits big in the gap above it; the
 // stacked two-deck layout has no strip and keeps a small line on the last rows.
+// SYNC LAG (Arlo 12-21: "some other scope we can put there like a sync lag meter"). One deck only: a hairline
+// under the bar, centre = on the clock, ticks every 5 ms out to +-15; the marker is where the deck's beat sits
+// against the clock right now (right = late). Green inside 2 ms, amber outside. Blank when nothing is followed.
+static int s_lag_x = -2;
+static void lag_meter(bool force){
+    if (dd.ndecks != 1 || dd.layout != DD_LAY_V) return;
+    dd_deck_t *v = &dd.d[0];
+    const clockin_t *c = clock_core();
+    const bool on = dd.sync && v->playing && c->clk.locked && clock_core_src() != CLK_SRC_OFF;
+    const int x0 = V_TB_X + V_TB_BW, w = V_TB_W - 2 * V_TB_BW, cx = x0 + w / 2, y = V_LAG_Y;
+    static float sm;
+    int x = -1;
+    float ms = 0.0f;
+    if (on){
+        ms = v->phase_err * (float)c->clk.period * (1000.0f / 44100.0f);   // phase_err > 0 = the deck is behind
+        sm += 0.3f * (ms - sm);
+        float px = sm * ((float)(w / 2 - 3) / 15.0f);
+        if (px > (float)(w / 2 - 3)) px = (float)(w / 2 - 3); else if (px < -(float)(w / 2 - 3)) px = -(float)(w / 2 - 3);
+        x = cx + (int)(px < 0 ? px - 0.5f : px + 0.5f);
+    } else sm = 0.0f;
+    if (!force && x == s_lag_x) return;
+    TFT_fillRect(x0, y, w, V_LAG_H, (color_t){0, 0, 0});
+    if (on){
+        const color_t dim = {70, 76, 96};
+        TFT_fillRect(x0, y + V_LAG_H / 2, w, 1, dim);
+        for (int k = -3; k <= 3; k++){
+            const int tx = cx + k * (w / 2 - 3) / 3;
+            if (k == 0) TFT_fillRect(tx, y, 1, V_LAG_H, (color_t){150, 155, 172});
+            else TFT_fillRect(tx, y + 1, 1, V_LAG_H - 2, dim);
+        }
+        const float a = sm < 0 ? -sm : sm;
+        TFT_fillRect(x - 2, y, 5, V_LAG_H, a <= 2.0f ? BTNLINE_PLAY : BTNLINE_WAIT);
+    }
+    s_lag_x = x;
+}
+
 static void btn_line(bool force){
     int f = dd.focus & 1;
     dd_deck_t *v = &dd.d[f];
@@ -595,7 +633,7 @@ static void btn_line(bool force){
         return;
     }
     // centred between what is above (the one deck's bar, or the fader under the tiles) and the strip
-    const int top = dd.ndecks == 1 ? V_BAR_A + V_TB_H + V_TB_BW : H_XF_Y + XF_OVER + 2;
+    const int top = dd.ndecks == 1 ? V_LAG_Y + V_LAG_H : H_XF_Y + XF_OVER + 2;
     int y = top + (sy - top - 20) / 2;
     if (y < top + 1) y = top + 1;
     btnline_draw(y, sy, &l, force);
@@ -628,6 +666,7 @@ static void live_full_redraw(void){
     s_skip_clear = false;
     kstrip_reset(&s_ks);
     draw_knobs();
+    lag_meter(true);
     btn_line(true);
     _bg = TFT_BLACK;
 }
@@ -643,6 +682,7 @@ static void live_focus_redraw(void){
     }
     s_last_focus = dd.focus;
     draw_knobs();
+    lag_meter(false);
     btn_line(false);
 }
 
@@ -655,6 +695,7 @@ static void live_tick(void){
     s_last_focus = dd.focus;
     if (dd.ndecks == 2) draw_xfade(false);
     draw_knobs();
+    lag_meter(false);
     btn_line(false);
 }
 
