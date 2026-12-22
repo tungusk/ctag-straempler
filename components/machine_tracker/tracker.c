@@ -104,7 +104,45 @@ void tracker_toggle_play(void)
 // ---- render task (sole libxmp caller) ---------------------------------------
 static xmp_context s_ctx;
 static bool s_have_module;
+#define TRK_OV_LEAD (TRK_CHUNK * 3)             // ~70 ms
 static int16_t s_scratch[TRK_CHUNK * 2];   // internal RAM staging (libxmp -> ring)
+
+// ---- PLAY OVER: what the picked channel holds, for the audio task's voice (see tracker_priv.h) ----
+static struct xmp_module *s_mod;       // the loaded module (render task only)
+static int s_ov_key = -2, s_ov_smp = -1, s_ov_ch = -1, s_ov_muted = -1;
+static void ov_publish(const struct xmp_frame_info *fi)
+{
+    const int ch = trk.ov_chan;
+    // the mute: the picked channel, while the voice sounds (libxmp applies it at the next tick's volume update,
+    // and the note carries on underneath, so letting go brings the part back mid-note)
+    const int want = (ch >= 0 && trk.ov_sound) ? ch : -1;
+    if (want != s_ov_muted) {
+        if (s_ov_muted >= 0) xmp_channel_mute(s_ctx, s_ov_muted, 0);
+        if (want >= 0) xmp_channel_mute(s_ctx, want, 1);
+        s_ov_muted = want;
+    }
+    if (ch < 0 || !s_mod || ch >= s_mod->chn || ch >= XMP_MAX_CHANNELS) { trk.ov_ok = false; s_ov_key = -2; return; }
+    const struct xmp_channel_info *ci = &fi->channel_info[ch];
+    const int key = ci->note, smp = ci->sample, ins = ci->instrument;
+    if (key == s_ov_key && smp == s_ov_smp && ch == s_ov_ch) return;
+    s_ov_key = key; s_ov_smp = smp; s_ov_ch = ch;
+    if (key > 120 || smp >= s_mod->smp || ins >= s_mod->ins) return;       // nothing played here yet: keep the last
+    const struct xmp_sample *xs = &s_mod->xxs[smp];
+    if (!xs->data || xs->len < 16 || (xs->flg & (XMP_SAMPLE_SYNTH | XMP_SAMPLE_STEREO))) return;
+    const struct xmp_instrument *xi = &s_mod->xxi[ins];
+    const struct xmp_subinstrument *sub = NULL;
+    for (int k = 0; k < xi->nsm; k++) if (xi->sub[k].sid == smp) { sub = &xi->sub[k]; break; }
+    struct trk_ovs *o = &trk.ov_slot[trk.ov_cur ^ 1];
+    o->d = xs->data; o->len = xs->len; o->b16 = (xs->flg & XMP_SAMPLE_16BIT) != 0;
+    o->loop = (xs->flg & XMP_SAMPLE_LOOP) && xs->lpe > xs->lps + 2 && xs->lpe <= xs->len;
+    o->lps = xs->lps; o->lpe = xs->lpe;
+    const float semi = (float)(key - 60) + (sub ? (float)sub->xpo + (float)sub->fin / 128.0f : 0.0f);
+    o->step0 = 8363.0f / (float)TRK_RATE * powf(2.0f, semi / 12.0f);
+    o->vol = sub ? (float)sub->vol / 64.0f : 1.0f;
+    if (o->vol > 1.0f) o->vol = 1.0f;
+    trk.ov_cur ^= 1;
+    trk.ov_ok = true;
+}
 
 static void apply_sound_mode(void)
 {
@@ -186,7 +224,9 @@ static void *load_file_psram(const char *name, long *out_size)
 static void do_load(void)
 {
     trk.playing = false;
-    if (s_have_module) { xmp_end_player(s_ctx); xmp_release_module(s_ctx); s_have_module = false; }
+    // the audio task's play-over voice reads the module's sample memory: tell it to stop, and give it two ticks
+    trk.ov_ok = false; s_mod = NULL; s_ov_key = -2; s_ov_muted = -1;
+    if (s_have_module) { vTaskDelay(2); xmp_end_player(s_ctx); xmp_release_module(s_ctx); s_have_module = false; }
     trk.state = TRK_LOADING;
     trk.loading = true;
     s_logged_play = false;
@@ -208,6 +248,7 @@ static void do_load(void)
     if (mi.mod && mi.mod->name[0]) strlcpy(trk.title, mi.mod->name, sizeof(trk.title));
     else strlcpy(trk.title, trk.pending, sizeof(trk.title));
     strlcpy(trk.fmt, mi.mod ? mi.mod->type : "?", sizeof(trk.fmt));
+    s_mod = mi.mod;
     trk.channels = mi.mod ? mi.mod->chn : 0;
     trk.num_pat  = mi.mod ? mi.mod->len : 0;
     trk.mod_bpm  = mi.mod ? mi.mod->bpm : 0;
@@ -458,6 +499,8 @@ static void render_task(void *pv)
                                (trk.sync && clock_core()->clk.locked))
                                   ? (uint32_t)(TRK_RATE / 4)
                                   : (uint32_t)(TRK_RATE / 2);
+        // PLAY OVER: the mute of the picked channel is heard this much after the press
+        if (trk.ov_chan >= 0) fill_ahead = TRK_OV_LEAD;
         bool room = (trk.wpos - trk.rpos) < fill_ahead;
         if (trk.playing && trk.state == TRK_READY && s_have_module && room) {
             struct xmp_frame_info fi;
@@ -685,7 +728,8 @@ static void render_task(void *pv)
             trk.cur_pos = fi.pos; trk.cur_pat = fi.pattern; trk.cur_row = fi.row;
             trk.time_ms = fi.time; trk.total_ms = fi.total_time; trk.cur_bpm = fi.bpm;
             trk.ph_row = fi.row; trk.ph_frame = fi.frame; trk.ph_speed = fi.speed;
-            if (trk.wpos - trk.rpos >= TRK_LOW_WATER) trk.loading = false;
+            ov_publish(&fi);
+            if (trk.wpos - trk.rpos >= (trk.ov_chan >= 0 ? TRK_OV_LEAD / 2 : TRK_LOW_WATER)) trk.loading = false;
             if (!s_logged_play) {                 // one-shot: stack after first mix
                 s_logged_play = true;
                 ESP_LOGI(TAG, "first play fill; render stack low-water=%u B",
@@ -696,6 +740,7 @@ static void render_task(void *pv)
         vTaskDelay(1);   // >=1 tick: pdMS_TO_TICKS(5)==0 at 100Hz = busy-spin
     }
 
+    trk.ov_ok = false; s_mod = NULL; vTaskDelay(2);
     if (s_have_module) { xmp_end_player(s_ctx); xmp_release_module(s_ctx); }
     xmp_free_context(s_ctx);
     worker_exit(&s_rd);
@@ -703,14 +748,14 @@ static void render_task(void *pv)
 
 // ---- lifecycle --------------------------------------------------------------
 const char *const trk_mtx_labels[TRKM_N] = {
-    "Loop Pos", "Filter", "Loop Len", "Reso", "Speed"
+    "Loop Pos", "Filter", "Loop Len", "Reso", "Speed", "Channel"
 };
 // TAPE'S ORDER (Arlo 12-19), shared by the sample players (Tape, Deck,
 // DoubleDecker): K6 loop position, K7 loop length, K8 filter. Resonance is a
 // Setup row (still a matrix row, unassigned, for anyone who wants it on a
 // knob or a jack); K5 is free.
 static const int8_t trk_mtx_defaults[TRKM_N] = {
-    /* LPOS */ 5, /* FILT */ 7, /* LLEN */ 6, /* RESO */ -1, /* SPEED */ 4
+    /* LPOS */ 5, /* FILT */ 7, /* LLEN */ 6, /* RESO */ -1, /* SPEED */ -1, /* CHAN */ 4      // (K5 was Speed for a day, 12-21)
 };
 
 static esp_err_t tracker_start(void)
@@ -820,10 +865,12 @@ static void tracker_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE
     const int nfr = MACHINE_BLOCK / 2;
     tg_event_t e1 = trig_gate_step_ex(&tg1, !(io->trig_level & 1), io->trig_rising & 1, nfr);
     tg_event_t e2 = trig_gate_step_ex(&tg2, !(io->trig_level & 2), io->trig_rising & 2, nfr);
+    const int oc = trk.ov_chan;
+    if (oc >= 0) e1 = TG_NONE;                       // PLAY OVER: TR1 is the trigger (the encoder press plays / stops)
     if (e1 == TG_REL_SHORT) trk.playing = !trk.playing;
     else if (e1 == TG_REL_LONG) trk.restart_req = true;
     if (e2 == TG_PRESS || e2 == TG_REL_LONG) trk.loop_toggle_req = true;
-    trk.tr_held = (uint8_t)((tg1.held > 6600 ? 1 : 0) | (tg2.held > 6600 ? 2 : 0));
+    trk.tr_held = (uint8_t)((tg1.held > 6600 && oc < 0 ? 1 : 0) | (tg2.held > 6600 ? 2 : 0));
 
     // loop window from CV: CV7 (idx 6) = length selector, CV6 (idx 5) = position.
     // Deadband the raw CVs so ADC noise can't jitter length/position — otherwise
@@ -927,6 +974,18 @@ static void tracker_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE
     cvmtx_set_base(&trk.mtx, TRKM_RESO, (float)trk.flt_res_cv / 4095.0f);
     if (cvmtx_abs(&trk.mtx, TRKM_FILT, &kk)) trk.filt_cv    = (int)(kk * 4095.0f);
     if (cvmtx_abs(&trk.mtx, TRKM_RESO, &kk)) trk.flt_res_cv = (int)(kk * 4095.0f);
+    {   // K5: the channel to play over. Fully left = off, then the channels left to right; a slot is held until
+        // the knob is well into the next (a knob on a boundary must not flap)
+        const int nch = trk.channels > TRK_VIS_CH ? TRK_VIS_CH : trk.channels;
+        int c = trk.ov_chan;
+        if (cvmtx_abs(&trk.mtx, TRKM_CHAN, &kk) && nch > 0) {
+            const float p = kk * (float)(nch + 1);
+            if (fabsf(p - ((float)c + 1.5f)) > 0.7f) c = (int)p - 1;
+            if (c >= nch) c = nch - 1;
+        } else if (cvmtx_src(&trk.mtx, TRKM_CHAN) < 0 || nch < 1) c = -1;
+        if (c >= nch) c = -1;
+        trk.ov_chan = c;
+    }
     cvmtx_set_base(&trk.mtx, TRKM_SPEED, (float)trk.speed_cv / 4095.0f);
     if (cvmtx_abs(&trk.mtx, TRKM_SPEED, &kk)) trk.speed_cv = (int)(kk * 4095.0f);
     {   // the Deck's curve: snapped while a clock is followed (hysteresis, a knob on a boundary must not flap)
@@ -1015,6 +1074,52 @@ static void tracker_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE
     }
     if (starved) trk.dbg_starve++;
 
+    {   // THE PLAY-OVER VOICE. Mono, linear interpolation, the sample's own forward loop. A sample with a loop
+        // sounds while the gate is held; one without plays out (a trigger pulse must not cut a drum short).
+        static struct { struct trk_ovs s; bool on, rel; uint32_t ip; float fr, env; } ov;
+        const bool gate = !(io->trig_level & 1);
+        if (!trk.ov_ok || trk.ov_chan < 0) ov.on = false;          // the module is going away, or K5 let go
+        else if (io->trig_rising & 1) {
+            ov.s = trk.ov_slot[trk.ov_cur];
+            ov.on = true; ov.rel = false; ov.ip = 0; ov.fr = 0.0f; ov.env = 0.0f;
+        }
+        if (ov.on) {
+            int semis = (s_cvm[0] - 877 + 24) / 49;                // CV1, 1 V/oct above the jack's idle (Synth's scale)
+            if (semis < 0) semis = 0;
+            if (semis > 60) semis = 60;
+            float step = ov.s.step0 * powf(2.0f, (float)semis / 12.0f);
+            if (step > 16.0f) step = 16.0f;
+            if (ov.s.loop && !gate) ov.rel = true;
+            const float g = ov.s.vol * 0.3f;
+            for (int fno = 0; fno < frames && ov.on; fno++) {
+                const uint32_t i0 = ov.ip;
+                uint32_t i1 = i0 + 1;
+                if (ov.s.loop && i1 >= (uint32_t)ov.s.lpe) i1 = (uint32_t)ov.s.lps;
+                if (i1 >= (uint32_t)ov.s.len) i1 = i0;
+                float a, b;
+                if (ov.s.b16) { a = (float)((const int16_t *)ov.s.d)[i0]; b = (float)((const int16_t *)ov.s.d)[i1]; }
+                else { a = (float)((int)(int8_t)ov.s.d[i0] << 8); b = (float)((int)(int8_t)ov.s.d[i1] << 8); }
+                if (ov.rel) { ov.env -= 1.0f / 400.0f; if (ov.env <= 0.0f) { ov.on = false; break; } }
+                else if (ov.env < 1.0f) ov.env += 1.0f / 48.0f;
+                float tail = 1.0f;                                 // a one-shot's last frames, faded
+                if (!ov.s.loop && (uint32_t)ov.s.len - i0 < 64) tail = (float)((uint32_t)ov.s.len - i0) / 64.0f;
+                const int32_t v = (int32_t)((a + (b - a) * ov.fr) * g * ov.env * tail);
+                for (int c = 0; c < 2; c++) {
+                    int32_t x = (out[fno * 2 + c] >> 16) + v;
+                    if (x > 32767) x = 32767;
+                    if (x < -32768) x = -32768;
+                    out[fno * 2 + c] = x << 16;
+                }
+                ov.fr += step;
+                const uint32_t adv = (uint32_t)ov.fr;
+                ov.fr -= (float)adv; ov.ip += adv;
+                if (ov.s.loop) { if (ov.ip >= (uint32_t)ov.s.lpe) ov.ip = (uint32_t)ov.s.lps + (ov.ip - (uint32_t)ov.s.lpe) % (uint32_t)(ov.s.lpe - ov.s.lps); }
+                else if (ov.ip + 1 >= (uint32_t)ov.s.len) ov.on = false;
+            }
+        }
+        trk.ov_sound = ov.on;
+    }
+
     // CV clock conditioning: the shared front-end (clockin_t) — floor-tracked
     // Schmitt + ppb-scaled gates; drops the lock for a clean relock when the
     // ppb setting actually changes
@@ -1058,6 +1163,8 @@ static void tracker_preset_load(const cJSON *node)
     j = cJSON_GetObjectItemCaseSensitive(node, "cvv");
     if (j && cJSON_IsNumber(j) && j->valueint >= 2) {
         cvmtx_load(&trk.mtx, node);
+        // a map saved while K5 was Speed: the channel pick takes the knob, Speed stays a matrix row
+        if (trk.mtx.src[TRKM_CHAN] >= 0 && trk.mtx.src[TRKM_CHAN] == trk.mtx.src[TRKM_SPEED]) trk.mtx.src[TRKM_SPEED] = -1;
         cvmtx_rearm(&trk.mtx);     // knobs recapture against the loaded values
     }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "res")) && cJSON_IsNumber(j)) {

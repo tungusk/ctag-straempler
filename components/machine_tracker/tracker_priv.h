@@ -11,7 +11,7 @@
 // released they were the DJ filter and its resonance. Demultiplexed now, one
 // job per knob. The filter's takeover is CATCH (was TRK_PASSTOL) — it must not
 // jump, which is the whole reason the widget grew a second takeover style.
-enum { TRKM_LPOS = 0, TRKM_FILT, TRKM_LLEN, TRKM_RESO, TRKM_SPEED, TRKM_N };   // (new ones at the END: saved maps are by index)
+enum { TRKM_LPOS = 0, TRKM_FILT, TRKM_LLEN, TRKM_RESO, TRKM_SPEED, TRKM_CHAN, TRKM_N };   // (new ones at the END: saved maps are by index)
 extern const char *const trk_mtx_labels[TRKM_N];
 
 // Tracker — a multi-format module player (MOD/XM/IT/S3M/669/… via libxmp).
@@ -169,6 +169,20 @@ typedef struct {
     volatile int   speed_cv;       // 0..4095, 2048 = straight
     volatile float speed_mult;     // what the renderer plays at, x the module's (or the clock's) tempo
     volatile uint8_t tr_held;      // bit 0 / 1: TR1 / TR2 held long enough that letting go is the long action
+
+    // PLAY OVER (Arlo 12-21: "an additional sampler track that can play a track's sample by cv, tr1"; "tr1 to
+    // become the trigger, possibly k5 would be the channel select"; "it should also effectively mute the selected
+    // channel when being played over"; the mute follows the GATE). K5 picks a channel (fully left = off). While
+    // one is picked TR1 is the trigger: it plays the sample that channel last played, at the note it last played
+    // plus CV1 (1 V/oct above the jack's idle), in a voice of the audio task's own, so there is no delay. The
+    // renderer mutes that channel in the song for as long as the voice sounds, and runs only ~70 ms ahead of the
+    // cursor while a channel is picked so the mute lands near the press. Play / stop moves to the encoder press.
+    // The renderer publishes what the channel holds in ov_slot[ov_cur] (written in the OTHER slot, then flipped).
+    volatile int  ov_chan;         // -1 = off (audio task writes)
+    volatile bool ov_sound;        // the voice is sounding (audio task writes; the renderer mutes on it)
+    volatile bool ov_ok;           // ov_slot[ov_cur] is playable (renderer writes; false = the voice must stop)
+    volatile int  ov_cur;
+    struct trk_ovs { const uint8_t *d; int len, lps, lpe; bool b16, loop; float step0, vol; } ov_slot[2];
 
     float out_gain;                // declick ramp (0..1)
     volatile uint32_t dbg_starve;  // blocks muted mid-play: render fell behind

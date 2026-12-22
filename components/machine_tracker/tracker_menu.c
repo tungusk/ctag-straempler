@@ -56,10 +56,11 @@ static void refresh_mods(void){
 #define VIS_X    8
 #define VIS_W    (_width - 16)
 #define VIS_Y    87
-#define VIS_H    80           // eight rows of note names, or twenty of plain blocks
-#define VIS_MAXR 20
+#define VIS_H    88           // eight rows of note names, or twenty-two of plain blocks
+#define VIS_MAXR 22
 #define MET_Y    (VIS_Y + VIS_H + 2)
-#define MET_H    8
+#define MET_H    3            // (the channel meters stood here; Arlo 12-21: "do hide the level meters". Now: the
+                              //  mark under the channel K5 picked to play over)
 #define BODY_Y   VIS_Y       // the sample-name panel (Info Text): in place of the scroll and the meters
 #define BODY_BOT (MET_Y + MET_H)
 #define STRIP_Y  (_height - KSTRIP_H)
@@ -172,10 +173,9 @@ static void draw_map(bool force){
 
 // ---- THE BLOCK SCROLL and THE METERS. Fifteen rows, the sounding one in the middle on a grey band; a cell is a
 // note starting on that channel, its colour the instrument, its brightness the volume. The rows a loop holds are tinted. A meter jumps when its channel starts a note.
-static int s_vis_step = -2, s_met_step = -2;
+static int s_vis_step = -2;
 static uint8_t s_vis_wait;
 static uint32_t s_vis_line[VIS_MAXR];       // what each line shows now (a hash): a line that would look the same is not redrawn
-static uint8_t s_lv[TRK_VIS_CH], s_lv_drawn[TRK_VIS_CH], s_lv_ins[TRK_VIS_CH];
 static const uint8_t *vis_cells(int st, int *row){
     if (st < 0 || (uint32_t)st >= trk.total_steps || !trk.vis || !trk.vis_ch || !trk.order_pat) return NULL;
     const int o = order_of((uint32_t)st), r = st - (int)trk.order_step0[o], p = trk.order_pat[o];
@@ -192,34 +192,14 @@ static void draw_scroll(bool force){
     }
     const int cw = VIS_W / nch, w = cw > 2 ? cw - 1 : cw;
     if (s_vis_step < 0) force = true;                   // the first look at a module: everything, meters' floor too
-    // the meters: every row passed since the last look starts its notes
-    if (st != s_met_step && trk.playing){
-        int d = st - s_met_step;
-        if (force || d < 1 || d > 8) d = 1;
-        for (int k = d - 1; k >= 0; k--){
-            int r; const uint8_t *c = vis_cells(st - k, &r);
-            if (c) for (int i = 0; i < nch; i++) if (c[i * 2 + 1]) { s_lv[i] = (uint8_t)(2 + (c[i * 2 + 1] >> 6) * 2); s_lv_ins[i] = c[i * 2 + 1] & 63; }
+    {   // the channel K5 picked to play over: a mark under its column, green while the voice sounds
+        static int s_ovm = -3;
+        const int oc = trk.ov_chan, sig = oc < 0 ? -1 : oc * 2 + (trk.ov_sound ? 1 : 0);
+        if (force || sig != s_ovm){
+            TFT_fillRect(VIS_X, MET_Y, VIS_W, MET_H, TFT_BLACK);
+            if (oc >= 0 && oc < nch) TFT_fillRect(VIS_X + oc * cw, MET_Y, w, MET_H, (sig & 1) ? (color_t){70, 215, 115} : (color_t){200, 204, 216});
+            s_ovm = sig;
         }
-    }
-    // (one rectangle a change, and the fall is every other tick: on the unit a rectangle costs about as much as
-    //  the pixels of a whole meter, and eleven channels falling every tick was most of a 17 ms tick, 12-21)
-    s_met_step = st;
-    static uint8_t s_fall;
-    s_fall ^= 1;
-    for (int i = 0; i < nch; i++){
-        const int x = VIS_X + i * cw, h = s_lv[i], was = force ? 255 : s_lv_drawn[i];
-        if (h != was){
-            const color_t col = hue_col(45 + s_lv_ins[i] * 47 % 260, 150);
-            if (was == 255 || was == 0 || h == 0){                 // everything: the floor line shows where the channels are
-                TFT_fillRect(x, MET_Y, w, MET_H, TFT_BLACK);
-                if (h) TFT_fillRect(x, MET_Y + MET_H - h, w, h, col);
-                else TFT_fillRect(x, MET_Y + MET_H - 1, w, 1, (color_t){40, 44, 58});
-            }
-            else if (h > was) TFT_fillRect(x, MET_Y + MET_H - h, w, h - was, col);
-            else TFT_fillRect(x, MET_Y + MET_H - was, w, was - h, TFT_BLACK);
-            s_lv_drawn[i] = (uint8_t)h;
-        }
-        if (s_lv[i] && s_fall) s_lv[i] = s_lv[i] > 2 ? s_lv[i] - 2 : 0;
     }
     // THE LINES MOVE AT MOST EVERY THIRD TICK (about eight times a second). A fast IT module steps sixteen rows a
     // second; repainting fifteen busy lines for each cost 12 ms of every 50 on the unit, for a blur nobody reads.
@@ -425,7 +405,12 @@ static void draw_knobs(void){
         if (ch == clk) continue;                           // that knob is the clock input
         // (v01 in steps of 1/32: a raw knob's noise repainted the cell every other tick)
         c[k].knob01 = (float)cv[ch] / 4095.0f; c[k].v01 = (float)(cv[ch] >> 7) / 31.0f; c[k].live = true;
-        if (cvmtx_src(&trk.mtx, TRKM_SPEED) == ch){
+        if (cvmtx_src(&trk.mtx, TRKM_CHAN) == ch){
+            const int oc = trk.ov_chan, nch = trk.channels > TRK_VIS_CH ? TRK_VIS_CH : trk.channels;
+            snprintf(c[k].label, sizeof(c[k].label), "Chan");
+            if (oc < 0) snprintf(c[k].val, sizeof(c[k].val), "off"); else snprintf(c[k].val, sizeof(c[k].val), "%d", (oc + 1) % 100);
+            c[k].v01 = nch > 0 ? (float)(oc + 1) / (float)nch : 0.0f;
+        } else if (cvmtx_src(&trk.mtx, TRKM_SPEED) == ch){
             const float m = trk.speed_mult;
             snprintf(c[k].label, sizeof(c[k].label), "Speed");
             if (m == 0.5f || m == 1.0f || m == 2.0f) snprintf(c[k].val, sizeof(c[k].val), "%s", m == 0.5f ? "x0.5" : m == 2.0f ? "x2" : "x1");
@@ -461,6 +446,7 @@ static void btn_line(bool force){
     const uint8_t held = trk.tr_held;
     if (trk.state == TRK_LOADING)      { snprintf(a, sizeof(a), "LOADING"); ca = BTNLINE_WAIT; }
     else if (trk.state != TRK_READY)   { snprintf(a, sizeof(a), "NO MODULE"); }
+    else if (trk.ov_chan >= 0)         { snprintf(a, sizeof(a), "TRIG %d", (trk.ov_chan + 1) % 100); if (trk.ov_sound) ca = BTNLINE_PLAY; }
     else if (held & 1)                 { snprintf(a, sizeof(a), "let go: TOP"); ca = BTNLINE_WAIT; }
     else if (trk.playing)              { snprintf(a, sizeof(a), "STOP"); ca = BTNLINE_PLAY; }
     else                               { snprintf(a, sizeof(a), "PLAY"); }
@@ -491,7 +477,7 @@ static void live_full_redraw(void){
     s_title[0] = 0; draw_title();
     s_type[0] = 0; s_stat[0] = 0; draw_info();
     draw_map(true);
-    s_mid_mode = -1; s_vis_step = -2; memset(s_lv, 0, sizeof(s_lv)); draw_mid(true);
+    s_mid_mode = -1; s_vis_step = -2; draw_mid(true);
     kstrip_reset(&s_ks); draw_knobs();
     btn_line(true);
     s_skip_clear = false;
@@ -527,6 +513,8 @@ static int tracker_live_handler(int it_id, int event, void *ev_data){
             }
             break;
         case EV_SHORT_PRESS:
+            // playing over a channel, TR1 is the trigger and the press is play / stop (modules load from Setup)
+            if (trk.ov_chan >= 0 && trk.state == TRK_READY) { trk.playing = !trk.playing; break; }
             refresh_mods(); s_load_ret = M_TRACKER_LIVE;
             return M_TRACKER_LOAD;
         // MODAL encoder (house pattern, deck precedent): synced+locked =
