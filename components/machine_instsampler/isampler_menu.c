@@ -121,13 +121,20 @@ enum {
 #define KL_ENV_N 9                              // A D S R of the amp envelope, A D S R of envelope 2, its destination
 #define KL_LFO_N 5                              // sync, div/rate, shape, amt, dest
 static int  s_env_view = 0;                     // 0 = ADSR, 1 = LFO
-static int  kl_nparam(void) { return s_env_view ? KL_LFO_N : KL_ENV_N; }
+// ONE RUN of stops since 12-23 (Arlo): the envelopes' points, envelope 2's destination, then the LFO's five cells.
+// The strip shows whichever the encoder is in, so scrolling past envelope 2 brings the LFO up; there is no header
+// to press any more (KL_BOTTOM is skipped).
+static int  kl_nparam(void) { return KL_ENV_N + KL_LFO_N; }
 static int  kl_loops(void)  { return KL_PARAM0 + kl_nparam(); }
 static int  kl_loope(void)  { return kl_loops() + 1; }
-static int  klive_n(void)   { return kl_loope() + 1; }
+// the last stop is the TITLE (12-23, Arlo): the patch name at the top; press it for the patch list. Being last it
+// is also the one before the source, so one click back from the top of the page reaches it.
+static int  kl_title(void)  { return kl_loope() + 1; }
+static int  klive_n(void)   { return kl_title() + 1; }
+static bool s_patch_from_live;                  // the patch list was opened from the title: it returns to Live
 static inline bool kl_is_loop(int e) { return e == kl_loops() || e == kl_loope(); }
 // what the encoder steps over: the four dials (the knobs set them), and the loop edges of a patch with no sample
-static inline bool kl_skip(int e) { return (e >= 1 && e <= 4) || (inst.source != SRC_SAMPLE && kl_is_loop(e)); }
+static inline bool kl_skip(int e) { return (e >= 1 && e <= 4) || e == KL_BOTTOM || (inst.source != SRC_SAMPLE && kl_is_loop(e)); }
 static int  s_live_sel  = 0;      // focused element. The encoder SKIPS the four dials (elements 1..4) since 12-23:
                                   // they sit over their knobs now, and the knobs are how they are set (Arlo)
 static bool s_live_edit = false;  // false = browsing, true = editing the focus
@@ -214,7 +221,7 @@ static void draw_header(void)
     TFT_setFont(DEF_SMALL_FONT, NULL);
     _fg = (color_t){150, 155, 172}; TFT_print("Synth", 6, 2);
     TFT_setFont(DEJAVU24_FONT, NULL);          // (18 px until 12-23: Arlo, a little bigger; Tape's title size)
-    _fg = inst.patch[0] ? TFT_WHITE : (color_t){120, 124, 138};
+    _fg = s_live_sel == kl_title() ? (color_t){160, 240, 255} : inst.patch[0] ? TFT_WHITE : (color_t){120, 124, 138};
     TFT_print(inst.patch[0] ? inst.patch : "unsaved", 6, 12);
     TFT_setFont(DEFAULT_FONT, NULL);
     s_patch_shown = patch_hash();
@@ -590,7 +597,7 @@ static void draw_lfo(void)
 
     int cw = w / KL_LFO_N;
     for (int i = 0; i < KL_LFO_N; i++) {
-        int cx = x + i * cw + cw / 2, f = (s_live_sel == KL_PARAM0 + i);
+        int cx = x + i * cw + cw / 2, f = (s_live_sel == KL_PARAM0 + KL_ENV_N + i);
         _fg = f ? (color_t){130,130,140} : (color_t){80,80,90};
         TFT_setFont(DEF_SMALL_FONT, NULL);
         int lw = TFT_getStringWidth((char*)lab[i]);
@@ -613,6 +620,13 @@ static unsigned lfo_sig(void)
 // one entry point for the bottom strip, whichever view it is showing
 static void draw_bottom(void) { if (s_env_view) draw_lfo(); else draw_adsr(); }
 static unsigned bottom_sig(void) { return s_env_view ? lfo_sig() : adsr_sig(); }
+// the strip follows the encoder: in the LFO's cells it shows the LFO, in the envelopes' the envelopes; elsewhere it stays
+static void klive_follow_view(void)
+{
+    const int k = s_live_sel - KL_PARAM0;
+    const int want = (k >= KL_ENV_N && k < KL_ENV_N + KL_LFO_N) ? 1 : (k >= 0 && k < KL_ENV_N) ? 0 : s_env_view;
+    if (want != s_env_view) { s_env_view = want; draw_bottom(); s_sig_adsr = bottom_sig(); }
+}
 static unsigned wave_sig(void)
 {
     unsigned h = kl_z()->frames * 2654435761u;
@@ -665,7 +679,7 @@ static void klive_edit(int dir)
             // the bottom strip's params, then the two loop edges after them
             if (s_live_sel >= KL_PARAM0 && s_live_sel < kl_loops()) {
                 int k = s_live_sel - KL_PARAM0;
-                if (!s_env_view) {                       // ENV view: A D S R
+                if (k < KL_ENV_N) {                      // the envelopes
                     switch (k) {
                         case 0: inst.atk = clampf(inst.atk + d * 0.005f, 0.0005f, 2.0f); break;
                         case 1: inst.dec = clampf(inst.dec + d * 0.01f, 0.001f, 2.0f); break;
@@ -677,8 +691,8 @@ static void klive_edit(int dir)
                         case 7: inst.rel2 = clampf(inst.rel2 + d * 0.02f, 0.001f, 3.0f); break;
                         case 8: inst.env2_dest = (inst.env2_dest + E2_N + dir) % E2_N; break;
                     }
-                } else {                                 // LFO view
-                    switch (k) {
+                } else {                                 // the LFO's cells
+                    switch (k - KL_ENV_N) {
                         case 0: inst.lfo_sync = !inst.lfo_sync; break;
                         case 1:
                             // one cell, two controls: a division when synced, a
@@ -748,7 +762,8 @@ static unsigned hdr_sig(void)
 // 9..10 loop edges (tag text + wave edges).
 static void klive_repaint_el(int e)
 {
-    if (e == 0 || kl_is_loop(e)) { draw_tag(true); s_sig_hdr = hdr_sig(); draw_wave(); s_sig_wave = wave_sig(); draw_playhead(); }
+    if (e == kl_title())         { draw_header(); s_sig_hdr = hdr_sig(); }
+    else if (e == 0 || kl_is_loop(e)) { draw_tag(true); s_sig_hdr = hdr_sig(); draw_wave(); s_sig_wave = wave_sig(); draw_playhead(); }
     else if (e <= 4)             { draw_dial(e - 1); }
     else                         { draw_bottom(); s_sig_adsr = bottom_sig(); }
 }
@@ -799,6 +814,7 @@ static int keys_live_handler(int it_id, int event, void *ev_data)
             if (s_live_edit) klive_edit(+1);
             else do s_live_sel = (s_live_sel + 1) % klive_n(); while (kl_skip(s_live_sel));
             klive_repaint(prev);
+            klive_follow_view();
             break;
         }
         case EV_BWD: {
@@ -806,25 +822,18 @@ static int keys_live_handler(int it_id, int event, void *ev_data)
             if (s_live_edit) klive_edit(-1);
             else do s_live_sel = (s_live_sel + klive_n() - 1) % klive_n(); while (kl_skip(s_live_sel));
             klive_repaint(prev);
+            klive_follow_view();
             break;
         }
         case EV_SHORT_PRESS:
             // (the wave element used to open the browser; since 12-23 it is the SOURCE: click in, turn to change it.
             //  Samples and wavetables load from Setup.)
-            if (s_live_sel == KL_BOTTOM) {
-                // the header is a SWITCH, not a value: flip ENV <-> LFO and keep
-                // the focus on it (the two views have different element counts,
-                // so landing anywhere else would need clamping anyway)
-                s_env_view = !s_env_view;
-                s_live_edit = false;
-                draw_bottom(); s_sig_adsr = bottom_sig();
-                break;
-            }
             // Clicking INTO a loop edge turns looping on. Browsing to it only
             // shows you where the window sits (dim); committing to edit it is an
             // unambiguous statement that you want a loop, and without this the
             // control would silently do nothing until you went to Setup to arm it.
             // Reversible from Setup > Loop Mode, and the box appearing is the cue.
+            if (s_live_sel == kl_title()) { s_live_edit = false; s_patch_from_live = true; return M_ISMP_PATCH; }
             if (!s_live_edit && kl_is_loop(s_live_sel) && kl_z()->frames)
                 kl_z()->loop_mode = LOOP_FWD;
             s_live_edit = !s_live_edit;                // click in / out of edit
@@ -1306,10 +1315,14 @@ static int keys_patch_handler(int it_id, int event, void *ev_data)
             if (s_npatch) { s_patch_sel--; if (s_patch_sel < -1) s_patch_sel = s_npatch - 1; patch_redraw(); }
             break;
         case EV_SHORT_PRESS:
-            if (s_patch_sel < 0) return M_ISMP_SETUP;           // affordance / empty
+        {
+            const int back = s_patch_from_live ? M_ISMP_LIVE : M_ISMP_SETUP;    // back to where the list was opened
+            s_patch_from_live = false;
+            if (s_patch_sel < 0) return back;                   // affordance / empty
             keys_patch_load(s_patches[s_patch_sel]);
-            return M_ISMP_SETUP;
-        case EV_LONG_PRESS: return M_ISMP_SETUP;
+            return back;
+        }
+        case EV_LONG_PRESS: { const int back = s_patch_from_live ? M_ISMP_LIVE : M_ISMP_SETUP; s_patch_from_live = false; return back; }
         default: break;
     }
     return 0;
