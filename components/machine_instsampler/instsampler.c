@@ -421,6 +421,91 @@ uint32_t keys_snap_zero(const is_zone_t *z, uint32_t frame)
     return frame;
 }
 
+// ---- the oscillator sources (from the Synth machine, 12-23) ------------------------------------------
+// anti-aliasing correction at a phase discontinuity (t = phase, dt = phase inc)
+static inline float polyblep(float t, float dt)
+{
+    if (t < dt)            { t /= dt;          return t + t - t * t - 1.0f; }
+    if (t > 1.0f - dt)     { t = (t - 1.0f)/dt; return t * t + t + t + 1.0f; }
+    return 0.0f;
+}
+
+int keys_load_wave(const char *name)
+{
+    if (!name || !name[0]) return -1;
+    if (!inst.wave) {
+        inst.wave = heap_caps_malloc((size_t)IS_WT_MAX * sizeof(int16_t), MALLOC_CAP_SPIRAM);
+        if (!inst.wave) return -1;
+    }
+    // the load overwrites the table in place: stop the oscillator reading it
+    // first, or a held note plays the half-written table as noise
+    inst.wave_len = 0;
+    machine_block_wait();
+    uint32_t n = sample_load(name, inst.wave, IS_WT_MAX, true);   // mono
+    if (n < 2) { inst.wave_len = 0; inst.wave_name[0] = 0; return -1; }
+    inst.wave_len = (int)n;
+    strlcpy(inst.wave_name, name, sizeof(inst.wave_name));
+    return 0;
+}
+
+// One block of an oscillator source. Deliberately NOT in the hot (IRAM) section: Synth ran this from flash
+// within budget, and the sample path's IRAM footprint stays what it was.
+static __attribute__((noinline)) void keys_osc_block(int32_t *out, is_voice_t *v, float dt, float tmb, float fcoef, float fcoef_inc,
+                                                     float q, float atk_inc, float dec_inc, float rel_inc, float lvl_eff)
+{
+    if (dt > 0.5f) dt = 0.5f;                                 // Nyquist guard
+    const int frames = MACHINE_BLOCK / 2;
+    const float shape = clampf(inst.shape + tmb, 0.0f, 1.0f);
+    const float fmidx = clampf(inst.fm_index + tmb * 8.0f, 0.0f, 12.0f);
+    const float fold  = clampf(inst.fold + tmb, 0.0f, 1.0f);
+    const int src = inst.source;
+    for (int f = 0; f < frames; f++) {
+        fcoef += fcoef_inc;
+        switch (v->env_stage) {
+            case ENV_ATK: v->env += atk_inc; if (v->env >= 1.0f) { v->env = 1.0f; v->env_stage = ENV_DEC; } break;
+            case ENV_DEC: v->env -= dec_inc; if (v->env <= inst.sus) { v->env = inst.sus; v->env_stage = ENV_SUS; } break;
+            case ENV_SUS: v->env = inst.sus; break;
+            case ENV_REL: v->env -= rel_inc; if (v->env <= 0.0f) { v->env = 0.0f; v->env_stage = ENV_IDLE; v->active = false; } break;
+            default:      v->env = 0.0f; break;
+        }
+        float osc;
+        const int wl = inst.wave_len;                          // ONE read: a load zeroes it mid-block
+        if (src == SRC_FM) {
+            // 2-operator FM: carrier phase-modulated by a sine at ratio*freq, index scaled by the envelope
+            const float TWO_PI = 6.2831853f;
+            float mod = sinf(TWO_PI * inst.mphase);
+            osc = sinf(TWO_PI * inst.phase + fmidx * v->env * mod);
+            inst.mphase += dt * inst.fm_ratio; inst.mphase -= (float)(int)inst.mphase;
+        } else if (src == SRC_WT && inst.wave && wl > 1) {
+            float fpos = inst.phase * (float)wl;
+            int i0 = (int)fpos;
+            float fr = fpos - (float)i0;
+            if (i0 >= wl) i0 = wl - 1;
+            int i1 = i0 + 1; if (i1 >= wl) i1 = 0;
+            osc = ((float)inst.wave[i0] + ((float)inst.wave[i1] - (float)inst.wave[i0]) * fr) / 32768.0f;
+            if (fold > 0.001f) {                                // wavefold: drive + reflect
+                osc *= 1.0f + fold * 4.0f;
+                while (osc >  1.0f) osc =  2.0f - osc;
+                while (osc < -1.0f) osc = -2.0f - osc;
+            }
+        } else {                                               // polyBLEP saw <-> square morph
+            float saw = 2.0f * inst.phase - 1.0f - polyblep(inst.phase, dt);
+            float sq  = (inst.phase < 0.5f ? 1.0f : -1.0f) + polyblep(inst.phase, dt);
+            float t2 = inst.phase + 0.5f; if (t2 >= 1.0f) t2 -= 1.0f;
+            sq -= polyblep(t2, dt);
+            osc = saw + (sq - saw) * shape;
+        }
+        inst.phase += dt; if (inst.phase >= 1.0f) inst.phase -= 1.0f;
+        float lp;
+        svf_step(&v->flt, osc, fcoef, q, &lp, NULL, NULL);
+        float y = lp * v->env * lvl_eff * 12000.0f;            // (Synth's level: an oscillator is full scale all the time)
+        if (y > 32000.0f) y = 32000.0f; else if (y < -32000.0f) y = -32000.0f;
+        int32_t s = ((int32_t)(int16_t)y) << 16;
+        out[f * 2] = s;
+        out[f * 2 + 1] = s;
+    }
+}
+
 static esp_err_t keys_start(void)
 {
     memset(&inst, 0, sizeof(inst));
@@ -439,6 +524,7 @@ static esp_err_t keys_start(void)
     inst.lfo_div = 4;            // one beat per cycle
     inst.lfo_shape = LFO_SINE;
     inst.start_frac = 0.0f;
+    inst.source = SRC_SAMPLE; inst.shape = 0.0f; inst.fm_ratio = 2.0f; inst.fm_index = 2.0f; inst.fold = 0.0f;
     inst.pitch_src = 0; inst.gate_src = 8;   // CV1 / TR1 unless the preset says otherwise
     cvmtx_init(&inst.mtx, keys_mtx_labels, ISM_N, keys_mtx_defaults);   // knobs as ABS entries, floors armed
     for (int i = 0; i < IS_MAX_ZONES; i++) {
@@ -484,6 +570,8 @@ static void keys_stop(void)
     reverb_free(&inst.rv);
     fxdelay_free(&inst.dly);
     flanger_free(&inst.flg);
+    inst.wave_len = 0;
+    if (inst.wave) { heap_caps_free(inst.wave); inst.wave = NULL; }
 }
 
 // (in IRAM, 12-14: from flash it cost 40-60 us a block more in the build without the PSRAM workaround; see machine.h)
@@ -525,7 +613,14 @@ MACHINE_HOT static void keys_process(int32_t out[MACHINE_BLOCK],
     // ABSOLUTE entries (the knobs by default): the source REPLACES the base
     // once moved past the threshold — the old K5..K8 code, same curves
     float kk;
-    if (cvmtx_abs(&inst.mtx, ISM_START, &kk))  inst.start_frac  = kk;
+    { static int s_src = -1;                          // source change: K5 means something else, recapture the knobs
+      if (s_src != inst.source) { s_src = inst.source; cvmtx_rearm(&inst.mtx); } }
+    if (cvmtx_abs(&inst.mtx, ISM_START, &kk)) {       // K5: start point of a sample, the timbre of an oscillator
+        if (inst.source == SRC_FM)      inst.fm_index = kk * 8.0f;
+        else if (inst.source == SRC_WT) inst.fold = kk;
+        else if (inst.source == SRC_VA) inst.shape = kk;
+        else                            inst.start_frac = kk;
+    }
     if (cvmtx_abs(&inst.mtx, ISM_CUTOFF, &kk)) inst.cutoff_base = 10.0f * powf(600.0f, kk);   // log
     if (cvmtx_abs(&inst.mtx, ISM_RES, &kk))    inst.res01       = kk;
     if (cvmtx_abs(&inst.mtx, ISM_ENVCUT, &kk)) inst.env_to_cut  = kk;
@@ -634,6 +729,12 @@ MACHINE_HOT static void keys_process(int32_t out[MACHINE_BLOCK],
         if (!(fcoef > 0.0f)) fcoef = target;
         fcoef_inc = (target - fcoef) * (1.0f / (float)frames);
         v->fcoef_z = target;
+    }
+    if (inst.source != SRC_SAMPLE) {                  // an oscillator: no zone, no cursor
+        const float dt = 440.0f * exp2f((pnote - 69.0f) / 12.0f) / (float)IS_RATE;
+        keys_osc_block(out, v, dt, m_start, fcoef, fcoef_inc, q, atk_inc, dec_inc, rel_inc, lvl_eff);
+        fxrack_process_i32(&inst_rk, out, frames);
+        return;
     }
     const uint32_t loop_len = (uint32_t)(le - ls);
     const float xf_len = (float)z->loop_xfade, xf_inv = z->loop_xfade ? 1.0f / (float)z->loop_xfade : 0.0f;
@@ -764,6 +865,12 @@ static cJSON *keys_preset_save(void)
     // K5 start offset was knob-only (never persisted) until the autosave
     // sweep made knob edits savable
     cJSON_AddNumberToObject(o, "stf", inst.start_frac);
+    cJSON_AddNumberToObject(o, "src", inst.source);
+    cJSON_AddNumberToObject(o, "shape", inst.shape);
+    cJSON_AddNumberToObject(o, "fmr", inst.fm_ratio);
+    cJSON_AddNumberToObject(o, "fmi", inst.fm_index);
+    cJSON_AddNumberToObject(o, "fold", inst.fold);
+    cJSON_AddStringToObject(o, "wave", inst.wave_name);
     cJSON_AddNumberToObject(o, "pcv", inst.pitch_src);
     cJSON_AddNumberToObject(o, "gtr", inst.gate_src);
     cvmtx_save(&inst.mtx, o);                // matrix ("mxs"/"mxa")
@@ -787,6 +894,19 @@ static void keys_preset_load(const cJSON *node)
     if (!node) return;
     is_zone_t *z = &inst.zone[0];
     cJSON *j;
+    // the source and its oscillator values. A patch written by the old Synth machine has "eng" (0 VA / 1 FM / 2 WT)
+    // and "note" where this one has "src" and "base": it loads as the matching oscillator patch.
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "src")) && cJSON_IsNumber(j)) inst.source = clampi(j->valueint, 0, SRC_N - 1);
+    else if ((j = cJSON_GetObjectItemCaseSensitive(node, "eng")) && cJSON_IsNumber(j)) {
+        inst.source = clampi(j->valueint + 1, SRC_VA, SRC_WT);
+        if ((j = cJSON_GetObjectItemCaseSensitive(node, "note")) && cJSON_IsNumber(j)) inst.base_note = j->valueint;
+    }
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "shape")) && cJSON_IsNumber(j)) inst.shape = clampf((float)j->valuedouble, 0.0f, 1.0f);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "fmr")) && cJSON_IsNumber(j))   inst.fm_ratio = clampf((float)j->valuedouble, 0.25f, 16.0f);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "fmi")) && cJSON_IsNumber(j))   inst.fm_index = clampf((float)j->valuedouble, 0.0f, 8.0f);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "fold")) && cJSON_IsNumber(j))  inst.fold = clampf((float)j->valuedouble, 0.0f, 1.0f);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "wave")) && cJSON_IsString(j) && j->valuestring[0] &&
+        (!inst.wave_len || strcmp(inst.wave_name, j->valuestring) != 0)) keys_load_wave(j->valuestring);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "base"))  && cJSON_IsNumber(j)) inst.base_note = j->valueint;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "quant")) && cJSON_IsBool(j))   inst.quantize = cJSON_IsTrue(j);
     // read BEFORE "smp": it decides whether the reload below auto-tunes at all

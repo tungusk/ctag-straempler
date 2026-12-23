@@ -36,6 +36,10 @@ enum { ENV_IDLE = 0, ENV_ATK, ENV_DEC, ENV_SUS, ENV_REL };   // as Synth
 enum { LFO_OFF = 0, LFO_CUT, LFO_PITCH };   // LFO destination (as Synth; the
                                             // shapes and divisions are shared —
                                             // util/lfo.h)
+// WHAT SOUNDS (12-23, the Synth machine merged in): a patch plays a sample (the zones below) or one of the
+// three oscillators Synth had. Everything after the source is shared: envelope, filter, LFO, FX, matrix.
+enum { SRC_SAMPLE = 0, SRC_VA, SRC_FM, SRC_WT, SRC_N };
+#define IS_WT_MAX 4096           // wavetable cap (a single-cycle wave is 256..2048)
 enum { LOOP_OFF = 0, LOOP_FWD };                              // LOOP_PP = v2
 
 // what an auto-tune verdict rests on (inst.tune_src) — surfaced on the Setup
@@ -131,7 +135,16 @@ typedef struct {
     int   lfo_div;            // lfo_beats[] index (beats per cycle)
     int   lfo_shape;          // LFO_SINE / TRI / SAW / SQR / RND
     lfo_t lfo;                // phase / S&H / synced-cycle state
-    float start_frac;         // K5 note-on start offset 0..1
+    float start_frac;         // K5 note-on start offset 0..1 (source = sample)
+    int   source;             // SRC_*
+    float shape;              // VA: 0 = saw, 1 = square (K5 when the source is VA)
+    float fm_ratio;           // FM: modulator : carrier frequency ratio
+    float fm_index;           // FM: modulation index, scaled by the envelope (K5 when FM)
+    float fold;               // WT: wavefold 0..1 (K5 when WT)
+    float phase, mphase;      // oscillator / FM modulator phase 0..1
+    int16_t *wave;            // wavetable (PSRAM, allocated on the first Load Wave)
+    volatile int wave_len;    // samples in it (0 = none: a WT patch plays the saw until one is loaded)
+    char  wave_name[SAMPLE_ID_LEN];
     reverb_t rv;              // output reverb (lazy PSRAM slab; RV_OFF = bypass)
     fxdelay_t dly;            // output delay (lazy PSRAM slab; runs delay->reverb)
     bool  dly_on;             // delay engaged (slab stays allocated once inited)
@@ -196,6 +209,9 @@ extern fxrack_t inst_rk;    // FX rack pointer-view over inst's effect instances
 // loop to the whole sample; caller/preset may then set loop points. Sets/clears
 // inst.loading around the SD read.
 int keys_load_zone(const char *name);
+
+// load a pool sample as the WAVETABLE (mono, up to IS_WT_MAX). Does not change the source. 0 ok, <0 fail.
+int keys_load_wave(const char *name);
 
 // MULTISAMPLE. keys_load_zone_at(-1, name) APPENDS a zone; a zi inside the
 // existing set only works for the LAST zone (an arena cannot free its middle),

@@ -42,8 +42,10 @@ const machine_t *const machine_registry[] = {
     &machine_tracker,
     &machine_freesound,
     &machine_radio,        // "Radio" — icecast/shoutcast MP3 streamer
-    &machine_synth,        // "Synth" — no-sample subtractive voice
-    &machine_instsampler,  // "Keys" — tonal instrument sampler (pitched + sustain loop)
+    // Synth left the roster 2026-12-23: MERGED INTO KEYS. A Keys patch now chooses its source (a sample, or
+    // Synth's VA / FM / wavetable oscillators) and old Synth patches load there. The Synth component stays in
+    // the repo and still compiles; `&machine_synth,` here brings the old machine back.
+    &machine_instsampler,  // "Keys" — one voice, source per patch: sample (zones, loop, auto-tune) or oscillator
     &machine_tape,         // "Tape" — single-track tape recorder/editor (big-wave UI, FX-in-path)
     &machine_editor,       // "Editor" — offline file->file sample ops
     // Beats and Acid left the roster 2026-12-10: Groove hosts both engines and

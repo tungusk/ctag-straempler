@@ -1321,7 +1321,8 @@ function ldSlots(m){
       return o;
     }
     case 'Keys':      return [['Replace all',function(n){return P({smp:n});}],
-                              ['Add zone',function(n){return {addZone:n};}]];
+                              ['Add zone',function(n){return {addZone:n};}],
+                              ['Wave',function(n){return P({wave:n,src:3});}]];
     case 'Deck':      return [['Deck',function(n){return P({track:n});}]];
     case 'Granular':
     case 'Slicer':    return [[m,function(n){return P({sample:n});}]];
