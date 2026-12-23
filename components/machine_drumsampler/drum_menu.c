@@ -18,6 +18,7 @@
 #include "sample_ram.h"
 #include "sample_browser.h"
 #include "setup_menu.h"
+#include "ui_call.h"
 #include "drum_priv.h"
 
 // the sampler's colour scheme, exactly: BLACK screen, and the pads carry the
@@ -128,19 +129,45 @@ static void pad_dot_layer(int i, int l, bool on){
     s_lit[i][l] = on;
 }
 
-// the peak thumbnail (built in RAM at load). WHITE — unlike the sampler's bar there
-// is no playhead to compete with (Arlo), and no transport bar either: a one-shot is
-// over before a playhead would move.
+// PLAYED PART (12-23, Arlo: "more realtime-ish feedback ... now that we're drawing faster"): while a pad sounds,
+// the part of its waveform the cursor has passed is green, and goes back to its own colour when the hit is over.
+// Each drawn waveform leaves its geometry here so a tick can repaint just the columns that changed.
+typedef struct { int16_t bx, a, b, bw, prog; uint8_t kind; } wgeo_t;     // kind 0 none, 1 centred (a = top, b = height), 2 up / 3 down (a = baseline, b = reach)
+static wgeo_t s_wg[DR_PADS][DR_LAYERS];
+static const color_t WF_PLAYED = {40, 210, 95};
+static void wave_cols(int i, int l, int c0, int c1, bool played){
+    const wgeo_t *g = &s_wg[i][l];
+    dr_layer_t *L = &dr.pad[i].ly[l];
+    if (!g->kind || !L->wf_valid) return;
+    color_t c = played ? WF_PLAYED : (l == 0) ? WF_WHITE : WF_B;   // hue is the layer's identity
+    for (int cc = c0 & ~1; cc < c1 && cc < g->bw - 1; cc += 2){
+        float a = sqrtf((float)L->wf[(cc * DR_WF_W) / g->bw] / 255.0f);
+        int ch = (int)(a * (float)g->b);
+        if (ch < 2) ch = 2;
+        TFT_fillRect(g->bx + cc, g->kind == 1 ? g->a + (g->b - ch) / 2 : g->kind == 2 ? g->a - ch : g->a, 2, ch, c);
+    }
+}
+static void wave_progress_tick(void){
+    for (int i = 0; i < DR_PADS; i++){
+        dr_pad_t *p = &dr.pad[i];
+        for (int l = 0; l < DR_LAYERS; l++){
+            wgeo_t *g = &s_wg[i][l];
+            if (!g->kind) continue;
+            const uint32_t len = p->ly[l].len, pos = p->pos;
+            int prog = (p->playing && p->cur == (uint8_t)l && len) ? (int)((uint64_t)(pos < len ? pos : len) * (uint32_t)g->bw / len) : 0;
+            if (prog > g->prog) wave_cols(i, l, g->prog, prog, true);
+            else if (prog < g->prog){ wave_cols(i, l, 0, g->prog, false); wave_cols(i, l, 0, prog, true); }
+            g->prog = (int16_t)prog;
+        }
+    }
+}
+
+// the peak thumbnail (built in RAM at load), white.
 static void half_waveform(int i, int l, int bx, int by, int bw, int bh){
     dr_layer_t *L = &dr.pad[i].ly[l];
     if (!L->wf_valid || !L->len || bh < 4) return;
-    color_t c = (l == 0) ? WF_WHITE : WF_B;   // hue is the layer's identity
-    for (int cc = 0; cc < bw - 1; cc += 2){
-        float a = sqrtf((float)L->wf[(cc * DR_WF_W) / bw] / 255.0f);
-        int ch = (int)(a * (float)bh);
-        if (ch < 2) ch = 2;
-        TFT_fillRect(bx + cc, by + (bh - ch) / 2, 2, ch, c);
-    }
+    s_wg[i][l] = (wgeo_t){ .bx = (int16_t)bx, .a = (int16_t)by, .b = (int16_t)bh, .bw = (int16_t)bw, .kind = 1 };
+    wave_cols(i, l, 0, bw, false);
 }
 
 // the HALF-WAVE: rectified, growing from a baseline. In a layered cell the two
@@ -150,13 +177,8 @@ static void half_waveform(int i, int l, int bx, int by, int bw, int bh){
 static void half_wave_from(int i, int l, int bx, int base, int bw, int reach, bool up){
     dr_layer_t *L = &dr.pad[i].ly[l];
     if (!L->wf_valid || !L->len || reach < 3) return;
-    color_t c = (l == 0) ? WF_WHITE : WF_B;
-    for (int cc = 0; cc < bw - 1; cc += 2){
-        float a = sqrtf((float)L->wf[(cc * DR_WF_W) / bw] / 255.0f);
-        int ch = (int)(a * (float)reach);
-        if (ch < 2) ch = 2;
-        TFT_fillRect(bx + cc, up ? base - ch : base, 2, ch, c);
-    }
+    s_wg[i][l] = (wgeo_t){ .bx = (int16_t)bx, .a = (int16_t)base, .b = (int16_t)reach, .bw = (int16_t)bw, .kind = (uint8_t)(up ? 2 : 3) };
+    wave_cols(i, l, 0, bw, false);
 }
 
 // one half of a layered cell: caption row (name centred, trigger label in the outer
@@ -205,6 +227,7 @@ static void draw_pad_cell(int i, bool lit){
     pad_cell_rect(i, &x, &y, &w, &h);
     pad_corners(i, x, y, w, h, &cx, &cy, &num_left, &num_top);
     dr_pad_t *p = &dr.pad[i];
+    s_wg[i][0].kind = s_wg[i][1].kind = 0;       // (the waveforms drawn below say where they are)
     // sel_pad KEEPS pointing at its pad while the encoder is on the filter box (so
     // the knobs know where to return) — so "selected" is sel_pad AND not-the-box,
     // or the pad stays outlined and two things look selected at once
@@ -515,6 +538,7 @@ static int drum_live_handler(int it_id, int event, void *ev_data){
             break;
         case EV_TIMER_REPEATING_FAST:
         case EV_TIMER_REPEATING_SLOW:
+            ui_fast_tick_request(40);               // ~25 frames a second while this page is up (it was 3): dots and played parts keep up with the hits
             {
                 bool relayout = false;
                 for (int i = 0; i < DR_PADS; i++){
@@ -546,6 +570,7 @@ static int drum_live_handler(int it_id, int event, void *ev_data){
                     if (lit_l != s_lit[i][l]) pad_dot_layer(i, l, lit_l);
                 }
             }
+            wave_progress_tick();
             filter_box_tick();
             break;
         case EV_FWD: live_select(+1); break;
