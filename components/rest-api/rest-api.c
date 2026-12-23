@@ -2823,6 +2823,10 @@ static esp_err_t ice_state_handler(httpd_req_t *req)
 // ─── POST /ota — stream a new firmware image into the inactive OTA slot ──────
 // (esptool-free updates over WiFi; reboots into the new image on success)
 //   curl -X POST --data-binary @build/ctag-straempler.bin http://<ip>/ota
+// the hourglass, drawn by the UI task (it owns the display) just before a restart
+static void *wait_mark_fn(void) { ui_wait_mark(); return NULL; }
+static void restart_wait_mark(void) { bool ran = false; ui_call_sync(wait_mark_fn, NULL, 400, &ran); (void)ran; }
+
 static esp_err_t ota_post_handler(httpd_req_t *req)
 {
     // the restart at the end would destroy a take or bounce in flight, as
@@ -2900,6 +2904,7 @@ static esp_err_t ota_post_handler(httpd_req_t *req)
         xQueueSend(ui_ev_queue, &ae, 0);
     }
     vTaskDelay(pdMS_TO_TICKS(800));   // let the response flush AND the autosave land
+    restart_wait_mark();
     audio_restart_mute();
     esp_restart();
     return ESP_OK;
@@ -2933,6 +2938,7 @@ static esp_err_t reboot_post_handler(httpd_req_t *req)
     }
     audio_output_mute(true);                 // don't dump garbage into the rack
     vTaskDelay(pdMS_TO_TICKS(800));          // response flush + autosave land
+    restart_wait_mark();
     audio_restart_mute();
     esp_restart();
     return ESP_OK;

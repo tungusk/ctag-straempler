@@ -15,3 +15,6 @@ void *ui_call_sync(void *(*fn)(void), void (*late_free)(void *), int timeout_ms,
 // asking from its own FAST handler: the request lapses ~0.6 s after the last
 // call, so leaving the page restores the normal rate with nothing to undo.
 void ui_fast_tick_request(int ms);
+
+// A small hourglass on a black screen. UI task only (or before it exists): see ui.c.
+void ui_wait_mark(void);

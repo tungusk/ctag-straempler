@@ -193,6 +193,26 @@ static void ui_ev_loop(void* pvParams)
 // screen. The init ends in a black fill. What needs the card (the SPI clock setting, the boot screen) is in
 // configDisplay, after the mount. White before app_main (the bootloader, the PSRAM test) cannot be reached from here.
 static spi_lobo_device_handle_t s_disp_spi_early;
+// A small hourglass in the middle of a black screen: "busy, back in a moment" (Arlo 12-23: the screen went blank
+// across a restart). Shown just before the firmware restarts itself and again the moment the panel wakes, so it
+// is up until the boot screen replaces it. Rectangles only: it must work before any font or setting is loaded.
+void ui_wait_mark(void)
+{
+    TFT_resetclipwin();
+    TFT_fillScreen(TFT_BLACK);
+    const color_t c = {150, 155, 172};
+    const int cx = _width / 2, cy = _height / 2, hw = 7, hh = 9;
+    TFT_fillRect(cx - hw - 1, cy - hh - 2, 2 * hw + 3, 2, c);          // the two end bars
+    TFT_fillRect(cx - hw - 1, cy + hh + 1, 2 * hw + 3, 2, c);
+    for (int i = 0; i <= hh; i++) {
+        const int w = hw - (i * hw) / hh;                               // half-width, narrowing to the waist
+        TFT_fillRect(cx - w, cy - hh + i, 2 * w + 1, 1, c);             // upper bulb: full of sand
+        TFT_fillRect(cx - w, cy + hh - i, 1, 1, c);                     // lower bulb: its outline...
+        TFT_fillRect(cx + w, cy + hh - i, 1, 1, c);
+        if (i < 3) TFT_fillRect(cx - w, cy + hh - i, 2 * w + 1, 1, c);  // ...and a little sand already down
+    }
+}
+
 static void displayWake(void){
     esp_err_t ret;
     // set up TFT
@@ -237,6 +257,8 @@ static void displayWake(void){
     printf("SPI: display init...\r\n");
     TFT_display_init();
     printf("OK\r\n");
+    TFT_setRotation(LANDSCAPE_FLIP);       // (configDisplay sets it again with the rest; the hourglass needs it now)
+    ui_wait_mark();
     s_disp_spi_early = spi;
 }
 
