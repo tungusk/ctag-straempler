@@ -77,6 +77,8 @@ typedef struct {
     const int8_t *def_src;       // host defaults per dest (NULL = none)
     // ABS takeover state (audio task)
     float  capt[CVMTX_MAX];      // captured position at the last (re)arm
+    float sbase[CVMTX_MAX];     // cvmtx_scale_from: the value (as a knob position) the first turn starts from
+    uint32_t scl;                // dests whose first turn is scaled (cleared at an end stop)
     bool   live[CVMTX_MAX];      // moved past threshold -> drives the dest
     float  last01[CVMTX_MAX];    // last committed position (dirty hysteresis)
     float  slow01[CVMTX_MAX];    // the position, smoothed: what the autosave flag judges (an ADC spike is one block)
@@ -129,6 +131,11 @@ void cvmtx_rearm_dest(cvmtx_t *m, int d);            // just one destination
 // re-arm that does not wait for the next block; in makes the knob's present position count without it having
 // to move first (Tape: a punch-out loops at where the knobs stand).
 void cvmtx_set_live(cvmtx_t *m, int d, bool live);
+// THE FIRST TURN IS SCALED (Arlo 12-23): the value stands at base01 (as a knob position) wherever the knob
+// physically is. Once the knob moves, the travel left in that direction covers the whole of the range left on
+// that side, so nothing jumps; when the knob reaches an end stop the two agree and it is the plain full range
+// from then on. Audio task only.
+void cvmtx_scale_from(cvmtx_t *m, int d, float base01);
 void cvmtx_set_takeover(cvmtx_t *m, int d, int tk);  // CVM_TK_*, at init
 void cvmtx_set_base(cvmtx_t *m, int d, float v01);   // the host's current value (CATCH)
 void cvmtx_set_catch_tol(cvmtx_t *m, int d, float t);// CATCH nearness, 0 = default

@@ -582,6 +582,7 @@ static void draw_playhead(void)
 // crop readout below the wave: IN / OUT / beats, the selected point emphasised
 // (crop points are selected "in place" by scrolling, not via buttons).
 static void crop_readout_body(int y);
+static bool loop_whole(void);
 static void draw_crop_readout(void)
 {
     int y = crop_ry();
@@ -610,6 +611,8 @@ static void crop_readout_body(int y)
         return;
     }
     if (tp.len == 0) return;
+    // no loop, nothing to say (Arlo 12-23); the crop points still show while one of them is the selection
+    if (loop_whole() && !tb_is_crop(s_btn) && !s_grab && !(tp.drop_ticks > 0 && tp.drop_note[0])) return;
     // the loop AS IT PLAYS (what is highlighted above): scrub and Length move it
     // away from the crop points. With a crop point selected the crop itself is
     // shown, since that is what the encoder is about to move.
@@ -619,6 +622,7 @@ static void crop_readout_body(int y)
     bt = tape_grid_frames();                         // the grid that is drawn (the take's own beat when stamped)
     float beats = bt ? (float)(ro - ri) / (float)bt : 0;
     char seg[28]; int x = 6;
+    _fg = (color_t){110, 112, 124}; TFT_print(tb_is_crop(s_btn) ? "CROP" : "LOOP", x, y); x += TFT_getStringWidth("LOOP") + 12;
     _fg = (s_btn == TB_IN) ? TFT_CYAN : (color_t){150, 150, 162};
     snprintf(seg, sizeof(seg), "IN %s", a);  TFT_print(seg, x, y); x += TFT_getStringWidth(seg) + 16;
     _fg = (s_btn == TB_OUT) ? TFT_CYAN : (color_t){150, 150, 162};
@@ -797,18 +801,19 @@ static bool sp_knob(int src, char *lab, char *val, size_t n)
 }
 static void draw_panel(bool force)
 {
-    static const color_t COL[] = { {150, 155, 172}, {40, 210, 95}, {240, 70, 55}, {235, 180, 50} };   // plain, play, record, waiting
+    static const color_t COL[] = { {150, 155, 172}, {40, 210, 95}, {240, 70, 55}, {235, 180, 50}, {35, 120, 255} };   // plain, play, record, waiting, stop (blue = stopped, Arlo 12-23)
     char t[10][14]; uint8_t col[2] = { 0, 0 };
     // what a press of each trigger does NOW
     const char *a, *b;
-    if (tp.recording)      { a = "STOP"; b = tp.rec_extend ? "LOOP" : "DONE"; col[1] = 2;
+    if (tp.recording)      { a = "STOP"; col[0] = 4; b = tp.rec_extend ? "LOOP" : "DONE"; col[1] = 2;
                              // pressed, and rolling on to the bar line it will end at
                              if (tp.rec_target_b > 0.0f || tp.rec_stop_target) { b = "TO BAR"; col[1] = 3; } }
     else if (tp.play_cue)  { a = "WAIT"; b = "DUB"; col[0] = 3; }
-    else if (tp.playing)   { a = "STOP"; b = tp.ovr_mix ? "DUB +" : "DUB"; col[1] = 2; }
-    else                   { a = tp.len ? "PLAY" : "-"; b = tp.len ? "NEW" : "REC"; col[0] = tp.len ? 1 : 0; col[1] = 2; }
+    else if (tp.playing)   { a = "STOP"; col[0] = 4; b = tp.ovr_mix ? "DUB +" : "DUB"; col[1] = 2; }
+    else                   { a = tp.len ? "PLAY" : "-"; b = "REC"; col[0] = tp.len ? 1 : 0; col[1] = 2; }
     if (!tp.recording && tp.len && tp.play_trig == TPT_RETRIG) a = tp.play_oneshot ? "ONCE" : "RETRIG";
     if (!tp.recording && tp.len && tp.play_trig == TPT_GATE)   a = "GATE";
+    if (col[0] == 4 && strcmp(a, "STOP")) col[0] = 1;     // (only the word STOP is blue)
     snprintf(t[0], 14, "%s", a); snprintf(t[1], 14, "%s", b);
     static uint8_t s_live[4]; uint8_t live[4];
     for (int k = 0; k < 4; k++) live[k] = sp_knob(4 + k, t[2 + k], t[6 + k], 14);

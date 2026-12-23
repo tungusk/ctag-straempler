@@ -1001,8 +1001,8 @@ static void tp_length_step(const tp_ctl_t *c)
 static bool s_first_play;
 static void tp_loop_clear(void)
 {
-    cvmtx_set_live(&tp.mtx, TPM_WIN, false);
-    cvmtx_set_live(&tp.mtx, TPM_LEN, false);
+    cvmtx_scale_from(&tp.mtx, TPM_WIN, 0.0f);       // Scrub at home, Length full, wherever the knobs are:
+    cvmtx_scale_from(&tp.mtx, TPM_LEN, 0.5f);       // the first turn of each is scaled from there
     tp.len_fr = 0; tp.len_off = 0; tp.mov_fr = 0; tp.win_move = 0.0f;
     rt.k725_s_wlive = false; rt.k724_widx = -1;
     rt.k809_s_lset = false; rt.k808_lcell = 0; rt.k810_plen = 0;

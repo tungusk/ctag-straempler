@@ -87,9 +87,18 @@ void cvmtx_rearm(cvmtx_t *m) { m->rearm = 0xFFFFu; }
 void cvmtx_rearm_dest(cvmtx_t *m, int d)
 { if (d >= 0 && d < CVMTX_MAX) m->rearm |= (1u << d); }
 
+void cvmtx_scale_from(cvmtx_t *m, int d, float base01)
+{
+    if (d < 0 || d >= CVMTX_MAX) return;
+    m->live[d] = false; m->rearm |= (1u << d);
+    m->sbase[d] = base01 < 0.0f ? 0.0f : base01 > 1.0f ? 1.0f : base01;
+    m->scl |= (1u << d);
+}
+
 void cvmtx_set_live(cvmtx_t *m, int d, bool live)
 {
     if (d < 0 || d >= CVMTX_MAX) return;
+    m->scl &= ~(1u << d);
     if (!live) { m->live[d] = false; m->rearm |= (1u << d); return; }
     if (m->mode[d] == CVM_ABS && cvmtx_src(m, d) >= 0) { m->live[d] = true; m->rearm &= ~(1u << d); }
 }
@@ -169,6 +178,14 @@ void cvmtx_track(cvmtx_t *m, const int cvm[8])
             else if (fabsf(k - m->capt[d]) > CVM_CATCH_MOVE)        // a hand is on it: picked up on reaching the value, or on passing it
                 m->live[d] = fabsf(k - m->base01[d]) <= (m->ctol[d] > 0.0f ? m->ctol[d] : CVM_CATCH_TOL)
                           || (k - m->base01[d]) * (m->capt[d] - m->base01[d]) < 0.0f;
+        }
+        if (m->live[d] && ((m->scl >> d) & 1u)) {
+            // the bent line through (where the knob stood, where the value stood), straight again at either end
+            const float c = m->capt[d], b = m->sbase[d];
+            float v = k >= c ? (c < 0.98f ? b + (k - c) * (1.0f - b) / (1.0f - c) : k)
+                             : (c > 0.02f ? b - (c - k) * b / c : k);
+            if (k <= 0.015f || k >= 0.985f || fabsf(v - k) < 0.01f) m->scl &= ~(1u << d);
+            else m->pos01[d] = k = v;
         }
         // a live knob IS the value, so CATCH has something true to cross next time
         if (m->live[d]) m->base01[d] = k;
