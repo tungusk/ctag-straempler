@@ -497,7 +497,7 @@ static int draw_dials_changed(void)
 
 // ---- ADSR curve (lifted from Synth) ----------------------------------------
 // TWO ENVELOPES SIDE BY SIDE (12-23, Arlo): the amp envelope on the left, envelope 2 on the right, each with its
-// name written down its left edge. There is no title row any more, so the graphs have its height too. The left
+// name in its upper right corner. There is no title row any more, so the graphs have its height too. The left
 // name is the strip's header (press it: the LFO view); the right name is envelope 2's DESTINATION (click in, turn).
 #define ENV_X 8
 #define ENV_TOP 99
@@ -506,12 +506,13 @@ static const char *e2_name(void) { return inst.env2_dest == E2_PITCH ? "PIT" : i
 static void draw_env(int x, int w, const char *name, int name_focus, float ta, float td, float sus, float tr, int pt)
 {
     const int y = ENV_TOP, h = ENV_H;
+    // the name: plain text in the graph's own upper right corner, hard against its edges (Arlo 12-23; it ran
+    // down the left edge for an hour). The sustain plateau and release pass under it.
     TFT_setFont(DEF_SMALL_FONT, NULL);
-    const int sfh = TFT_getfontheight();
     _fg = name_focus == 2 ? (color_t){130, 255, 150} : name_focus == 1 ? (color_t){160, 240, 255} : (color_t){110, 110, 120};
-    for (int k = 0; name[k]; k++) { char c[2] = { name[k], 0 }; TFT_print(c, x, y + 4 + k * (sfh + 2)); }
+    TFT_print((char *)name, x + w - TFT_getStringWidth((char *)name), y);
     TFT_setFont(DEFAULT_FONT, NULL);
-    const int gx = x + 12, gw = w - 14;
+    const int gx = x, gw = w;
     float tsum = ta + td + tr; if (tsum < 1e-4f) tsum = 1e-4f;
     const float body = (float)(gw - 4) * 0.72f;                     // A+D+R share 72%, the sustain plateau the rest
     const int aw = (int)(body * ta / tsum), dw = (int)(body * td / tsum), rw = (int)(body * tr / tsum);
