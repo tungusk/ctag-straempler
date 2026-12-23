@@ -78,7 +78,7 @@ static void note_name_midi(int midi, char *buf, size_t n)
 static int L_wy(void) { return TFT_getfontheight() + 16; }
 #define L_WX 8
 #define L_WW (_width - 16)
-#define L_WH 46
+#define L_WH   60      // (46 until 12-23: the hint line's rows)
 
 static int loop_x(uint32_t frame)
 {
@@ -405,7 +405,7 @@ static void dial(int cx, int cy, int r, float v01, const char *lab, const char *
     TFT_print((char *)lab, cx - TFT_getStringWidth((char *)lab) / 2, cy + r + 4);
 }
 
-static int dial_cy(void) { return L_wy() + L_WH + 8 + 28; }   // +8 lower: room for the bigger dials' escaping needle above
+static int dial_cy(void) { return 191; }   // along the BOTTOM since 12-23, over the knobs (was L_wy() + L_WH + 36, between wave and panel);   // +8 lower: room for the bigger dials' escaping needle above
 
 static unsigned dial_sig(int i)
 {
@@ -459,7 +459,7 @@ static void draw_adsr(void)
     int fh = TFT_getfontheight();
     // +21 not +14: at +14 the ENV label/box top overdraws the dials' value row
     // (seen on the first shadow-FB screenshot — "53%" clipped, label cut to "El")
-    int x = 8, y = dial_cy() + 20 + 2 * fh + 21, w = _width - 16, h = 38;
+    int x = 8, y = 116, w = _width - 16, h = 38;
     _bg = TFT_BLACK; CLEAR_RECT(x, y - fh - 2, w, h + fh + 4);
     int tf = (s_live_sel == KL_BOTTOM);
     _fg = tf ? (s_live_edit ? (color_t){130,255,150} : (color_t){160,240,255}) : (color_t){110, 110, 120};
@@ -520,7 +520,7 @@ static unsigned adsr_sig(void)
 static void draw_lfo(void)
 {
     int fh = TFT_getfontheight();
-    int x = 8, y = dial_cy() + 20 + 2 * fh + 21, w = _width - 16, h = 38;
+    int x = 8, y = 116, w = _width - 16, h = 38;
     _bg = TFT_BLACK; CLEAR_RECT(x, y - fh - 2, w, h + fh + 4);
 
     int tf = (s_live_sel == KL_BOTTOM);
@@ -598,10 +598,7 @@ static void live_full_redraw(void)
     draw_dials();
     draw_bottom();    s_sig_adsr = bottom_sig();
     s_skip_clear = false;
-    _fg = (color_t){90, 90, 90};
-    TFT_setFont(DEF_SMALL_FONT, NULL);
-    TFT_print("turn:pick  press:edit  hold:back    CV1:pitch TR1:gate", 6, _height - TFT_getfontheight() - 1);
-    TFT_setFont(DEFAULT_FONT, NULL);
+    // (no hint line since 12-23, as on Synth; its rows went to the wave)
 }
 
 // edit the focused element by a detent (dials re-arm knob takeover so the value

@@ -9,8 +9,6 @@
 #include "setup_menu.h"
 #include "ui_events.h"
 #include "tft.h"
-#include "knobstrip.h"
-#include "btnline.h"
 #include "tftspi.h"
 #include "machine.h"
 #include "sample_browser.h"
@@ -31,9 +29,12 @@ static void note_name(float freq, char *buf, size_t n)
     snprintf(buf, n, "%s%d", NOTE_NAMES[midi % 12], midi / 12 - 1);
 }
 
+// Page order since 12-23 (Arlo): wave, ENV / LFO panel, then the four dials along the BOTTOM, over the knobs.
+#define DIAL_CY 191
+#define PANEL_Y 116
 static bool s_last_gate;
 static int  s_last_note = -9999;
-static unsigned s_sig_adsr = 0, s_sig_osc = 0;
+static unsigned s_sig_dial[4], s_sig_adsr = 0, s_sig_osc = 0;
 // Redraw-speed discipline (2026-09-09): every element clears its own rect so
 // it can be redrawn alone; a FULL redraw already cleared the screen, so the
 // per-element clears are skipped then (they were ~56k px of overdraw on top
@@ -127,7 +128,7 @@ static void draw_osc(void)
     // onto one pixel row and read as a FLAT, truncated top and bottom. The band
     // now runs from just under the header (clear ends fh+12) to just above the
     // dials' clear (starts fh+50), so amp is 14.
-    int x = 8, y0 = fh + 14, w = _width - 16, h = 80, cy = y0 + h / 2;   // (32 until 12-23: the dials' room is the wave's now)
+    int x = 8, y0 = fh + 14, w = _width - 16, h = 62, cy = y0 + h / 2;
     _bg = TFT_BLACK; CLEAR_RECT(x - 1, y0 - 2, w + 2, h + 4);
     // encoder-nav focus = a BOLDER trace (2 px, brighter), not a box
     int foc = (s_live_sel == 0);
@@ -158,6 +159,40 @@ static void draw_osc(void)
     }
 }
 
+// ---- a knob dial: ring + pointer, label + value below ----------------------
+static void dial(int cx, int cy, int r, float v01, const char *lab, const char *val, bool live, int hi)
+{
+    int fh = TFT_getfontheight();
+    if (v01 < 0) v01 = 0;
+    if (v01 > 1) v01 = 1;
+    _bg = TFT_BLACK;
+    // clear generously: the pointer now ESCAPES past the ring (to r+7) and the
+    // focus ring sits at r+4 — cover both + the label row so nothing is stranded
+    int m = r + 8;
+    CLEAR_RECT(cx - m, cy - m, m * 2, m + r + fh + 8);
+    if (hi) {                                          // encoder-nav focus ring
+        color_t hc = hi == 2 ? (color_t){130, 255, 150} : (color_t){150, 150, 170};
+        TFT_drawCircle(cx, cy, r + 3, hc);
+        if (hi == 2) TFT_drawCircle(cx, cy, r + 4, hc);
+    }
+    // a knob that hasn't taken over yet (dev unit / untouched) reads dim
+    color_t ring = live ? (color_t){0,150,220} : (color_t){70,70,80};
+    TFT_drawCircle(cx, cy, r, ring);
+    // pointer that ESCAPES the ring: a radial tick from just inside the rim to
+    // past it, leaving the centre free for the value readout
+    float ang = (-135.0f + v01 * 270.0f) * 0.01745329f;   // deg->rad, 0 = 12 o'clock
+    float sn = sinf(ang), cs = cosf(ang);
+    color_t ncol = live ? (color_t){255,255,255} : (color_t){175,175,185};
+    TFT_drawLine(cx + (int)(sn * (r - 3)), cy - (int)(cs * (r - 3)),
+                 cx + (int)(sn * (r + 7)), cy - (int)(cs * (r + 7)), ncol);
+    // value in the MIDDLE of the dial
+    _fg = TFT_WHITE;
+    TFT_print((char*)val, cx - TFT_getStringWidth((char*)val)/2, cy - fh / 2);
+    // label stays BELOW the circle
+    _fg = (color_t){130,130,140};
+    TFT_print((char*)lab, cx - TFT_getStringWidth((char*)lab)/2, cy + r + 4);
+}
+
 // K5 is engine-specific — report its label / value / normalized position
 static void k5_desc(const char **lab, char *val, size_t vn, float *v01)
 {
@@ -166,39 +201,57 @@ static void k5_desc(const char **lab, char *val, size_t vn, float *v01)
     else                          { *lab = "shape";  *v01 = sy.shape;           snprintf(val, vn, "%.0f%%", sy.shape * 100.0f); }
 }
 
-// The four knobs, in knob order: K5 timbre / K6 env>cut / K7 resonance / K8 cutoff. Since 12-23 they are the
-// shared knob strip along the bottom (they were four round dials in the middle of the page), with the shared
-// button line over it. The encoder can still pick one and edit it: the cell's name shows the focus.
-#define STRIP_Y (_height - KSTRIP_H)
-#define PANEL_Y 136                      // top of the ENV / LFO graph (its title sits a text row above)
-static kstrip_t s_strip;
-static const color_t STRIP_COL = {120, 190, 235};
-static void draw_dials_f(bool force)
+// four macro dials, in knob order: K5 timbre / K6 env>cut / K7 resonance / K8 cutoff.
+// Each is drawn on its own so a knob move repaints ONE dial (~5k px), not four.
+static unsigned dial_sig(int i)
 {
-    kstrip_cell_t c[KSTRIP_N];
-    memset(c, 0, sizeof(c));
-    static const uint8_t dest[4] = { SYM_TIMBRE, SYM_ENVCUT, SYM_RES, SYM_CUTOFF };
-    for (int k = 0; k < 4; k++) { c[k].live = sy.mtx.live[dest[k]]; c[k].knob01 = sy.mtx.pos01[dest[k]]; c[k].focus = (uint8_t)slive_focus(k + 1); }
-    const char *l0; char v0[16];
-    k5_desc(&l0, v0, sizeof(v0), &c[0].v01);
-    snprintf(c[0].label, sizeof(c[0].label), "%s", l0); KSTRIP_VAL(c[0].val, "%s", v0);
-    snprintf(c[1].label, sizeof(c[1].label), "env>f"); KSTRIP_VAL(c[1].val, "%.0f%%", sy.env_to_cut * 100.0f); c[1].v01 = sy.env_to_cut;
-    snprintf(c[2].label, sizeof(c[2].label), "res");   KSTRIP_VAL(c[2].val, "%.0f%%", sy.res01 * 100.0f);      c[2].v01 = sy.res01;
-    snprintf(c[3].label, sizeof(c[3].label), "cutoff");
-    if (sy.cutoff_base >= 1000.0f) KSTRIP_VAL(c[3].val, "%.1fk", sy.cutoff_base / 1000.0f);
-    else                           KSTRIP_VAL(c[3].val, "%.0f", sy.cutoff_base);
-    c[3].v01 = logf(sy.cutoff_base / 10.0f) / logf(600.0f);
-    const bool again = kstrip_draw(&s_strip, STRIP_Y, c, STRIP_COL);
-    // the gate's button says GATE, green while a note is held; the other button does nothing here
-    const bool g2 = sy.gate_src == 9;
-    const btnline_t l = { .a = g2 ? "-" : "GATE", .b = g2 ? "GATE" : "-", .r = "",
-                          .ca = !g2 && sy.gate ? BTNLINE_PLAY : BTNLINE_PLAIN, .cb = g2 && sy.gate ? BTNLINE_PLAY : BTNLINE_PLAIN, .cr = BTNLINE_PLAIN };
-    btnline_over_strip(STRIP_Y, &l, force || again);
-    _bg = TFT_BLACK;
+    switch (i) {
+        case 0: { float k5 = sy.engine == ENG_FM ? sy.fm_index : sy.engine == ENG_WT ? sy.fold : sy.shape;
+                  return (unsigned)(k5 * 1000.0f) * 17u + (unsigned)sy.engine * 7u + (sy.mtx.live[SYM_TIMBRE] ? 1u : 0u) + (unsigned)slive_focus(1) * 3u; }
+        case 3:   return (unsigned)(sy.cutoff_base) * 131u + (sy.mtx.live[SYM_CUTOFF] ? 2u : 0u) + (unsigned)slive_focus(4) * 3u;
+        case 2:   return (unsigned)(sy.res01 * 1000.0f) * 29u + (sy.mtx.live[SYM_RES] ? 4u : 0u) + (unsigned)slive_focus(3) * 3u;
+        default:  return (unsigned)(sy.env_to_cut * 1000.0f) * 41u + (sy.mtx.live[SYM_ENVCUT] ? 8u : 0u) + (unsigned)slive_focus(2) * 3u;
+    }
 }
-static void draw_dials(void) { draw_dials_f(true); }
-static void draw_dial(int i) { (void)i; draw_dials_f(false); }
-static int draw_dials_changed(void) { draw_dials_f(false); return 0; }
+static void draw_dial(int i)
+{
+    int fh = TFT_getfontheight();
+    int cy = DIAL_CY, r = 24;   // +40 (was +32): extra room for the escaping needle below the osc strip
+    static const int cx[4] = { 40, 120, 200, 280 };    // recentred + slightly tighter for the escaping-needle dials
+    char val[16];
+    switch (i) {
+        case 0: {                                          // K5 timbre (engine-aware)
+            const char *l0; float n0;
+            k5_desc(&l0, val, sizeof(val), &n0);
+            dial(cx[0], cy, r, n0, l0, val, sy.mtx.live[SYM_TIMBRE], slive_focus(1));
+            break;
+        }
+        case 3: {                                          // K8 cutoff (invert the log map -> 0..1)
+            float cv = logf(sy.cutoff_base / 10.0f) / logf(600.0f);
+            if (sy.cutoff_base >= 1000.0f) snprintf(val, sizeof(val), "%.1fk", sy.cutoff_base / 1000.0f);
+            else                           snprintf(val, sizeof(val), "%.0f", sy.cutoff_base);
+            dial(cx[3], cy, r, cv, "cut", val, sy.mtx.live[SYM_CUTOFF], slive_focus(4));
+            break;
+        }
+        case 2:                                            // K7 resonance
+            snprintf(val, sizeof(val), "%.0f%%", sy.res01 * 100.0f);
+            dial(cx[2], cy, r, sy.res01, "res", val, sy.mtx.live[SYM_RES], slive_focus(3));
+            break;
+        default:                                           // K6 env>cut
+            snprintf(val, sizeof(val), "%.0f%%", sy.env_to_cut * 100.0f);
+            dial(cx[1], cy, r, sy.env_to_cut, "env>f", val, sy.mtx.live[SYM_ENVCUT], slive_focus(2));
+            break;
+    }
+    s_sig_dial[i] = dial_sig(i);
+}
+static void draw_dials(void) { for (int i = 0; i < 4; i++) draw_dial(i); }
+// redraw only the dials whose value/focus changed; returns how many
+static int draw_dials_changed(void)
+{
+    int n = 0;
+    for (int i = 0; i < 4; i++) if (dial_sig(i) != s_sig_dial[i]) { draw_dial(i); n++; }
+    return n;
+}
 
 // ---- ADSR envelope shape (a polyline you can read at a glance) --------------
 static void draw_adsr(void)
@@ -337,10 +390,10 @@ static void live_full_redraw(void)
     s_skip_clear = true;                 // the screen is already black
     draw_header();
     draw_osc();         s_sig_osc   = osc_sig();
+    draw_dials();
     draw_bottom();      s_sig_adsr  = bottom_sig();
     s_skip_clear = false;
-    kstrip_reset(&s_strip);
-    draw_dials();
+    // (no hint line since 12-23: Arlo, Synth and Keys need no button or encoder hints; its rows went to the wave)
 }
 
 // edit the focused element by a detent (dials re-arm knob takeover)
