@@ -75,10 +75,10 @@ static void note_name_midi(int midi, char *buf, size_t n)
 }
 
 // ---- Live geometry ---------------------------------------------------------
-static int L_wy(void) { return TFT_getfontheight() + 17; }
+static int L_wy(void) { return 38; }       // under the two-row header (small line + the 24 px patch name)
 #define L_WX 8
 #define L_WW (_width - 16)
-#define L_WH   58      // (46 until 12-23: the hint line's rows)
+#define L_WH   68      // (46 until 12-23: the hint line's rows)
 
 static int loop_x(uint32_t frame)
 {
@@ -209,12 +209,11 @@ static unsigned s_patch_shown;
 static unsigned patch_hash(void) { unsigned h = 2166136261u; for (const char *q = inst.patch; *q; q++) h = (h ^ (unsigned char)*q) * 16777619u; return h; }
 static void draw_header(void)
 {
-    int fh = TFT_getfontheight();
     // Two rows since 12-23, as on Synth and Tape: machine and sample small on top, the PATCH big under it.
-    _bg = TFT_BLACK; CLEAR_RECT(0, 0, _width - NOTE_FIELD_W, fh + 14);
+    _bg = TFT_BLACK; CLEAR_RECT(0, 0, _width - NOTE_FIELD_W, 37);
     TFT_setFont(DEF_SMALL_FONT, NULL);
     _fg = (color_t){150, 155, 172}; TFT_print("Synth", 6, 2);
-    TFT_setFont(DEJAVU18_FONT, NULL);
+    TFT_setFont(DEJAVU24_FONT, NULL);          // (18 px until 12-23: Arlo, a little bigger; Tape's title size)
     _fg = inst.patch[0] ? TFT_WHITE : (color_t){120, 124, 138};
     TFT_print(inst.patch[0] ? inst.patch : "unsaved", 6, 12);
     TFT_setFont(DEFAULT_FONT, NULL);
@@ -500,8 +499,8 @@ static int draw_dials_changed(void)
 // name in its upper right corner. There is no title row any more, so the graphs have its height too. The left
 // name is the strip's header (press it: the LFO view); the right name is envelope 2's DESTINATION (click in, turn).
 #define ENV_X 8
-#define ENV_TOP 99
-#define ENV_H 54
+#define ENV_TOP 111                     // (99 and 54 tall for an hour: Arlo, shorter graphs, the wave and the title got the rows)
+#define ENV_H 40
 static const char *e2_name(void) { return inst.env2_dest == E2_PITCH ? "PIT" : inst.env2_dest == E2_TIMBRE ? "TMB" : "FLT"; }
 static void draw_env(int x, int w, const char *name, int name_focus, float ta, float td, float sus, float tr, int pt)
 {
@@ -562,13 +561,13 @@ static unsigned adsr_sig(void)
 // cell relabels itself rather than showing a dead control.
 static void draw_lfo(void)
 {
-    int fh = TFT_getfontheight();
-    int x = 8, y = 116, w = _width - 16;
-    _bg = TFT_BLACK; CLEAR_RECT(ENV_X, ENV_TOP - 2, w, ENV_H + 4);      // (the envelope view's rect: 97..155)
+    int x = 8, y = ENV_TOP + 8, w = _width - 16;
+    _bg = TFT_BLACK; CLEAR_RECT(ENV_X, ENV_TOP - 2, w, ENV_H + 4);      // (the envelope view's rect)
 
     int tf = (s_live_sel == KL_BOTTOM);
     _fg = tf ? (s_live_edit ? (color_t){130,255,150} : (color_t){160,240,255}) : (color_t){110,110,120};
-    TFT_print("LFO", x, y - fh - 2);
+    TFT_setFont(DEF_SMALL_FONT, NULL);         // (small since 12-23: the strip is 40 rows, title + names + values must fit)
+    TFT_print("LFO", x, ENV_TOP - 1);
     // the live tempo sits next to the title so sync is legible at a glance
     float bpm = clock_core_beat_bpm();
     _fg = (color_t){70,70,80};
@@ -576,7 +575,7 @@ static void draw_lfo(void)
     char t[28];
     if (inst.lfo_sync) snprintf(t, sizeof(t), bpm > 0 ? "clk %.1f" : "no clock", bpm);
     else               snprintf(t, sizeof(t), "free");
-    TFT_print(t, x + 34, y - fh);
+    TFT_print(t, x + 34, ENV_TOP - 1);
     TFT_setFont(DEFAULT_FONT, NULL);
 
     static const char *lab[KL_LFO_N] = { "sync", "div", "shape", "amt", "dest" };
