@@ -538,6 +538,7 @@ static void draw_wave(void)
 // moment after the input reached full scale. Falls about its length a second.
 static int16_t s_mt_fall[2];
 static uint8_t s_mt_clip[2], s_mt_clipdrawn[2];
+static uint8_t s_in_clip;
 static int meter_px(int pk, int h)
 {
     if (pk < 130) return 0;                                   // under -48 dB
@@ -547,6 +548,8 @@ static int meter_px(int pk, int h)
 }
 static void draw_meter(bool full)
 {
+    // (the input's clip light is the stopped trace turning yellow, Arlo 12-23: held about half a second)
+    if (tp.in_pk[0] >= 32700 || tp.in_pk[1] >= 32700) s_in_clip = 12; else if (s_in_clip) s_in_clip--;
     if (!TAPE_VU) { tp.in_pk[0] = tp.in_pk[1] = 0; return; }
     const int h = MT_W;
     int g_top = h * 36 / 48, a_top = h * 45 / 48;             // -12 dB and -3 dB
@@ -1121,10 +1124,10 @@ static int tape_main_handler(int it_id, int event, void *ev_data)
                 if (up != s_strip_scope) draw_wave();                       // the strip changes hands
                 if (up && tp.scope_mode != s_scope_mode_was) scope_reset(&s_scope);
                 s_scope_mode_was = tp.scope_mode;
-                const uint8_t col = tp.recording ? 2 : tp.playing ? 1 : 0;
+                const uint8_t col = tp.recording ? 2 : tp.playing ? 1 : s_in_clip ? 3 : 0;
                 if (up && col != s_scope_col) scope_recolor(&s_scope);      // same picture, new colour: nothing is blanked
                 s_scope_col = col;
-                const color_t sfg = wave_lit(), sdim = {40, 44, 58};        // the waveform's own colours: blue, red, green
+                const color_t sfg = col == 3 ? (color_t){250, 215, 40} : wave_lit(), sdim = {40, 44, 58};   // the waveform's own colours: blue, red, green; yellow = the input is clipping
                 if (!up) ;
                 else if (!tp.scope_mode) scope_draw(&s_scope, &tp.scope, W_X, w_y(), W_W, w_h(), sfg, sdim);
                 else if (++s_scope_div & 1) scope_draw_stand(&s_scope, &tp.scope, W_X, w_y(), W_W, w_h(), sfg, sdim);   // every other tick: it can be the whole strip

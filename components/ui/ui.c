@@ -188,7 +188,12 @@ static void ui_ev_loop(void* pvParams)
 }
 
 
-void configDisplay(){
+// THE PANEL IS WOKEN FIRST THING (Arlo 12-23). Its backlight is hard-wired on, and an ILI9341 that has not been
+// initialised shows white: the card mount and the boot reserves used to run before this, all of it on a white
+// screen. The init ends in a black fill. What needs the card (the SPI clock setting, the boot screen) is in
+// configDisplay, after the mount. White before app_main (the bootloader, the PSRAM test) cannot be reached from here.
+static spi_lobo_device_handle_t s_disp_spi_early;
+static void displayWake(void){
     esp_err_t ret;
     // set up TFT
     TFT_PinsInit();
@@ -212,7 +217,7 @@ void configDisplay(){
         .flags=LB_SPI_DEVICE_HALFDUPLEX            // ALWAYS SET  to HALF DUPLEX MODE!! for display spi
               | LB_SPI_DEVICE_NO_DUMMY,            // writes at >=40 MHz through the GPIO matrix must not get the read-side dummy clock (reads stay <=10 MHz, see /tftread)
     };
-    vTaskDelay(500 / portTICK_RATE_MS);
+    vTaskDelay(120 / portTICK_RATE_MS);        // (was 500: the panel's own power-up time is long past by now)
     // ==== Initialize the SPI bus and attach the LCD to the SPI bus ====
 
 	ret=spi_lobo_bus_add_device(SPI_BUS, &buscfg, &devcfg, &spi);
@@ -232,6 +237,11 @@ void configDisplay(){
     printf("SPI: display init...\r\n");
     TFT_display_init();
     printf("OK\r\n");
+    s_disp_spi_early = spi;
+}
+
+void configDisplay(){
+    spi_lobo_device_handle_t spi = s_disp_spi_early;
 	
 	// ---- Detect maximum read speed ----
 	max_rdclock = find_rd_speed();
@@ -363,6 +373,7 @@ void initUI(){
     params->ui_evt_queue = ui_ev_queue;
     params->user_data = NULL;
 
+    displayWake();
     mountSDStorage();
     // PSRAM buffers that live for the whole boot, taken FIRST so they sit at the
     // bottom of the heap: allocated lazily (first /files call, first browse,
