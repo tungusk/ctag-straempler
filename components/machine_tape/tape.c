@@ -623,7 +623,7 @@ static void tp_meter(const int32_t *in, int frames)
     const bool st = tp_st();
     for (int f = 0; f < frames; f++) {
         int32_t l = (int16_t)(in[f * 2] >> 16), r = (int16_t)(in[f * 2 + 1] >> 16);
-        scope_put(&tp.scope, (int16_t)((l + r) >> 1));          // the screen's input scope (menu/scope.h)
+        if (!tp.scope_out) scope_put(&tp.scope, (int16_t)((l + r) >> 1));   // the screen's scope (menu/scope.h): the input, unless the tape plays
         if (!st) l = r = (l + r) >> 1;
         if (l < 0) l = -l;
         if (r < 0) r = -r;
@@ -1250,6 +1250,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     tp_rk.cv_rv  = TP_MX(TPM_RVMX);
     #undef TP_MX
 
+    tp.scope_out = tp.playing && !tp.recording;      // playing: the scope shows what the tape puts out (Arlo 12-22, in green)
     tp_meter(in, MACHINE_BLOCK / 2);
     if (tp.rec_dest == TPD_CARD) { tape_card_process(out, in, io); return; }
 
@@ -1567,6 +1568,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         float o = vo * rt.k1437_s_lvl * tp_mute_step() * (28000.0f / 32767.0f);
         if (o > 32000.0f) o = 32000.0f; else if (o < -32000.0f) o = -32000.0f;
         int32_t s = ((int32_t)(int16_t)o) << 16;
+        if (tp.scope_out) scope_put(&tp.scope, (int16_t)o);
         out[f * 2] = s;
         out[f * 2 + 1] = s;
     }

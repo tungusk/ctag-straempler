@@ -462,28 +462,43 @@ static void draw_crop_sel(void)
 // fixed: the input is drawn to the waveform's own scale, so what comes in and what was recorded look the same
 // height (Arlo 12-22: the fitted scope made the input look taller than the take)
 static scope_view_t s_scope = { .fixed = true };
-// The strip is the input scope whenever the tape is stopped, loop or no loop (Arlo 12-22: "instead of the
-// waveform"); the loop's waveform is back the moment it plays. Stopped, it also comes back while it is being
-// worked on: the encoder on IN / window / OUT, a grab, and for two seconds after Length or Scrub moved the loop.
+// THE STRIP IS THE SCOPE (Arlo 12-22), in the transport's colour, and it changes colour without a blink:
+//   stopped    blue   the input ("instead of the waveform")
+//   a new take red    the input; a take that runs out of tape goes straight back to blue
+//   playing    green  what the tape puts out, while the loop is the whole one: Length full, Scrub at home
+// THE WAVEFORM takes the strip when there is a loop to look at: playing with Length or Scrub off their full /
+// home places, an overdub (the loop it is written into), and at any time while the loop is being worked on:
+// the encoder on IN / window / OUT, a grab, and for two seconds after Length or Scrub moved it.
 #define WAVE_HOLD_TICKS 50
 static int s_wave_hold;
+static bool s_strip_scope;               // the strip holds the scope's picture now
+static bool loop_whole(void)
+{
+    uint32_t a, b; tape_eff_window(&a, &b);
+    return a == tp.in_pt && b == (tp.out_pt > tp.in_pt ? tp.out_pt : tp.len);
+}
 static bool scope_up(void)
 {
     if (tp.tr2_armed || tp.rec_dest == TPD_CARD) return false;
-    if (tp.recording) return tp.rec_extend;     // a fresh take keeps the scope, in red (Arlo 12-22); an overdub shows the loop it is written into
-    if (tp.playing) return false;
-    return tp.len == 0 || (s_wave_hold == 0 && !tb_is_crop(s_btn) && !s_grab);
+    if (tp.recording) return tp.rec_extend;
+    if (tp.len == 0) return true;
+    if (s_wave_hold || tb_is_crop(s_btn) || s_grab) return false;
+    return tp.playing ? loop_whole() : true;
 }
 static void draw_wave(void)
 {
     int y0 = w_y(), h = w_h();
-    if (tp.len && scope_up()) {
-        _bg = TFT_BLACK; CLEAR_RECT(W_X - 2, y0, W_W + 4, h);
-        scope_reset(&s_scope);
+    if (scope_up()) {
+        if (!s_strip_scope) {                   // (already the scope: leave its picture alone)
+            _bg = TFT_BLACK; CLEAR_RECT(W_X - 2, y0, W_W + 4, h);
+            scope_reset(&s_scope);
+            s_strip_scope = true;
+        }
         s_last_ph = -1;
         s_wave_len = tp.len;
         return;
     }
+    s_strip_scope = false;
     if (tp.len && draw_wave_blit()) {          // the fast path paints every pixel of the strip
         draw_crop_sel();
         s_last_ph = -1;
@@ -502,9 +517,7 @@ static void draw_wave(void)
             TFT_print("straight to the card (no 30s limit)", W_X + 16, y0 + h / 2 + 2);
         } else {
             // THE INPUT, LIVE (Arlo 12-21: the scope's first job, "tape when stopped, showing input signal being
-            // live"): the empty strip is a scope on the line input; the fast tick sweeps it. The two lines of
-            // help that stood here are the button line's and the hint row's job now.
-            scope_reset(&s_scope);
+            // live"): scope_up() is true here, so this is not reached; kept for a page that turns the scope off.
         }
         s_last_ph = -1;
         s_wave_len = 0;
@@ -908,6 +921,7 @@ static void main_full_redraw(void)
     _bg = TFT_BLACK; _fg = TFT_WHITE;
     s_skip_clear = true;                 // the screen is already black
     draw_header();  s_sig_head = head_sig(); s_sig_name = name_sig();
+    s_strip_scope = false;               // (whatever the strip held went with the screen)
     draw_wave();                         // includes the crop highlight
     draw_playhead();
     draw_meter(true);
@@ -1063,14 +1077,17 @@ static int tape_main_handler(int it_id, int event, void *ev_data)
             tape_drop_adopt_kick();          // finish a crop once its file is closed
             tape_card_service();
             ui_fast_tick_request(40);        // this page animates: ~25 frames a second while it is up
-            if (s_wave_hold && --s_wave_hold == 0) draw_wave();      // the loop was left alone: back to the scope
-            {   // the input scope, while the tape is stopped (blue: the stopped colour)
-                static bool s_scope_was;
-                static uint8_t s_scope_mode_was, s_scope_div;
+            if (s_wave_hold) s_wave_hold--;
+            {   // the scope (see scope_up)
+                static uint8_t s_scope_mode_was, s_scope_div, s_scope_col = 255;
                 const bool up = scope_up();
-                if (up && (!s_scope_was || tp.scope_mode != s_scope_mode_was)) scope_reset(&s_scope);
-                s_scope_was = up; s_scope_mode_was = tp.scope_mode;
-                const color_t sfg = wave_lit(), sdim = {40, 44, 58};        // the waveform's own colours: blue stopped, red recording
+                if (up != s_strip_scope) draw_wave();                       // the strip changes hands
+                if (up && tp.scope_mode != s_scope_mode_was) scope_reset(&s_scope);
+                s_scope_mode_was = tp.scope_mode;
+                const uint8_t col = tp.recording ? 2 : tp.playing ? 1 : 0;
+                if (up && col != s_scope_col) scope_recolor(&s_scope);      // same picture, new colour: nothing is blanked
+                s_scope_col = col;
+                const color_t sfg = wave_lit(), sdim = {40, 44, 58};        // the waveform's own colours: blue, red, green
                 if (!up) ;
                 else if (!tp.scope_mode) scope_draw(&s_scope, &tp.scope, W_X, w_y(), W_W, w_h(), sfg, sdim);
                 else if (++s_scope_div & 1) scope_draw_stand(&s_scope, &tp.scope, W_X, w_y(), W_W, w_h(), sfg, sdim);   // every other tick: it can be the whole strip

@@ -254,6 +254,7 @@ typedef struct {
     uint32_t ovr_last;                // overdub at speed > 1: the last frame written (gap fill)
     volatile uint32_t rec_clip;       // input samples at full scale while this take was recorded (0 = clean)
     uint8_t  scope_mode;              // Setup Input Scope: 0 sweep (the level, drawn across), 1 standing (the wave itself)
+    bool     scope_out;               // the scope is fed the OUTPUT this block (playing, not recording), else the input
     scope_tap_t scope;                // the input, for the scope the page shows while the tape is empty and stopped
     volatile uint16_t in_pk[2];       // input meter: peak per side since the screen last read it (0..32767)
     // ui hints

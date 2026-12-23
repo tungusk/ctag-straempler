@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>
+#include <string.h>
 #include "tft.h"
 
 // scope — a small oscilloscope a machine can put in any rectangle of its page (Arlo 12-21: "something like a
@@ -85,6 +86,8 @@ typedef struct {
     uint8_t  ylo[SCOPE_CAP], yhi[SCOPE_CAP];   // (standing) what each column shows, to send only what changed
 } scope_view_t;
 
+// the trace's colour changed: the standing trace is repainted on its next draw, with nothing blanked in between
+static inline void scope_recolor(scope_view_t *v) { memset(v->ylo, 255, sizeof(v->ylo)); memset(v->yhi, 255, sizeof(v->yhi)); v->seq--; }
 void scope_reset(scope_view_t *v);          // page entry, or the rectangle was painted over
 // one tick's worth of the sweep. fg = the trace, dim = the centre line. Returns false if a buffer could not be had.
 bool scope_draw(scope_view_t *v, const scope_tap_t *t, int x, int y, int w, int h, color_t fg, color_t dim);
