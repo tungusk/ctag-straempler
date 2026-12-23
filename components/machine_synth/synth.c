@@ -332,6 +332,7 @@ static cJSON *synth_preset_save(void)
     cJSON_AddNumberToObject(o, "fold", sy.fold);
     cJSON_AddNumberToObject(o, "pcv", sy.pitch_src);
     cJSON_AddNumberToObject(o, "gtr", sy.gate_src);
+    cJSON_AddStringToObject(o, "pat", sy.patch);
     cvmtx_save(&sy.mtx, o);                  // matrix ("mxs"/"mxa")
     cJSON_AddNumberToObject(o, "cvv", 2);
     return o;
@@ -387,6 +388,7 @@ static void synth_preset_load(const cJSON *node)
     }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "pcv")) && cJSON_IsNumber(j)) sy.pitch_src = (int8_t)(j->valueint & 7);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "gtr")) && cJSON_IsNumber(j)) sy.gate_src = (j->valueint == 9) ? 9 : 8;
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "pat")) && cJSON_IsString(j)) strlcpy(sy.patch, j->valuestring, sizeof(sy.patch));
     {   // a knob map saved before the module-wide knob order (12-19) is dropped
         const cJSON *cvv = cJSON_GetObjectItemCaseSensitive(node, "cvv");
         if (cvv && cJSON_IsNumber(cvv) && cvv->valueint >= 2) {
@@ -403,7 +405,11 @@ static const preset_store_t SY_PS = { "/sdcard/usr/synth", "PAT_" };
 
 int synth_patch_save(char *id_out, size_t n)
 {
-    return preset_store_save(&SY_PS, synth_preset_save(), id_out, n);
+    char id[12] = "";
+    const int r = preset_store_save(&SY_PS, synth_preset_save(), id, sizeof(id));
+    if (r == 0) strlcpy(sy.patch, id, sizeof(sy.patch));      // (the file itself still carries the name it was made from)
+    if (id_out && n) strlcpy(id_out, id, n);
+    return r;
 }
 
 // load a patch by id (0 ok). Re-arms knob takeover against the new values.
@@ -413,6 +419,7 @@ int synth_patch_load(const char *id)
     if (!root) return -1;
     synth_preset_load(root);
     cJSON_Delete(root);
+    strlcpy(sy.patch, id, sizeof(sy.patch));
     cvmtx_rearm(&sy.mtx);       // knobs recapture against the loaded values
     return 0;
 }

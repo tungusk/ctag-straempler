@@ -160,6 +160,7 @@ typedef struct {
     // live (UI)
     int   cv1_disp;
     float note_disp;          // last played note
+    char  patch[12];          // the patch last saved or loaded ("" = none yet): the page's title
     // MULTISAMPLE. One PSRAM ARENA, bump-allocated, NOT one malloc per zone:
     // eight separate 2 MB requests is exactly what fragmented the pool on
     // 2026-07-26 and left Keys unable to load anything at all until a reboot

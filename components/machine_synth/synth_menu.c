@@ -94,6 +94,7 @@ static unsigned s_sig_hdr;
 static unsigned hdr_sig(void)
 {
     unsigned h = 2166136261u ^ (unsigned)sy.engine ^ ((unsigned)slive_focus(0) << 8);
+    for (const char *q = sy.patch; *q; q++) h = (h ^ (unsigned char)*q) * 16777619u;
     for (const char *c = sy.wave_name; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
     return h;
 }
@@ -102,8 +103,14 @@ static void draw_header(void)
 {
     s_sig_hdr = hdr_sig();
     int fh = TFT_getfontheight();
-    _bg = TFT_BLACK; CLEAR_RECT(0, 0, _width - NOTE_FIELD_W, fh + 12);
-    _fg = TFT_WHITE; TFT_print("Synth", 6, 4);
+    // Two rows since 12-23, as on Tape: the machine and its engine small on top, the PATCH big under it.
+    _bg = TFT_BLACK; CLEAR_RECT(0, 0, _width - NOTE_FIELD_W, fh + 14);
+    TFT_setFont(DEF_SMALL_FONT, NULL);
+    _fg = (color_t){150, 155, 172}; TFT_print("Synth", 6, 2);
+    TFT_setFont(DEJAVU18_FONT, NULL);
+    _fg = sy.patch[0] ? TFT_WHITE : (color_t){120, 124, 138};
+    TFT_print(sy.patch[0] ? sy.patch : "unsaved", 6, 12);
+    TFT_setFont(DEFAULT_FONT, NULL);
     const char *eng = sy.engine == ENG_FM ? "FM" : sy.engine == ENG_WT ? "WT" : "VA";
     int hf = slive_focus(0);   // Wave element focus tints the header tag
     if (hf) _fg = hf == 2 ? (color_t){130,255,150} : (color_t){210,190,120};
@@ -113,7 +120,7 @@ static void draw_header(void)
     char htag[28];
     if (sy.wave_name[0]) snprintf(htag, sizeof(htag), "%s %.24s", eng, sy.wave_name);   // header width: same cap as before
     else                 snprintf(htag, sizeof(htag), "%s", eng);
-    TFT_print(htag, 62, 6);
+    TFT_print(htag, 46, 2);
     TFT_setFont(DEFAULT_FONT, NULL);
     // note name stays green — the gate flips too fast to read as a colour change
     draw_note();
@@ -129,7 +136,7 @@ static void draw_osc(void)
     // onto one pixel row and read as a FLAT, truncated top and bottom. The band
     // now runs from just under the header (clear ends fh+12) to just above the
     // dials' clear (starts fh+50), so amp is 14.
-    int x = 8, y0 = fh + 14, w = _width - 16, h = 62, cy = y0 + h / 2;
+    int x = 8, y0 = fh + 17, w = _width - 16, h = 60, cy = y0 + h / 2;
     _bg = TFT_BLACK; CLEAR_RECT(x - 1, y0 - 2, w + 2, h + 4);
     // encoder-nav focus = a BOLDER trace (2 px, brighter), not a box
     int foc = (s_live_sel == 0);

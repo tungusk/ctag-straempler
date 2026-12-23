@@ -75,10 +75,10 @@ static void note_name_midi(int midi, char *buf, size_t n)
 }
 
 // ---- Live geometry ---------------------------------------------------------
-static int L_wy(void) { return TFT_getfontheight() + 16; }
+static int L_wy(void) { return TFT_getfontheight() + 17; }
 #define L_WX 8
 #define L_WW (_width - 16)
-#define L_WH   60      // (46 until 12-23: the hint line's rows)
+#define L_WH   58      // (46 until 12-23: the hint line's rows)
 
 static int loop_x(uint32_t frame)
 {
@@ -160,9 +160,8 @@ static void draw_note(void)
 // on a multisample — on its own, not with the whole header.
 static void draw_tag(bool clear)
 {
-    int fh = TFT_getfontheight();
     _bg = TFT_BLACK;
-    if (clear) CLEAR_RECT(54, 0, _width - NOTE_FIELD_W - 54, fh + 12);
+    if (clear) CLEAR_RECT(40, 0, _width - NOTE_FIELD_W - 40, 11);     // the small top row only: the patch name is under it
     int hf = klive_focus(0);   // Sample element focus highlights the file name
     _fg = hf == 2 ? (color_t){130, 255, 150} : hf == 1 ? (color_t){210, 190, 120} : (color_t){130, 130, 140};
     TFT_setFont(DEF_SMALL_FONT, NULL);
@@ -195,15 +194,24 @@ static void draw_tag(bool clear)
     }
     else
         snprintf(tag, sizeof(tag), "%s", kl_z()->sample[0] ? kl_z()->sample : "(no sample)");
-    TFT_print(tag, 54, 6);
+    TFT_print(tag, 40, 2);
     TFT_setFont(DEFAULT_FONT, NULL);
 }
 
+static unsigned s_patch_shown;
+static unsigned patch_hash(void) { unsigned h = 2166136261u; for (const char *q = inst.patch; *q; q++) h = (h ^ (unsigned char)*q) * 16777619u; return h; }
 static void draw_header(void)
 {
     int fh = TFT_getfontheight();
-    _bg = TFT_BLACK; CLEAR_RECT(0, 0, _width - NOTE_FIELD_W, fh + 12);
-    _fg = TFT_WHITE; TFT_print("Keys", 6, 4);
+    // Two rows since 12-23, as on Synth and Tape: machine and sample small on top, the PATCH big under it.
+    _bg = TFT_BLACK; CLEAR_RECT(0, 0, _width - NOTE_FIELD_W, fh + 14);
+    TFT_setFont(DEF_SMALL_FONT, NULL);
+    _fg = (color_t){150, 155, 172}; TFT_print("Keys", 6, 2);
+    TFT_setFont(DEJAVU18_FONT, NULL);
+    _fg = inst.patch[0] ? TFT_WHITE : (color_t){120, 124, 138};
+    TFT_print(inst.patch[0] ? inst.patch : "unsaved", 6, 12);
+    TFT_setFont(DEFAULT_FONT, NULL);
+    s_patch_shown = patch_hash();
     draw_tag(false);
     draw_note();
 }
@@ -730,6 +738,7 @@ static int keys_live_handler(int it_id, int event, void *ev_data)
         }
         case EV_TIMER_REPEATING_SLOW: {
             if ((int)lroundf(inst.note_disp) != s_last_note) draw_note();
+            if (patch_hash() != s_patch_shown) { draw_header(); s_sig_hdr = hdr_sig(); }     // a patch was saved or loaded behind the page
             unsigned hs2 = hdr_sig();
             if (hs2 != s_sig_hdr) { draw_tag(true); s_sig_hdr = hs2; }
             kl_sync_peaks();

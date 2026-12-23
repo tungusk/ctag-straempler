@@ -30,7 +30,7 @@ static const color_t WF_WHITE  = {235, 235, 235}; // no playhead here to compete
 static const color_t ACCENT_F  = {40, 200, 230};  // the filter's sweep strip
 static const color_t WF_B      = {120, 180, 235}; // the B layer: hue IS its identity
 // hit flash cycles red -> green -> blue per trigger
-static const color_t PAD_LIT[3] = {{230, 60, 50}, {40, 200, 90}, {60, 120, 240}};
+static const color_t PAD_LIT[3] = {{40, 210, 95}, {40, 210, 95}, {40, 210, 95}};   // a hit is GREEN, always (12-23: red is for recording only; it cycled red / green / blue)
 static uint8_t s_flash_col[DR_PADS];
 
 // the selected pad lives in dr.sel_pad: the Live encoder picks it, CV6/CV7
@@ -46,7 +46,7 @@ static void pad_cell_rect(int i, int *x, int *y, int *w, int *h){
     int cols = 2, rows = 2;               // 2x2, always
     int fh = TFT_getfontheight();
     int gx = 6, gy = fh + 14;
-    int gw = _width - 12, gh = _height - gy - fh - 10;
+    int gw = _width - 12, gh = _height - gy - 2;       // (to the screen's end since 12-23: no hint line under the pads)
     *w = gw / cols - 4;
     *h = gh / rows - 4;
     *x = gx + (i % cols) * (gw / cols) + 2;
@@ -416,14 +416,7 @@ static void live_full_redraw(void){
     for (int i = 0; i < DR_PADS; i++) draw_pad_cell(i, dr.pad[i].playing);
     s_fbox_mode = -1;                      // force the box to paint
     draw_filter_box();
-    _bg = SCREEN_BG;
-    _fg = (color_t){90, 90, 90};
-    TFT_setFont(DEF_SMALL_FONT, NULL);
-    const char *hint = dr.sel_filter
-        ? "turn:select  press:filter on/off  knob8:sweep  knob7:res"
-        : "turn:select  press:load  hold:setup  knob5/6: level/decay";
-    TFT_print((char*)hint, 6, _height - TFT_getfontheight() - 1);
-    TFT_setFont(DEFAULT_FONT, NULL);
+    _bg = SCREEN_BG;       // (no hint line since 12-23, Arlo: its rows went to the pads)
 }
 
 // turn = pick the pad (or the filter box) the outline and CV6/CV7 follow; only

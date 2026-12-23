@@ -777,11 +777,13 @@ static cJSON *keys_preset_save(void)
     cJSON_AddNumberToObject(o, "nz", inst.nzones);
     cJSON_AddNumberToObject(o, "vz", inst.voice[0].zone);
     cJSON_AddNumberToObject(o, "au", (double)inst.arena_used);
+    cJSON_AddStringToObject(o, "pat", inst.patch);
     return o;
 }
 
 static void keys_preset_load(const cJSON *node)
 {
+    { const cJSON *pj = cJSON_GetObjectItemCaseSensitive(node, "pat"); if (pj && cJSON_IsString(pj)) strlcpy(inst.patch, pj->valuestring, sizeof(inst.patch)); }
     if (!node) return;
     is_zone_t *z = &inst.zone[0];
     cJSON *j;
@@ -932,7 +934,11 @@ static const preset_store_t KS_PS = { "/sdcard/usr/keys", "PAT_" };
 
 int keys_patch_save(char *id_out, size_t n)
 {
-    return preset_store_save(&KS_PS, keys_preset_save(), id_out, n);
+    char id[12] = "";
+    const int r = preset_store_save(&KS_PS, keys_preset_save(), id, sizeof(id));
+    if (r == 0) strlcpy(inst.patch, id, sizeof(inst.patch));
+    if (id_out && n) strlcpy(id_out, id, n);
+    return r;
 }
 
 int keys_patch_load(const char *id)
@@ -941,6 +947,7 @@ int keys_patch_load(const char *id)
     if (!root) return -1;
     keys_preset_load(root);
     cJSON_Delete(root);
+    strlcpy(inst.patch, id, sizeof(inst.patch));
     return 0;
 }
 
