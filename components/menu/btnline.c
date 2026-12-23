@@ -1,5 +1,6 @@
 #include <string.h>
 #include "btnline.h"
+#include "knobstrip.h"
 
 const color_t BTNLINE_PLAIN = {150, 155, 172}, BTNLINE_PLAY = {40, 210, 95},
               BTNLINE_REC = {240, 70, 55}, BTNLINE_WAIT = {235, 180, 50};
@@ -51,4 +52,11 @@ void btnline_draw(int y, int bottom, const btnline_t *l, bool force)
     }
     TFT_setFont(DEFAULT_FONT, NULL);
     _fg = fg0; _bg = bg0;
+}
+
+void btnline_over_strip(int strip_y, const btnline_t *l, bool force)
+{
+    static unsigned s_seen;
+    if (kstrip_paint_seq != s_seen) { s_seen = kstrip_paint_seq; force = true; }
+    btnline_draw(strip_y - 20 + BTNLINE_INTO, strip_y + BTNLINE_INTO, l, force);
 }

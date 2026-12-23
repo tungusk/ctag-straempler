@@ -8,6 +8,7 @@
 #include "knobstrip.h"
 
 #define LIT_US 1200000
+unsigned kstrip_paint_seq;
 
 void kstrip_reset(kstrip_t *st)
 {
@@ -69,6 +70,7 @@ bool kstrip_draw(kstrip_t *st, int y, const kstrip_cell_t cells[KSTRIP_N], color
             TFT_fillRect(kx, by - 3, 2, bh + 6, TFT_WHITE);
         }
     }
+    if (any) kstrip_paint_seq++;
     cfont = keep; _fg = kfg; _bg = kbg;
     return any;
 }

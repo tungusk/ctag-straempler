@@ -258,7 +258,7 @@ static unsigned s_ch_sig[GVM_N];
 static int s_meter_w = -1; static int s_meter_hold = 0, s_hold_n = 0;
 // vertical faders, left to right as the knobs K5..K8, and the output meter on the right
 #define MX_TOP 36
-#define MX_H   124                  // fader travel, px
+#define MX_H   120                  // fader travel, px (124 until 12-22: the button line moved up against the strip)
 #define MX_COL 51                   // column pitch (five faders)
 #define MX_X0  6
 #define MX_FW  28                   // fader width (20 until 12-11: Arlo "widen the bars")
@@ -403,7 +403,8 @@ void gv_btn_line(int y, bool force)
     const color_t *const K[] = { &BTNLINE_PLAIN, &BTNLINE_PLAY, &BTNLINE_REC, &BTNLINE_WAIT };
     const btnline_t l = { .a = a, .b = b, .r = r, .ca = *K[ca], .cb = *K[cb], .cr = *K[cr],
                           .badge_b = gv.sl_on && !(held & 2) };      // the loop is on: black on amber
-    btnline_draw(y, 240 - KSTRIP_H, &l, force);
+    (void)y;                                   // 12-22: hard against the strip on every page, as on the Tracker
+    btnline_over_strip(240 - KSTRIP_H, &l, force);
 }
 
 static int groove_mix_handler(int it_id, int event, void *ev_data)

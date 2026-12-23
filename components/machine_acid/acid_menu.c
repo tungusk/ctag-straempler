@@ -353,7 +353,8 @@ static void own_line(int y, bool force)
     const bool lk = clock_core()->clk.locked && clock_core_src() != CLK_SRC_OFF;
     const btnline_t l = { .a = ac.run ? "STOP" : "START", .b = (ac.sel & 1) ? "NEW B" : "NEW A", .r = lk ? "LOCK" : "NO CLOCK",
                           .ca = ac.run ? BTNLINE_PLAY : BTNLINE_PLAIN, .cb = BTNLINE_PLAIN, .cr = lk ? BTNLINE_PLAY : BTNLINE_WAIT };
-    btnline_draw(y, STRIP_Y, &l, force);
+    (void)y;
+    btnline_over_strip(STRIP_Y, &l, force);
     _bg = TFT_BLACK;
 }
 

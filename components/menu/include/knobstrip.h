@@ -36,5 +36,6 @@ typedef struct {
 } kstrip_t;
 
 void kstrip_reset(kstrip_t *st);     // on page entry: everything repaints, nothing lit
+extern unsigned kstrip_paint_seq;      // goes up whenever any strip repaints a cell (btnline_over_strip follows it)
 // returns true when any cell was repainted (a button line drawn a few rows into the strip's empty top must follow)
 bool kstrip_draw(kstrip_t *st, int y, const kstrip_cell_t cells[KSTRIP_N], color_t accent);

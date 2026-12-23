@@ -632,11 +632,7 @@ static void btn_line(bool force){
         btnline_draw(_height - fh - 1, _height, &l, force);
         return;
     }
-    // centred between what is above (the one deck's bar, or the fader under the tiles) and the strip
-    const int top = dd.ndecks == 1 ? V_LAG_Y + V_LAG_H : H_XF_Y + XF_OVER + 2;
-    int y = top + (sy - top - 20) / 2;
-    if (y < top + 1) y = top + 1;
-    btnline_draw(y, sy, &l, force);
+    btnline_over_strip(sy, &l, force);                   // 12-22: hard against the strip, as on the Tracker (was centred in the gap)
 }
 
 static void live_full_redraw(void){
