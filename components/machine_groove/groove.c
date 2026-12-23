@@ -190,6 +190,7 @@ static esp_err_t groove_start(void)
 
 static void groove_stop(void)
 {
+    clock_core_want_auto(false);
     gv.up = false;
     if (gv.rec) { audio_bounce_stop(); gv.rec = GV_REC_OFF; }     // a take must not outlive the machine that ends it
     gv_sfx_stop();
@@ -411,6 +412,13 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     // clock locks and stops when it goes quiet. Run / TR1 still work by hand in
     // between; the internal clock never starts or stops anything.
     {   const int cs = clock_core_src();
+        // A COLD START WITH NOTHING ON THE CLOCK JACK PLAYS (Arlo 12-23): until a real clock has been seen, Groove
+        // asks the core for its internal stand-in, whatever the Auto setting says. Once a patched clock has locked,
+        // the ask is dropped, so stopping that clock still stops Groove.
+        static bool s_ext_ever;
+        if (gv.blocks < 2) s_ext_ever = false;
+        if (clock_core()->clk.locked && !clock_core_fallback()) s_ext_ever = true;
+        clock_core_want_auto(!s_ext_ever);
         const uint8_t now = (cs >= 0 && cs <= CLK_SRC_AUDIO) ? (clock_core()->clk.locked ? 2 : 1) : 0;
         // (the first second is left alone: the saved Run setting loads just after start. Then a clock that is
         //  ALREADY locked counts as having just locked: selecting Groove beside a running clock used to wait

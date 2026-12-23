@@ -286,6 +286,7 @@ typedef struct {
     int      src;          // CLK_SRC_*
     float    int_bpm;      // INT generator / fallback tempo
     bool     auto_fb;      // clk_auto
+    bool     auto_want;    // the active machine's own ask (clock_core_want_auto), not saved
     bool     fallback;     // INT currently standing in for an external source
     float    last_ext_bpm; // the external source's tempo when it was last locked: the stand-in carries on at it (12-13)
     bool     edge;         // accepted edge in the last block
@@ -395,11 +396,13 @@ void clock_core_set_int_bpm(float bpm)
     s_cc.int_bpm = bpm;
 }
 
+void clock_core_want_auto(bool on) { s_cc.auto_want = on; }
+
 void clock_core_set_auto(bool on)
 {
     cc_ensure();
     s_cc.auto_fb = on;
-    if (!on && s_cc.fallback) { s_cc.fallback = false; cc_relock(); }
+    if (!on && !s_cc.auto_want && s_cc.fallback) { s_cc.fallback = false; cc_relock(); }
 }
 
 // the INT pulse generator: a 50 % square at int_bpm x ppb pulses per minute,
@@ -452,7 +455,7 @@ MACHINE_HOT void clock_core_block(const machine_io_t *io, int frames)
         }
 
         if (!s_cc.fallback && s_cc.ci.clk.locked) { const float b = clockin_beat_bpm(&s_cc.ci); if (b > 0.0f) s_cc.last_ext_bpm = b; }
-        if (s_cc.auto_fb) {
+        if (s_cc.auto_fb || s_cc.auto_want) {
             if (s_cc.fallback) {
                 if (fired) { s_cc.fallback = false; cc_relock(); }   // the jack is back
             } else if (!s_cc.ci.clk.locked && s_cc.ext_idle >= fb_after) {

@@ -154,6 +154,7 @@ int   clock_core_src(void);         void clock_core_set_src(int src);     // CLK
 float clock_core_ppb(void);         void clock_core_set_ppb(float ppb);   // 1/2/4/8
 float clock_core_int_bpm(void);     void clock_core_set_int_bpm(float bpm);
 bool  clock_core_auto(void);        void clock_core_set_auto(bool on);    // INT fallback
+void  clock_core_want_auto(bool on);  // the ACTIVE machine asks for the fallback whatever the setting says (audio task; clear it in stop)
 bool  clock_core_fallback(void);    // INT pulses currently standing in for the source
 float clock_core_beat_bpm(void);    // locked ? detected BEAT tempo : 0 (INT locks too)
 float clock_core_pulse_frames(void); // frames per pulse, sub-frame exact (INT: by construction; external: period_f); 0 = unlocked
