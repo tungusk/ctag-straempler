@@ -176,14 +176,16 @@ static void *load_file_psram(const char *name, long *out_size)
     if (f) { fseek(f, 0, SEEK_END); sz = ftell(f); fseek(f, 0, SEEK_SET); }
     sd_lock_give();
     if (!f) { strlcpy(trk.fail_why, "open failed", sizeof(trk.fail_why)); return NULL; }
-    // SAFETY NET: libxmp's loaders are stack-hungry, and when internal RAM was
-    // tight the render task fell back to a TRIMMED stack — on which a heavy
-    // module used to overrun and PANIC. Cap the loadable size by the stack we
-    // actually got, so a big module is REFUSED cleanly (not a crash). Free
-    // internal RAM (switch to Tracker first / reboot) to lift the cap.
+    // SAFETY NET: libxmp's loaders are stack-hungry, and when internal RAM is
+    // tight the render task falls back to a TRIMMED stack. On the smallest one
+    // a big module is REFUSED cleanly rather than risking an overrun.
+    // The 26.6 KB step is NOT capped: measured on the unit 2026-12-22, loading
+    // peaks at 18.9 KB of stack (7.7 KB left) whatever the size — the same for
+    // a 393 KB and a 982 KB .IT, 4 to 13 channels, and a 410 KB .MOD. The old
+    // 768 KB cap there refused 11 of the card's 17 modules, and 26.6 KB is the
+    // step the unit gets nowadays (largest internal block at boot: 27.6 KB).
     long cap = TRK_MAX_FILE;
-    if (s_render_stack && s_render_stack < 32768)
-        cap = (s_render_stack < 24000) ? (256L * 1024) : (768L * 1024);
+    if (s_render_stack && s_render_stack < 24000) cap = 256L * 1024;
     if (sz <= 0 || sz > cap) {
         sd_lock_take(); fclose(f); sd_lock_give();
         strlcpy(trk.fail_why, sz <= 0 ? "empty" : (cap < TRK_MAX_FILE ? "too big (low RAM)" : "too big"),
@@ -195,7 +197,12 @@ static void *load_file_psram(const char *name, long *out_size)
     // internal RAM tightened (bc_srv +8 KB for shine) and with the 32 KB
     // render stack just claimed, a 16 KB contiguous internal alloc failed on
     // a FRESH boot ("no memory" with a clean heap, bench 2026-07-17)
-    uint8_t *stage = heap_caps_malloc(4096, MALLOC_CAP_DMA);
+    // ...and with the render stack claimed the largest internal block left is
+    // about 4 KB, sometimes a little under (3456 seen 12-22, and then nothing
+    // loaded at all): take a smaller stage rather than fail
+    long stage_n = 4096;
+    uint8_t *stage = NULL;
+    for (; stage_n >= 1024 && !(stage = heap_caps_malloc(stage_n, MALLOC_CAP_DMA)); stage_n /= 2) ;
     if (!buf || !stage) {
         sd_lock_take(); fclose(f); sd_lock_give();
         if (stage) heap_caps_free(stage);
@@ -203,12 +210,12 @@ static void *load_file_psram(const char *name, long *out_size)
         snprintf(trk.fail_why, sizeof(trk.fail_why), "no mem (%s %ldK)",
                  buf ? "stage" : "file", sz / 1024);
         ESP_LOGE(TAG, "load '%s': %s alloc failed (%ld bytes)",
-                 name, buf ? "stage" : "module", buf ? 4096L : sz);
+                 name, buf ? "stage" : "module", buf ? 1024L : sz);
         return NULL;
     }
     long off = 0;
     while (off < sz) {
-        long want = sz - off; if (want > 4096) want = 4096;
+        long want = sz - off; if (want > stage_n) want = stage_n;
         sd_lock_take();
         size_t got = fread(stage, 1, want, f);
         sd_lock_give();
@@ -357,6 +364,7 @@ static void do_load(void)
     // stack headroom after the (deepest) load path — verify the 24 KB is enough
     ESP_LOGI(TAG, "loaded '%s' [%s] %dch; render stack low-water=%u B",
              trk.title, trk.fmt, trk.channels, uxTaskGetStackHighWaterMark(NULL));
+    trk.dbg_lw = uxTaskGetStackHighWaterMark(NULL);
 
     trk.wpos = trk.rpos = 0;
     trk.loading = true;
@@ -739,6 +747,7 @@ static void render_task(void *pv)
             if (trk.wpos - trk.rpos >= (trk.ov_chan >= 0 ? TRK_OV_LEAD / 2 : TRK_LOW_WATER)) trk.loading = false;
             if (!s_logged_play) {                 // one-shot: stack after first mix
                 s_logged_play = true;
+                trk.dbg_lw = uxTaskGetStackHighWaterMark(NULL);
                 ESP_LOGI(TAG, "first play fill; render stack low-water=%u B",
                          uxTaskGetStackHighWaterMark(NULL));
             }
@@ -822,6 +831,7 @@ static esp_err_t tracker_start(void)
     for (int i = 0; i < 3 && !task_ok; i++) {
         task_ok = worker_spawn(&s_rd, render_task, "trk_render", trk_stacks[i], NULL, 5, NULL);
         if (task_ok) {
+            trk.dbg_stk = trk_stacks[i];
             s_render_stack = trk_stacks[i];   // gate module size on this (see load_file_psram)
             if (i > 0)
                 ESP_LOGW(TAG, "render task on a TRIMMED %u B stack (internal RAM tight) — capping module size", trk_stacks[i]);

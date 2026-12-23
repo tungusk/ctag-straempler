@@ -185,6 +185,7 @@ typedef struct {
     struct trk_ovs { const uint8_t *d; int len, lps, lpe; bool b16, loop; float step0, vol; } ov_slot[2];
 
     float out_gain;                // declick ramp (0..1)
+    volatile uint32_t dbg_stk, dbg_lw;  // render task: stack granted, least stack ever left free (bytes)
     volatile uint32_t dbg_starve;  // blocks muted mid-play: render fell behind
 } trk_state_t;
 

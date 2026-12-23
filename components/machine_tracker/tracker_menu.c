@@ -507,10 +507,12 @@ static int tracker_live_handler(int it_id, int event, void *ev_data){
                 else { trk.seek_pos = scrub_target; trk.seek_req = true; scrub_pending = false; }
             }
             if (event == EV_TIMER_REPEATING_SLOW){
-                char dbg[48];
-                snprintf(dbg, sizeof(dbg), "%c %.6s %dch r%d S%lu",
+                char dbg[112];
+                snprintf(dbg, sizeof(dbg), "%c %.6s %dch r%d S%lu K%lu/%lu st%d %.20s",
                          trk.playing ? 'P' : 's', trk.fmt, trk.channels,
-                         trk.cur_row, (unsigned long)trk.dbg_starve);
+                         trk.cur_row, (unsigned long)trk.dbg_starve,
+                         (unsigned long)trk.dbg_stk, (unsigned long)trk.dbg_lw,
+                         (int)trk.state, trk.state == TRK_FAIL ? trk.fail_why : "");
                 audio_status_set_voices("tracker", dbg);
             }
             break;
