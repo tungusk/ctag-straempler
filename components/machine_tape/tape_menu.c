@@ -233,23 +233,19 @@ static void draw_header_name(void)
     nm = nb;
     int bh = TFT_getfontheight(), nw = TFT_getStringWidth((char *)nm);
     int nx = 8, ny = 16;                           // +1px pad above the title
-    // the name is ALWAYS bright white (Arlo 2026-07-25) — the box carries the
-    // selection on its own, so recolouring the text too was just noise
-    _fg = (color_t){245, 247, 250};
+    // SELECTED = BOLD AND WHITE, otherwise plain and grey; no box (Arlo 12-23). Bold is the name printed again
+    // one and two pixels to the right, over itself.
+    _fg = sel ? (color_t){245, 247, 250} : (color_t){150, 154, 168};
     TFT_print((char *)nm, nx, ny);
-    // SELECTED = BOLD (Arlo 12-22): the name again, a pixel to the right, over itself
-    if (sel) { const uint8_t ft = font_transparent; font_transparent = 1; TFT_print((char *)nm, nx + 1, ny); font_transparent = ft; nw += 1; }
+    if (sel) {
+        const uint8_t ft = font_transparent; font_transparent = 1;
+        TFT_print((char *)nm, nx + 1, ny); TFT_print((char *)nm, nx + 2, ny);
+        font_transparent = ft; nw += 2;
+    }
     if (saved) {                                   // green check after the name
         int cx = nx + nw + 8, cy = ny + bh / 2; color_t g = {70, 220, 120};
         TFT_drawLine(cx, cy, cx + 4, cy + 5, g);   TFT_drawLine(cx + 1, cy, cx + 5, cy + 5, g);
         TFT_drawLine(cx + 4, cy + 5, cx + 11, cy - 5, g); TFT_drawLine(cx + 5, cy + 5, cx + 12, cy - 5, g);
-    }
-    if (sel) {                                     // selection outline: one dim line now (it was 3 px of light grey;
-        int bw = nw + (saved ? 26 : 12);           //   Arlo 12-22 "mellow the white border", the bold name carries it)
-        color_t gr = {72, 76, 92};
-        // kept INSIDE the cleared band — growing outward once left the bottom
-        // edge on screen as an underline
-        TFT_drawRect(3, ny - 3, bw, bh + 6, gr);
     }
     TFT_setFont(DEFAULT_FONT, NULL);
 }
