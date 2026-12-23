@@ -282,6 +282,7 @@ static void autosave_now(void);
 // (machine_core mutes audio around the stop/start), persist the choice, and
 // queue the UI rebind — menuMachineBindNow rebuilds menusys with the new
 // machine's pages and re-enters M_MAIN on the next event-loop pass
+static bool s_boot_hold = false;      // from initMenu to the first bind: the boot screen owns the display
 static bool s_bind_pending = false;   // activated, but its AUTOSAVE entry not loaded yet
 static bool s_bind_read_failed = false;   // AUTOSAVE.JSN exists but the bind could not read it
 static void autosave_disarm(void);
@@ -759,6 +760,7 @@ void menuProcessEvent(int ev, void * ev_data){
         }
         return;
     }
+    if(s_boot_hold) return;                // nothing is on the screen but the boot picture: no page to hand this to
     // any user input may change a parameter — (re)arm the debounced state save,
     // so edits are captured even if power is cut while still inside a submenu
     if(ev == EV_FWD || ev == EV_BWD || ev == EV_SHORT_PRESS || ev == EV_LONG_PRESS)
@@ -1017,6 +1019,7 @@ static void register_core_pages(void){
 
 static void menuMachineBindNow(void){
     s_bind_pending = false;
+    s_boot_hold = false;
     if(_ms) menusys_free(_ms);
     register_core_pages();
     s_main_menu_pos = 0;   // entry count differs per machine; stale index is invalid
@@ -1063,7 +1066,8 @@ static void menuMachineBindNow(void){
     // clear so the rebuilt UI starts from a clean slate like boot does
     TFT_resetclipwin();
     TFT_fillScreen(TFT_BLACK);
-    menuTFTPrintMainMenus(s_main_labels, s_n_main);
+    // (a machine that lands on its own page paints the whole screen: the menu bar would only flash under it)
+    if (!(mui && mui->boot_target)) menuTFTPrintMainMenus(s_main_labels, s_n_main);
     // land on the machine's declared boot page (its live view); machines
     // whose home IS the main screen (the samplers) leave boot_target unset
     menusys_set_active_item(_ms, (mui && mui->boot_target) ? mui->boot_target : M_MAIN);
@@ -1076,9 +1080,12 @@ void initMenu(xQueueHandle ev_queue){
     beatlisten_set_mode(configGetIntSetting("blisten", 0));
     beatlisten_set_out(configGetIntSetting("blisten_out", 0));
     initTimeshift(&tz_shift);
-    TFT_fillScreen(TFT_BLACK);
+    // THE BOOT SCREEN STAYS UP until the machine's own page is ready (Arlo 12-23). The bare main menu used to
+    // be painted here and stood for the whole of WiFi start-up, the machine's start and its saved state loading:
+    // a short boot screen, then a long menu with nothing behind it. s_boot_hold keeps ticks and the encoder off
+    // the screen until the first bind.
     TFT_resetclipwin();
-    menuTFTPrintMainMenus(s_main_labels, s_n_main);
+    s_boot_hold = true;
 
     esp_timer_create_args_t autosave_args = { .callback = autosave_cb, .name = "autosave" };
     esp_timer_create(&autosave_args, &s_autosave_timer);
