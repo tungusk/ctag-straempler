@@ -469,7 +469,9 @@ static scope_view_t s_scope = { .fixed = true };
 static int s_wave_hold;
 static bool scope_up(void)
 {
-    if (tp.tr2_armed || tp.rec_dest == TPD_CARD || !tp_ui_stopped()) return false;
+    if (tp.tr2_armed || tp.rec_dest == TPD_CARD) return false;
+    if (tp.recording) return tp.rec_extend;     // a fresh take keeps the scope, in red (Arlo 12-22); an overdub shows the loop it is written into
+    if (tp.playing) return false;
     return tp.len == 0 || (s_wave_hold == 0 && !tb_is_crop(s_btn) && !s_grab);
 }
 static void draw_wave(void)
@@ -925,7 +927,8 @@ static void wave_follow(void)
     if (tp.rec_dest != TPD_TAPE) { s_last_state = st; return; }
     if (tp.len && tape_view_span() != tp.peak_span) {
         tape_rebuild_peaks(true);
-        draw_wave(); redraw_strip(); s_last_state = st;
+        if (!scope_up()) draw_wave();                 // (a take growing under the scope: nothing to redraw, and it would blink)
+        redraw_strip(); s_last_state = st;
     } else if (st != s_last_state) {                  // state changed -> recolour the waveform
         draw_wave(); redraw_strip(); s_last_state = st;
     } else if (tp.recording && tp.rec_extend && tp.len != s_wave_len) {
@@ -933,6 +936,7 @@ static void wave_follow(void)
         tape_rebuild_peaks(false);
         int xa = frame_x(old) - 1, xb = frame_x(tp.len);
         if (xa < W_X) xa = W_X;
+        if (!scope_up())                                             // (the peaks keep up either way; the strip may be the scope's)
         { wview_t v; wave_view(&v); for (int x = xa; x <= xb && x < W_X + W_W; x++) wave_col_v(x, &v); }
         s_wave_len = tp.len;
     }
@@ -1066,7 +1070,7 @@ static int tape_main_handler(int it_id, int event, void *ev_data)
                 const bool up = scope_up();
                 if (up && (!s_scope_was || tp.scope_mode != s_scope_mode_was)) scope_reset(&s_scope);
                 s_scope_was = up; s_scope_mode_was = tp.scope_mode;
-                const color_t sfg = {35, 120, 255}, sdim = {40, 44, 58};   // the stopped waveform's own blue (wave_lit)
+                const color_t sfg = wave_lit(), sdim = {40, 44, 58};        // the waveform's own colours: blue stopped, red recording
                 if (!up) ;
                 else if (!tp.scope_mode) scope_draw(&s_scope, &tp.scope, W_X, w_y(), W_W, w_h(), sfg, sdim);
                 else if (++s_scope_div & 1) scope_draw_stand(&s_scope, &tp.scope, W_X, w_y(), W_W, w_h(), sfg, sdim);   // every other tick: it can be the whole strip
