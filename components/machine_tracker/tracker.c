@@ -29,7 +29,6 @@ trk_state_t trk;
 
 static worker_t s_rd;   // render task lifecycle (worker.h)
 static bool s_logged_play = false;   // one-shot stack-watermark log per load
-static uint32_t s_render_stack = 0;  // stack the render task actually got (see load gate)
 static char s_cur_file[TRK_NAME_LEN] = "";   // module currently loaded/requested
 
 // module extensions libxmp can load (subset shown to the browser + accepted by
@@ -176,26 +175,19 @@ static void *load_file_psram(const char *name, long *out_size)
     if (f) { fseek(f, 0, SEEK_END); sz = ftell(f); fseek(f, 0, SEEK_SET); }
     sd_lock_give();
     if (!f) { strlcpy(trk.fail_why, "open failed", sizeof(trk.fail_why)); return NULL; }
-    // SAFETY NET: libxmp's loaders are stack-hungry, and when internal RAM is
-    // tight the render task falls back to a TRIMMED stack. On the smallest one
-    // a big module is REFUSED cleanly rather than risking an overrun.
-    // The 26.6 KB step is NOT capped: measured on the unit 2026-12-22, loading
-    // peaks at 18.9 KB of stack (7.7 KB left) whatever the size — the same for
-    // a 393 KB and a 982 KB .IT, 4 to 13 channels, and a 410 KB .MOD. The old
-    // 768 KB cap there refused 11 of the card's 17 modules, and 26.6 KB is the
-    // step the unit gets nowadays (largest internal block at boot: 27.6 KB).
-    long cap = TRK_MAX_FILE;
-    if (s_render_stack && s_render_stack < 24000) cap = 256L * 1024;
+    // No size cap by stack any more: measured on the unit 2026-12-22, the load
+    // path's stack use does not grow with the module (see the stack note in start).
+    const long cap = TRK_MAX_FILE;
     if (sz <= 0 || sz > cap) {
         sd_lock_take(); fclose(f); sd_lock_give();
-        strlcpy(trk.fail_why, sz <= 0 ? "empty" : (cap < TRK_MAX_FILE ? "too big (low RAM)" : "too big"),
+        strlcpy(trk.fail_why, sz <= 0 ? "empty" : "too big",
                 sizeof(trk.fail_why));
         return NULL;
     }
     uint8_t *buf = heap_caps_malloc(sz, MALLOC_CAP_SPIRAM);
     // stage is INTERNAL (SDMMC DMA can't target PSRAM) — 4 KB, not 16 KB:
     // internal RAM tightened (bc_srv +8 KB for shine) and with the 32 KB
-    // render stack just claimed, a 16 KB contiguous internal alloc failed on
+    // render stack of that time claimed, a 16 KB contiguous internal alloc failed on
     // a FRESH boot ("no memory" with a clean heap, bench 2026-07-17)
     // ...and with the render stack claimed the largest internal block left is
     // about 4 KB, sometimes a little under (3456 seen 12-22, and then nothing
@@ -361,7 +353,7 @@ static void do_load(void)
     }
     apply_sound_mode();
     trk.tf_cur = 1.0f;
-    // stack headroom after the (deepest) load path — verify the 24 KB is enough
+    // stack headroom after the (deepest) load path
     ESP_LOGI(TAG, "loaded '%s' [%s] %dch; render stack low-water=%u B",
              trk.title, trk.fmt, trk.channels, uxTaskGetStackHighWaterMark(NULL));
     trk.dbg_lw = uxTaskGetStackHighWaterMark(NULL);
@@ -819,22 +811,24 @@ static esp_err_t tracker_start(void)
     trk.loop_len = 4;               // sane until process() reads CV7
     trk.state = TRK_EMPTY;
 
-    // 32 KB stack: libxmp's loaders overrun the old 8 KB (FreeRTOS
-    // stack-overflow / TCB-clobber crashes). Measured peak ~18.7 KB on a plain
-    // 4ch MOD (load is the deep path); 32 KB leaves headroom for heavier IT/XM.
-    // BUT task stacks are INTERNAL RAM, which has tightened (bc_srv grew for
-    // shine) — and an unchecked create failure left the machine WEDGED in
-    // LOADING with nothing consuming load_req (bench-caught 2026-07-17, serial
-    // showed "starting Tracker" then silence). Descend fail-soft and say so.
-    static const uint32_t trk_stacks[] = { 32768, 26624, 22528 };
+    // 16 KB stack. It was 32 KB (falling back to 26.6 / 22.5), because loading
+    // peaked at 18.9 KB — but 16.5 KB of that was ONE frame, a 16 KB buffer on
+    // the stack in libxmp's set_md5sum (now 512 bytes, see libxmp/UPSTREAM.md).
+    // Measured on the unit 2026-12-22 after that: 4.5 KB peak over load and play,
+    // .IT up to 982 KB / 18 channels and .MOD. 16 KB leaves room for the deepest
+    // frame in any other loader (8.4 KB, the inflate one). Task stacks are
+    // INTERNAL RAM and it is scarce: at 26.6 KB the Tracker left 13 KB free with
+    // 4 KB the largest block, so screenshots and OTA failed while it was loaded.
+    // An unchecked create failure once left the machine WEDGED in LOADING
+    // (bench 2026-07-17), so still descend fail-soft and say so.
+    static const uint32_t trk_stacks[] = { 16384, 12288, 10240 };
     bool task_ok = false;
     for (int i = 0; i < 3 && !task_ok; i++) {
         task_ok = worker_spawn(&s_rd, render_task, "trk_render", trk_stacks[i], NULL, 5, NULL);
         if (task_ok) {
             trk.dbg_stk = trk_stacks[i];
-            s_render_stack = trk_stacks[i];   // gate module size on this (see load_file_psram)
             if (i > 0)
-                ESP_LOGW(TAG, "render task on a TRIMMED %u B stack (internal RAM tight) — capping module size", trk_stacks[i]);
+                ESP_LOGW(TAG, "render task on a TRIMMED %u B stack (internal RAM tight)", trk_stacks[i]);
         }
     }
     audio_status_set_voices("tracker", "");

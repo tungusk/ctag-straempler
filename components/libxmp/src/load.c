@@ -38,7 +38,9 @@
 
 
 #ifndef LIBXMP_CORE_PLAYER
-#define BUFLEN 16384
+/* Straempler: was 16384, ON THE STACK. That one frame was 16.5 KB of the
+ * 18.9 KB the load path peaks at, and the stack is scarce internal RAM. */
+#define BUFLEN 512
 
 static void set_md5sum(HIO_HANDLE *f, unsigned char *digest)
 {

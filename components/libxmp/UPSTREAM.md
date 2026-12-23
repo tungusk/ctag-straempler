@@ -21,8 +21,11 @@ MOD/XM/IT/S3M/669/MTM/OKT/ULT/FAR/MED/DBM/AMF/PTM/… — everything in libxmp's
 
 ## Local modifications
 
-- **None to upstream .c/.h** (clean vendor — refresh by re-copying `src/`,
-  `src/loaders/` top level + `include/xmp.h`).
+- **One to upstream .c/.h:** `src/load.c` `BUFLEN` 16384 → 512 (2026-12-22). It sizes a buffer
+  on the stack in `set_md5sum`, which every load goes through; that frame alone was 16.5 KB of
+  the 18.9 KB the load path peaked at on the unit. REDO THIS after a refresh, or the Tracker's
+  render task overruns its stack. (Otherwise refresh by re-copying `src/`, `src/loaders/` top
+  level + `include/xmp.h`.)
 - `CMakeLists.txt`, `xmp_mem.c`, `xmp_peek.c` (reads the module's base sample rate for the Tracker's
   play-over voice), `UPSTREAM.md`, `LICENSE` are ours.
 - Heap redirected to PSRAM-first via `-Dmalloc=…` defines → `xmp_mem.c`.
