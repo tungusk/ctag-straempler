@@ -118,7 +118,7 @@ enum {
 // count is a function, not a constant, and the loop edges (which nav AFTER the
 // strip) move with it. Same shape as Synth, where the header sits BEFORE its
 // own params so the scroll reads in order (Arlo 2026-09-10).
-#define KL_ENV_N 4                              // A D S R
+#define KL_ENV_N 9                              // A D S R of the amp envelope, A D S R of envelope 2, its destination
 #define KL_LFO_N 5                              // sync, div/rate, shape, amt, dest
 static int  s_env_view = 0;                     // 0 = ADSR, 1 = LFO
 static int  kl_nparam(void) { return s_env_view ? KL_LFO_N : KL_ENV_N; }
@@ -163,7 +163,7 @@ static void draw_note(void)
 static void draw_tag(bool clear)
 {
     _bg = TFT_BLACK;
-    if (clear) CLEAR_RECT(40, 0, _width - NOTE_FIELD_W - 40, 11);     // the small top row only: the patch name is under it
+    if (clear) CLEAR_RECT(46, 0, _width - NOTE_FIELD_W - 46, 11);     // the small top row only: the patch name is under it
     int hf = klive_focus(0);   // Sample element focus highlights the file name
     _fg = hf == 2 ? (color_t){130, 255, 150} : hf == 1 ? (color_t){210, 190, 120} : (color_t){130, 130, 140};
     TFT_setFont(DEF_SMALL_FONT, NULL);
@@ -201,7 +201,7 @@ static void draw_tag(bool clear)
         else snprintf(tag, sizeof(tag), "%s", inst.source == SRC_FM ? "FM" : "VA");
         _fg = hf == 2 ? (color_t){130, 255, 150} : hf == 1 ? (color_t){210, 190, 120} : (color_t){130, 130, 140};
     }
-    TFT_print(tag, 40, 2);
+    TFT_print(tag, 46, 2);
     TFT_setFont(DEFAULT_FONT, NULL);
 }
 
@@ -213,7 +213,7 @@ static void draw_header(void)
     // Two rows since 12-23, as on Synth and Tape: machine and sample small on top, the PATCH big under it.
     _bg = TFT_BLACK; CLEAR_RECT(0, 0, _width - NOTE_FIELD_W, fh + 14);
     TFT_setFont(DEF_SMALL_FONT, NULL);
-    _fg = (color_t){150, 155, 172}; TFT_print("Keys", 6, 2);
+    _fg = (color_t){150, 155, 172}; TFT_print("Synth", 6, 2);
     TFT_setFont(DEJAVU18_FONT, NULL);
     _fg = inst.patch[0] ? TFT_WHITE : (color_t){120, 124, 138};
     TFT_print(inst.patch[0] ? inst.patch : "unsaved", 6, 12);
@@ -451,7 +451,7 @@ static unsigned dial_sig(int i)
         case 0:  return (unsigned)((inst.start_frac + inst.shape * 3.0f + inst.fm_index + inst.fold * 5.0f) * 1000.0f) * 17u + (unsigned)inst.source * 7919u + (inst.mtx.live[ISM_START]  ? 1u : 0u) + (unsigned)klive_focus(1) * 3u;
         case 3:  return (unsigned)(inst.cutoff_base) * 131u          + (inst.mtx.live[ISM_CUTOFF] ? 2u : 0u) + (unsigned)klive_focus(4) * 3u;
         case 2:  return (unsigned)(inst.res01 * 1000.0f) * 29u       + (inst.mtx.live[ISM_RES]    ? 4u : 0u) + (unsigned)klive_focus(3) * 3u;
-        default: return (unsigned)(inst.env_to_cut * 1000.0f) * 41u  + (inst.mtx.live[ISM_ENVCUT] ? 8u : 0u) + (unsigned)klive_focus(2) * 3u;
+        default: return (unsigned)(inst.env_to_cut * 1000.0f) * 41u  + (inst.mtx.live[ISM_ENVCUT] ? 8u : 0u) + (unsigned)klive_focus(2) * 3u + (unsigned)inst.env2_dest * 9973u;
     }
 }
 // one dial on its own, so a knob move repaints ONE dial (~5k px), not four
@@ -482,7 +482,7 @@ static void draw_dial(int i)
             break;
         default:
             snprintf(v, sizeof(v), "%.0f%%", inst.env_to_cut * 100.0f);
-            dial(cx[1], cy, r, inst.env_to_cut, "env>f", v, inst.mtx.live[ISM_ENVCUT], klive_focus(2));
+            dial(cx[1], cy, r, inst.env_to_cut, inst.env2_dest == E2_PITCH ? "env>p" : inst.env2_dest == E2_TIMBRE ? "env>t" : "env>f", v, inst.mtx.live[ISM_ENVCUT], klive_focus(2));
             break;
     }
     s_sig_dial[i] = dial_sig(i);
@@ -496,63 +496,63 @@ static int draw_dials_changed(void)
 }
 
 // ---- ADSR curve (lifted from Synth) ----------------------------------------
-static void draw_adsr(void)
+// TWO ENVELOPES SIDE BY SIDE (12-23, Arlo): the amp envelope on the left, envelope 2 on the right, each with its
+// name written down its left edge. There is no title row any more, so the graphs have its height too. The left
+// name is the strip's header (press it: the LFO view); the right name is envelope 2's DESTINATION (click in, turn).
+#define ENV_X 8
+#define ENV_TOP 99
+#define ENV_H 54
+static const char *e2_name(void) { return inst.env2_dest == E2_PITCH ? "PIT" : inst.env2_dest == E2_TIMBRE ? "TMB" : "FLT"; }
+static void draw_env(int x, int w, const char *name, int name_focus, float ta, float td, float sus, float tr, int pt)
 {
-    int fh = TFT_getfontheight();
-    // +21 not +14: at +14 the ENV label/box top overdraws the dials' value row
-    // (seen on the first shadow-FB screenshot — "53%" clipped, label cut to "El")
-    int x = 8, y = 116, w = _width - 16, h = 38;
-    _bg = TFT_BLACK; CLEAR_RECT(x, y - fh - 2, w, h + fh + 4);
-    int tf = (s_live_sel == KL_BOTTOM);
-    _fg = tf ? (s_live_edit ? (color_t){130,255,150} : (color_t){160,240,255}) : (color_t){110, 110, 120};
-    TFT_print("ENV", x, y - fh - 2);
-    float ta = inst.atk, td = inst.dec, tr = inst.rel, tsum = ta + td + tr;
-    if (tsum < 1e-4f) tsum = 1e-4f;
-    float body = (float)(w - 4) * 0.72f;
-    int aw = (int)(body * ta / tsum), dw = (int)(body * td / tsum), rw = (int)(body * tr / tsum);
-    int sw = (w - 4) - aw - dw - rw;
-    int xb = x + 2, yb = y + h - 2, yt = y + 2;
-    int ys = yb - (int)(inst.sus * (float)(h - 4));
-    int adsr_sel = (s_live_sel >= KL_PARAM0 && s_live_sel < kl_loops());   // an A/D/S/R point is the focus
-    // dim the envelope polyline unless it's the selected element
-    color_t col = adsr_sel ? (color_t){60, 200, 120} : (color_t){30, 96, 58};
-    int x1 = xb + aw, x2 = x1 + dw, x3 = x2 + sw, x4 = x3 + rw;
-    // 2 px, same as Synth: offset in x AND y so the near-vertical attack
-    // thickens too. Every offset point stays inside the cleared rect.
-    for (int o = 0; o < 3; o++) {
+    const int y = ENV_TOP, h = ENV_H;
+    TFT_setFont(DEF_SMALL_FONT, NULL);
+    const int sfh = TFT_getfontheight();
+    _fg = name_focus == 2 ? (color_t){130, 255, 150} : name_focus == 1 ? (color_t){160, 240, 255} : (color_t){110, 110, 120};
+    for (int k = 0; name[k]; k++) { char c[2] = { name[k], 0 }; TFT_print(c, x, y + 4 + k * (sfh + 2)); }
+    TFT_setFont(DEFAULT_FONT, NULL);
+    const int gx = x + 12, gw = w - 14;
+    float tsum = ta + td + tr; if (tsum < 1e-4f) tsum = 1e-4f;
+    const float body = (float)(gw - 4) * 0.72f;                     // A+D+R share 72%, the sustain plateau the rest
+    const int aw = (int)(body * ta / tsum), dw = (int)(body * td / tsum), rw = (int)(body * tr / tsum);
+    const int sw = (gw - 4) - aw - dw - rw;
+    const int xb = gx + 2, yb = y + h - 3, yt = y + 3;
+    const int ys = yb - (int)(sus * (float)(yb - yt));
+    const color_t col = pt >= 0 ? (color_t){60, 200, 120} : (color_t){30, 96, 58};   // bright while one of its points is picked
+    const int x1 = xb + aw, x2 = x1 + dw, x3 = x2 + sw, x4 = x3 + rw;
+    for (int o = 0; o < 3; o++) {                                     // 2 px, offset in x AND y so the steep attack thickens too
         int dx = (o == 2) ? 1 : 0, dy = (o == 1) ? 1 : 0;
         TFT_drawLine(xb + dx, yb + dy, x1 + dx, yt + dy, col);
         TFT_drawLine(x1 + dx, yt + dy, x2 + dx, ys + dy, col);
         TFT_drawLine(x2 + dx, ys + dy, x3 + dx, ys + dy, col);
         TFT_drawLine(x3 + dx, ys + dy, x4 + dx, yb + dy, col);
     }
-    // encoder-nav focus marker on the selected point (5=A 6=D 7=S 8=R)
-    if (adsr_sel) {
-        int mx = x1, my = yt;
-        if (s_live_sel == KL_PARAM0 + 1) { mx = x2; my = ys; }
-        else if (s_live_sel == KL_PARAM0 + 2) { mx = x3; my = ys; }
-        else if (s_live_sel == KL_PARAM0 + 3) { mx = x4; my = yb; }
-        // bigger, green selection dot (edit mode stays amber to read distinct)
-        int r = s_live_edit ? 6 : 5;
-        // keep the whole dot inside the cleared rect (right = x+w-1, bottom =
-        // y+h+1) so the R point at the bottom-right corner leaves no artifact
-        if (mx + r > x + w - 1) mx = x + w - 1 - r;
-        if (my + r > y + h + 1) my = y + h + 1 - r;
-        // ...and the LEFT/TOP as well: a short attack puts the A point at
-        // xb = x+2, so a radius-5 dot straddled x=8 and left crumbs OUTSIDE
-        // the cleared rect — invisible until something stopped repainting over
-        // them (the LFO view switch is what exposed it)
-        if (mx - r < x) mx = x + r;
-        if (my - r < y - fh - 2) my = y - fh - 2 + r;
-        color_t hc = s_live_edit ? (color_t){130, 255, 150} : (color_t){70, 255, 130};
-        TFT_fillCircle(mx, my, r, hc);
+    if (pt >= 0) {                                                    // the picked point: a dot, kept inside the panel
+        int mx = pt == 0 ? x1 : pt == 1 ? x2 : pt == 2 ? x3 : x4, my = pt == 0 ? yt : pt == 3 ? yb : ys;
+        const int r = s_live_edit ? 5 : 4;
+        if (mx + r > gx + gw - 1) mx = gx + gw - 1 - r;
+        if (mx - r < gx) mx = gx + r;
+        if (my + r > y + h - 1) my = y + h - 1 - r;
+        if (my - r < y) my = y + r;
+        TFT_fillCircle(mx, my, r, s_live_edit ? (color_t){130, 255, 150} : (color_t){70, 255, 130});
     }
+}
+static void draw_adsr(void)
+{
+    const int w = _width - 16, half = w / 2;
+    _bg = TFT_BLACK; CLEAR_RECT(ENV_X, ENV_TOP - 2, w, ENV_H + 4);
+    const int k = (s_live_sel >= KL_PARAM0 && s_live_sel < kl_loops()) ? s_live_sel - KL_PARAM0 : -1;
+    const int ed = s_live_edit ? 2 : 1;
+    draw_env(ENV_X, half - 3, "AMP", s_live_sel == KL_BOTTOM ? ed : 0, inst.atk, inst.dec, inst.sus, inst.rel, (k >= 0 && k < 4) ? k : -1);
+    draw_env(ENV_X + half + 3, half - 3, e2_name(), k == 8 ? ed : 0, inst.atk2, inst.dec2, inst.sus2, inst.rel2, (k >= 4 && k < 8) ? k - 4 : -1);
 }
 
 static unsigned adsr_sig(void)
 {
     return (unsigned)(inst.atk*1000)*7u + (unsigned)(inst.dec*1000)*13u
-         + (unsigned)(inst.sus*1000)*17u + (unsigned)(inst.rel*1000)*19u;
+         + (unsigned)(inst.sus*1000)*17u + (unsigned)(inst.rel*1000)*19u
+         + (unsigned)(inst.atk2*1000)*23u + (unsigned)(inst.dec2*1000)*29u
+         + (unsigned)(inst.sus2*1000)*31u + (unsigned)(inst.rel2*1000)*37u + (unsigned)inst.env2_dest * 41u;
 }
 
 // ---- LFO section: the other view of the bottom strip ------------------------
@@ -562,8 +562,8 @@ static unsigned adsr_sig(void)
 static void draw_lfo(void)
 {
     int fh = TFT_getfontheight();
-    int x = 8, y = 116, w = _width - 16, h = 38;
-    _bg = TFT_BLACK; CLEAR_RECT(x, y - fh - 2, w, h + fh + 4);
+    int x = 8, y = 116, w = _width - 16;
+    _bg = TFT_BLACK; CLEAR_RECT(ENV_X, ENV_TOP - 2, w, ENV_H + 4);      // (the envelope view's rect: 97..155)
 
     int tf = (s_live_sel == KL_BOTTOM);
     _fg = tf ? (s_live_edit ? (color_t){130,255,150} : (color_t){160,240,255}) : (color_t){110,110,120};
@@ -671,6 +671,11 @@ static void klive_edit(int dir)
                         case 1: inst.dec = clampf(inst.dec + d * 0.01f, 0.001f, 2.0f); break;
                         case 2: inst.sus = clampf(inst.sus + d * 0.05f, 0.0f, 1.0f); break;
                         case 3: inst.rel = clampf(inst.rel + d * 0.02f, 0.001f, 3.0f); break;
+                        case 4: inst.atk2 = clampf(inst.atk2 + d * 0.005f, 0.0005f, 2.0f); break;
+                        case 5: inst.dec2 = clampf(inst.dec2 + d * 0.01f, 0.001f, 2.0f); break;
+                        case 6: inst.sus2 = clampf(inst.sus2 + d * 0.05f, 0.0f, 1.0f); break;
+                        case 7: inst.rel2 = clampf(inst.rel2 + d * 0.02f, 0.001f, 3.0f); break;
+                        case 8: inst.env2_dest = (inst.env2_dest + E2_N + dir) % E2_N; break;
                     }
                 } else {                                 // LFO view
                     switch (k) {
@@ -847,7 +852,7 @@ enum {
     KR_ROOT, KR_FINE, KR_AUTOTUNE, KR_TUNELOAD,
     KR_BASE, KR_QUANT,
     KR_LOOPMODE, KR_LOOPSTART, KR_LOOPEND, KR_LOOPXFADE,
-    KR_ATK, KR_DEC, KR_SUS, KR_REL, KR_ENVCUT, KR_GLIDE,
+    KR_ATK, KR_DEC, KR_SUS, KR_REL, KR_ATK2, KR_DEC2, KR_SUS2, KR_REL2, KR_E2DEST, KR_ENVCUT, KR_GLIDE,
     KR_LFORATE, KR_LFODEPTH, KR_LFODEST, KR_LFOSYNC, KR_LFODIV, KR_LFOSHAPE,
     KR_LEVEL,
     KR_MATRIX, KR_FX1, KR_FX2, KR_FX3, KR_SAVE, KR_LOADPAT,
@@ -870,7 +875,10 @@ static const setup_item_t ks_setup_items[] = {
     {"Loop Mode",    ST_TOGGLE}, {"Loop Start",  ST_RANGE},
     {"Loop End",     ST_RANGE},  {"Loop Xfade",  ST_RANGE},
     {"Attack",       ST_RANGE},  {"Decay",       ST_RANGE},  {"Sustain",   ST_RANGE},
-    {"Release",      ST_RANGE},  {"Env>Cut",     ST_RANGE},  {"Glide",     ST_RANGE},
+    {"Release",      ST_RANGE},
+    {"Env2 Attack",  ST_RANGE},  {"Env2 Decay",  ST_RANGE},  {"Env2 Sustain", ST_RANGE},
+    {"Env2 Release", ST_RANGE},  {"Env2 Dest",   ST_TOGGLE},
+    {"Env2 Amount",  ST_RANGE},  {"Glide",     ST_RANGE},
     {"LFO Rate",     ST_RANGE},  {"LFO Depth",   ST_RANGE},  {"LFO Dest",  ST_TOGGLE},
     {"LFO Sync",     ST_TOGGLE}, {"LFO Div",     ST_TOGGLE},  {"LFO Shape", ST_TOGGLE},
     {"Level",        ST_RANGE},
@@ -995,6 +1003,11 @@ static void ks_val(int i, char *v, size_t n)
         case KR_DEC: snprintf(v, n, "%d ms", (int)(inst.dec * 1000.0f)); break;
         case KR_SUS: snprintf(v, n, "%.0f%%", inst.sus * 100.0f); break;
         case KR_REL: snprintf(v, n, "%d ms", (int)(inst.rel * 1000.0f)); break;
+        case KR_ATK2: snprintf(v, n, "%d ms", (int)(inst.atk2 * 1000.0f)); break;
+        case KR_DEC2: snprintf(v, n, "%d ms", (int)(inst.dec2 * 1000.0f)); break;
+        case KR_SUS2: snprintf(v, n, "%.0f%%", inst.sus2 * 100.0f); break;
+        case KR_REL2: snprintf(v, n, "%d ms", (int)(inst.rel2 * 1000.0f)); break;
+        case KR_E2DEST: snprintf(v, n, "%s", inst.env2_dest == E2_PITCH ? "pitch" : inst.env2_dest == E2_TIMBRE ? "timbre" : "filter"); break;
         case KR_ENVCUT: snprintf(v, n, "%.0f%%", inst.env_to_cut * 100.0f); break;
         case KR_GLIDE: snprintf(v, n, "%d ms", (int)(inst.glide * 1000.0f)); break;
         case KR_LFORATE: snprintf(v, n, "%.1f Hz", inst.lfo_rate); break;
@@ -1066,6 +1079,11 @@ static void ks_adj(int i, int dir)
         case KR_DEC: inst.dec = clampf(inst.dec + d * 0.01f, 0.001f, 2.0f); break;
         case KR_SUS: inst.sus = clampf(inst.sus + d * 0.05f, 0.0f, 1.0f); break;
         case KR_REL: inst.rel = clampf(inst.rel + d * 0.02f, 0.001f, 3.0f); break;
+        case KR_ATK2: inst.atk2 = clampf(inst.atk2 + d * 0.005f, 0.0005f, 2.0f); break;
+        case KR_DEC2: inst.dec2 = clampf(inst.dec2 + d * 0.01f, 0.001f, 2.0f); break;
+        case KR_SUS2: inst.sus2 = clampf(inst.sus2 + d * 0.05f, 0.0f, 1.0f); break;
+        case KR_REL2: inst.rel2 = clampf(inst.rel2 + d * 0.02f, 0.001f, 3.0f); break;
+        case KR_E2DEST: inst.env2_dest = (inst.env2_dest + E2_N + (dir < 0 ? -1 : 1)) % E2_N; break;
         case KR_ENVCUT: inst.env_to_cut = clampf(inst.env_to_cut + d * 0.05f, 0.0f, 1.0f); break;
         case KR_GLIDE: inst.glide = clampf(inst.glide + d * 0.02f, 0.0f, 2.0f); break;
         case KR_LFORATE: inst.lfo_rate = clampf(inst.lfo_rate + d * 0.25f, 0.05f, 20.0f); break;
@@ -1126,7 +1144,7 @@ static int ks_action(int i)
 static setup_menu_t ks_setup = {
     .items = s_ks_rows,
     .n = 0,                       // set by ks_rebuild()
-    .title = "Keys Setup",
+    .title = "Synth Setup",
     .aff_label = "Machine", .aff_target = M_MORE,
     .live_target = M_ISMP_LIVE,
     .render = ks_val, .adjust = ks_adj, .action = ks_action,
@@ -1144,7 +1162,7 @@ static setup_menu_t ks_fx;   // defined below
 static void kfx_rebuild(void){
     s_kfx_n = fxrack_menu_rows(&inst_rk, s_cur_slot, s_kfx_items, s_kfx_param);
     ks_fx.n = s_kfx_n;
-    ks_fx.title = s_cur_slot==0?"Keys FX1":s_cur_slot==1?"Keys FX2":"Keys FX3";
+    ks_fx.title = s_cur_slot==0?"Synth FX1":s_cur_slot==1?"Synth FX2":"Synth FX3";
     if (ks_fx.sel >= s_kfx_n) ks_fx.sel = s_kfx_n-1;
     if (ks_fx.sel < 0) ks_fx.sel = 0;
 }
@@ -1164,7 +1182,7 @@ static void ks_fx_adj(int i, int dir){
 static setup_menu_t ks_fx = {
     .items = s_kfx_items,
     .n = 0,                       // set by kfx_rebuild()
-    .title = "Keys FX",           // overwritten per-slot by kfx_rebuild()
+    .title = "Synth FX",          // overwritten per-slot by kfx_rebuild()
     .aff_label = "Setup", .aff_target = M_ISMP_SETUP,
     .live_target = M_ISMP_SETUP,  // long-press = up one level to Setup
     .render = ks_fx_val, .adjust = ks_fx_adj, .action = NULL,
@@ -1230,7 +1248,7 @@ static int keys_load_handler(int it_id, int event, void *ev_data)
 static int keys_matrix_handler(int it_id, int event, void *ev_data)
 {
     (void)it_id; (void)ev_data;
-    return cvmtx_menu_event(&inst.mtx, event, "Keys CV Matrix",
+    return cvmtx_menu_event(&inst.mtx, event, "Synth CV Matrix",
                             M_ISMP_SETUP, M_ISMP_LIVE);
 }
 
@@ -1316,7 +1334,7 @@ static int keys_main_event(int event, void *ev_data)
         _bg = TFT_BLACK; TFT_fillRect(0, fh + 12, _width, 24, _bg);
         char nm[12]; note_name_midi((int)lroundf(inst.note_disp), nm, sizeof(nm));
         _fg = TFT_LIGHTGREY;
-        char s[64]; snprintf(s, sizeof(s), "Keys: %s  %s", nm, ks_z()->sample[0] ? ks_z()->sample : "(no sample)");
+        char s[64]; snprintf(s, sizeof(s), "Synth: %s  %s", nm, ks_z()->sample[0] ? ks_z()->sample : "(no sample)");
         TFT_print(s, 6, fh + 16);
     }
     return 0;

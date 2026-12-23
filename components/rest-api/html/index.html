@@ -1320,13 +1320,12 @@ function ldSlots(m){
       })(p,l);
       return o;
     }
-    case 'Keys':      return [['Replace all',function(n){return P({smp:n});}],
+    case 'Synth':     return [['Replace all',function(n){return P({smp:n});}],
                               ['Add zone',function(n){return {addZone:n};}],
                               ['Wave',function(n){return P({wave:n,src:3});}]];
     case 'Deck':      return [['Deck',function(n){return P({track:n});}]];
     case 'Granular':
     case 'Slicer':    return [[m,function(n){return P({sample:n});}]];
-    case 'Synth':     return [['Wave',function(n){return P({wave:n});}]];
     case 'Tape':      return [['Tape',function(n){return {url:'/tape/load?name='+encodeURIComponent(n)};}]];
     case 'Editor':    return [['Editor',function(n){return {url:'/edit/load?name='+encodeURIComponent(n)};}]];
   }
@@ -1361,7 +1360,7 @@ function libLoad(name,i){
   else if(t.addZone){   // Keys: the current zones + this one (the firmware reloads the set)
     fetch('/remote/params').then(function(r){return r.json();}).then(function(d){
       var zs=(d.zones||[]).slice();
-      if(zs.length>=8){msg(false,'Keys holds 8 zones at most');return;}
+      if(zs.length>=8){msg(false,'Synth holds 8 zones at most');return;}
       zs.push({smp:name});
       return post({zones:zs}).then(done);
     }).catch(function(){msg(false,'Load failed');});

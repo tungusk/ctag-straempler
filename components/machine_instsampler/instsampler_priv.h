@@ -40,6 +40,7 @@ enum { LFO_OFF = 0, LFO_CUT, LFO_PITCH };   // LFO destination (as Synth; the
 // three oscillators Synth had. Everything after the source is shared: envelope, filter, LFO, FX, matrix.
 enum { SRC_SAMPLE = 0, SRC_VA, SRC_FM, SRC_WT, SRC_N };
 #define IS_WT_MAX 4096           // wavetable cap (a single-cycle wave is 256..2048)
+enum { E2_CUT = 0, E2_PITCH, E2_TIMBRE, E2_N };   // where envelope 2 goes: filter cutoff, pitch (up to +2 oct), K5's timbre
 enum { LOOP_OFF = 0, LOOP_FWD };                              // LOOP_PP = v2
 
 // what an auto-tune verdict rests on (inst.tune_src) — surfaced on the Setup
@@ -94,6 +95,8 @@ typedef struct {
     uint32_t pi; float pf;
     int    env_stage;
     float  env;               // 0..1
+    int    env2_stage;        // envelope 2 (advanced once a block: it only feeds block-rate things)
+    float  env2;
     float  cur_note;          // glide-slewed note actually sounding
     bool   gate;              // last gate level
     int    zone;              // zone LATCHED at note-on. Never re-picked mid-note:
@@ -120,7 +123,12 @@ typedef struct {
                               // Those two are per-LOAD, not per-zone, so without
                               // this the "unsure (X?)" readout attaches the last
                               // load's weak verdict to whatever zone you scroll to.
-    float atk, dec, sus, rel; // ADSR (Synth semantics)
+    float atk, dec, sus, rel; // ADSR 1: the AMP envelope (linear; times in seconds, sustain 0..1)
+    // ADSR 2 (12-23): a second envelope with its own shape, aimed at ONE destination. Env>Cut (K6) is how far
+    // it reaches. Until then the amp envelope opened the filter; a patch without these keys loads with env 2 a
+    // copy of env 1, which is that sound.
+    float atk2, dec2, sus2, rel2;
+    int   env2_dest;          // E2_*
     float env_to_cut;         // 0..1
     float cutoff_base;        // Hz (K6)
     float res01;              // 0..1 (K7)

@@ -513,6 +513,7 @@ static esp_err_t keys_start(void)
     inst.quantize = true;
     inst.atk = 0.005f; inst.dec = 0.20f; inst.sus = 0.8f; inst.rel = 0.30f;
     inst.env_to_cut = 0.4f;
+    inst.atk2 = inst.atk; inst.dec2 = inst.dec; inst.sus2 = inst.sus; inst.rel2 = inst.rel; inst.env2_dest = E2_CUT;
     inst.cutoff_base = 2000.0f;
     inst.res01 = 0.15f;
     inst.glide = 0.0f;
@@ -681,13 +682,31 @@ MACHINE_HOT static void keys_process(int32_t out[MACHINE_BLOCK],
     // note on (retrigger) — gate was read above, before the zone was chosen
     if (g && !v->gate) {
         v->env_stage = ENV_ATK;
+        v->env2_stage = ENV_ATK;
         v->active = true;
         float sf = clampf(inst.start_frac + m_start, 0.0f, 0.99f);
         v->pi = (uint32_t)(sf * (float)z->frames); v->pf = 0.0f;
     } else if (!g && v->gate) {
         if (v->env_stage != ENV_IDLE) v->env_stage = ENV_REL;
+        if (v->env2_stage != ENV_IDLE) v->env2_stage = ENV_REL;
     }
     v->gate = g;
+
+    // ENVELOPE 2, one step a block (it feeds the filter coefficient, the pitch and the timbre, all block-rate)
+    {
+        const float n = (float)(MACHINE_BLOCK / 2) / (float)IS_RATE;
+        const float a2 = inst.atk2 > 0.0005f ? inst.atk2 : 0.0005f, d2 = inst.dec2 > 0.0005f ? inst.dec2 : 0.0005f,
+                    r2 = inst.rel2 > 0.0005f ? inst.rel2 : 0.0005f;
+        switch (v->env2_stage) {
+            case ENV_ATK: v->env2 += n / a2; if (v->env2 >= 1.0f) { v->env2 = 1.0f; v->env2_stage = ENV_DEC; } break;
+            case ENV_DEC: v->env2 -= n * (1.0f - inst.sus2) / d2; if (v->env2 <= inst.sus2) { v->env2 = inst.sus2; v->env2_stage = ENV_SUS; } break;
+            case ENV_SUS: v->env2 = inst.sus2; break;
+            case ENV_REL: v->env2 -= n / r2; if (v->env2 <= 0.0f) { v->env2 = 0.0f; v->env2_stage = ENV_IDLE; } break;
+            default:      v->env2 = 0.0f; break;
+        }
+    }
+    const float e2 = v->env2 * e2c_eff;               // ...as far as Env>Cut (K6) lets it reach
+    if (inst.env2_dest == E2_TIMBRE) m_start += e2;
 
     // per-block envelope increments (linear; clamp times so we never div by 0)
     float atk = inst.atk > 0.0005f ? inst.atk : 0.0005f;
@@ -709,7 +728,7 @@ MACHINE_HOT static void keys_process(int32_t out[MACHINE_BLOCK],
     } else {
         v->cur_note = note;
     }
-    float pnote = v->cur_note + m_semi + lfo_semi;
+    float pnote = v->cur_note + m_semi + lfo_semi + (inst.env2_dest == E2_PITCH ? e2 * 24.0f : 0.0f);
     float inc = exp2f((pnote - ((float)z->root + z->fine)) / 12.0f);
     if (inc < 0.25f) inc = 0.25f; else if (inc > 4.0f) inc = 4.0f;   // +/-2 octaves
 
@@ -723,7 +742,7 @@ MACHINE_HOT static void keys_process(int32_t out[MACHINE_BLOCK],
     // last block's (the cutoff follows the envelope 0.7 ms late; nothing audible).
     float fcoef = v->fcoef_z, fcoef_inc;
     {
-        float fc = (cutoff_eff + v->env * e2c_eff * 5000.0f) * lfo_cut;
+        float fc = (cutoff_eff + (inst.env2_dest == E2_CUT ? e2 * 5000.0f : 0.0f)) * lfo_cut;
         if (fc < 8.0f) fc = 8.0f;
         float target = svf_coef(fc, IS_RATE, 1.0f);
         if (!(fcoef > 0.0f)) fcoef = target;
@@ -814,6 +833,11 @@ static cJSON *keys_preset_save(void)
     cJSON_AddNumberToObject(o, "sus", inst.sus);
     cJSON_AddNumberToObject(o, "rel", inst.rel);
     cJSON_AddNumberToObject(o, "e2c", inst.env_to_cut);
+    cJSON_AddNumberToObject(o, "at2", inst.atk2);
+    cJSON_AddNumberToObject(o, "de2", inst.dec2);
+    cJSON_AddNumberToObject(o, "su2", inst.sus2);
+    cJSON_AddNumberToObject(o, "re2", inst.rel2);
+    cJSON_AddNumberToObject(o, "e2d", inst.env2_dest);
     cJSON_AddNumberToObject(o, "cut", inst.cutoff_base);
     cJSON_AddNumberToObject(o, "res", inst.res01);
     cJSON_AddNumberToObject(o, "gld", inst.glide);
@@ -917,6 +941,14 @@ static void keys_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "sus"))   && cJSON_IsNumber(j)) inst.sus = clampf((float)j->valuedouble, 0.0f, 1.0f);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "rel"))   && cJSON_IsNumber(j)) inst.rel = clampf((float)j->valuedouble, 0.001f, 3.0f);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "e2c"))   && cJSON_IsNumber(j)) inst.env_to_cut = clampf((float)j->valuedouble, 0.0f, 1.0f);
+    // envelope 2: a patch from before it existed gets a copy of envelope 1 aimed at the filter (what it was)
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "at2")) && cJSON_IsNumber(j)) {
+        inst.atk2 = clampf((float)j->valuedouble, 0.0005f, 2.0f);
+        if ((j = cJSON_GetObjectItemCaseSensitive(node, "de2")) && cJSON_IsNumber(j)) inst.dec2 = clampf((float)j->valuedouble, 0.001f, 2.0f);
+        if ((j = cJSON_GetObjectItemCaseSensitive(node, "su2")) && cJSON_IsNumber(j)) inst.sus2 = clampf((float)j->valuedouble, 0.0f, 1.0f);
+        if ((j = cJSON_GetObjectItemCaseSensitive(node, "re2")) && cJSON_IsNumber(j)) inst.rel2 = clampf((float)j->valuedouble, 0.001f, 3.0f);
+        if ((j = cJSON_GetObjectItemCaseSensitive(node, "e2d")) && cJSON_IsNumber(j)) inst.env2_dest = clampi(j->valueint, 0, E2_N - 1);
+    } else { inst.atk2 = inst.atk; inst.dec2 = inst.dec; inst.sus2 = inst.sus; inst.rel2 = inst.rel; inst.env2_dest = E2_CUT; }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "cut"))   && cJSON_IsNumber(j)) inst.cutoff_base = clampf((float)j->valuedouble, 30.0f, 12000.0f);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "res"))   && cJSON_IsNumber(j)) inst.res01 = clampf((float)j->valuedouble, 0.0f, 1.0f);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "gld"))   && cJSON_IsNumber(j)) inst.glide = clampf((float)j->valuedouble, 0.0f, 2.0f);
@@ -1050,7 +1082,8 @@ static void keys_preset_load(const cJSON *node)
 // ---- named patch files: usr/keys/PAT_NNN.jsn (shared preset_store) ---------
 // The autosave (de)serializers above do the state work; keys_preset_load
 // already re-arms knob takeover (cvmtx_rearm) and reloads the sample.
-static const preset_store_t KS_PS = { "/sdcard/usr/keys", "PAT_" };
+// (usr/synth since 12-23, when this machine took the name Synth: the old Synth machine's patches are there and load)
+static const preset_store_t KS_PS = { "/sdcard/usr/synth", "PAT_" };
 
 int keys_patch_save(char *id_out, size_t n)
 {
@@ -1088,7 +1121,7 @@ static int keys_inputs(machine_input_t *o, int max)
 }
 
 const machine_t machine_instsampler = {
-    .name = "Keys",
+    .name = "Synth",     // (it was "Keys" until 12-23; the old Synth machine is merged into it)
     .start = keys_start,
     .stop = keys_stop,
     .process = keys_process,
