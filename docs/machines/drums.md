@@ -18,7 +18,7 @@ and closed hi-hat on one pad, each cutting the other off.
   on the pad the encoder points at (selecting another pad re-arms them, so
   the new pad keeps its values until a knob moves):
   - K5 = level (noon unity, clockwise drives up to 4× through a soft clipper)
-  - K6 = counterclockwise decay choke; clockwise one of the pad's `Knob7 CW`
+  - K6 = counterclockwise decay choke; clockwise one of the pad's `Knob6 CW`
     targets (retrig / attack / start / pitch / none), retrig with repeat caps
 - **Master filter** — a box in the middle of the pad grid; press it to
   engage or bypass. K8 = DJ-style sweep (LP↔HP through noon), K7 =
@@ -47,13 +47,13 @@ In CV-select mode the selectors default to CV6 and CV7, which holds the two
 knob jobs on those channels (pad decay and resonance by default) off while
 they select pads.
 
-The Setup rows `Knob 6/7` (pad level/decay knobs on or off) and `Knob7 CW`
-keep their older names; with the default matrix those jobs are on K5 and K6.
+The Setup row `Knob 5/6` turns the pad level / decay knobs on or off, and a
+pad's `Knob6 CW` row picks what K6 does clockwise.
 
 ## Setup
 
 Pad Setup (Pad, then per pad: B Layer, Layer, Sample, Trig In, Level, Pan,
-Rev Send, FX, Pitch, Pitch CV, Pitch Mode, Decay, Knob7 CW, Retrig, Enabled),
-Trigger, Sensi, Sel CV TR1/TR2 (CV-select only), Velocity, Knob 6/7, Filter,
+Rev Send, FX, Pitch, Pitch CV, Pitch Mode, Decay, Knob6 CW, Retrig, Enabled),
+Trigger, Sensi, Sel CV TR1/TR2 (CV-select only), Velocity, Knob 5/6, Filter,
 CV Matrix (Pad level, Pad decay, Filter, Resonance), FX1, FX2, FX3 Reverb,
 Send Tap.

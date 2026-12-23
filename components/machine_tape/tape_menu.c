@@ -1017,7 +1017,7 @@ static void nudge(int dir)
         tp.in_pt = (uint32_t)i;
         tp.out_pt = (uint32_t)(i + w);
     }
-    tp.cropped = true;                  // user shaped the crop -> auto-save marks it (TCR_)
+    tp.cropped = true;                  // user shaped the crop -> auto-save marks it (TLP_)
 }
 
 static int tape_main_handler(int it_id, int event, void *ev_data)
@@ -1168,7 +1168,7 @@ static int tape_main_handler(int it_id, int event, void *ev_data)
             unsigned cs = crop_sig();
             if (cs != s_sig_crop) { draw_wave(); redraw_strip(); s_sig_crop = cs; }
             // expire the crop-drop note, repainting when the writer finishes so
-            // ">TCR_0007..." loses its ellipsis the moment the file is closed
+            // ">TLP_0007..." loses its ellipsis the moment the file is closed
             if (tp.drop_ticks > 0) {
                 bool sb = tp.save_busy;
                 if (--tp.drop_ticks == 0 || sb != s_drop_busy) redraw_strip();

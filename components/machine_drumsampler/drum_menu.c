@@ -598,7 +598,7 @@ enum { PR_PAD = 0, PR_LAYERED, PR_LAYER, PR_SAMPLE, PR_TRIG, PR_LEVEL, PR_PAN,
 static const char *pads_labels[PR_COUNT] = {"Pad", "B Layer", "Layer", "Sample",
                                             "Trig In", "Level", "Pan", "Rev Send",
                                             "FX", "Pitch", "Pitch CV",
-                                            "Pitch Mode", "Decay", "Knob7 CW",
+                                            "Pitch Mode", "Decay", "Knob6 CW",
                                             "Retrig", "Enabled"};
 // small option sets flip on a click; ranges keep click-to-edit
 #define PADS_IS_TOGGLE(id) ((id) == PR_PAD || (id) == PR_LAYERED || \
@@ -930,7 +930,7 @@ static const setup_item_t dr_all_items[R_COUNT] = {
     [R_SEL1]    = {"Sel CV TR1", ST_RANGE},
     [R_SEL2]    = {"Sel CV TR2", ST_RANGE},
     [R_VEL]     = {"Velocity",   ST_TOGGLE},
-    [R_KNOB]    = {"Knob 6/7",   ST_TOGGLE},
+    [R_KNOB]    = {"Knob 5/6",   ST_TOGGLE},
     [R_FILTER]  = {"Filter",     ST_TOGGLE},
     [R_MATRIX]  = {"CV Matrix",  ST_ACTION},
     [R_FX1]     = {"FX1",        ST_ACTION},

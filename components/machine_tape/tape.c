@@ -362,6 +362,9 @@ static void tape_rec_stop(void)
 {
     if (tp.rec_extend) { tp_take_done(tp.len, 0.0); return; }
     tp.recording = false;                // an overdub: just disarm
+    // ...and it is saved once things have been quiet for a while, like an edit (it was only ever written on
+    // leaving Tape or loading over it: a new take straight after an overdub recorded over it unsaved, 12-23)
+    tp.edit_pending = true; tp.edit_us = esp_timer_get_time();
     tp.rec_stop_target = 0;
     tp.rec_target_b = 0.0f;
 }
