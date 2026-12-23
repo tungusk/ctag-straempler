@@ -1083,9 +1083,21 @@ static int tape_main_handler(int it_id, int event, void *ev_data)
                 static int8_t s_tr_was = -1;
                 const int8_t trn = tp.recording ? 2 : tp.playing ? 1 : 0;
                 if (trn == 2) s_wave_cool = 75;
-                else if (trn != s_tr_was) { if (s_wave_cool < 25) s_wave_cool = 25; s_wave_hold = 0; }
+                else if (trn != s_tr_was) { if (s_wave_cool < 8) s_wave_cool = 8; s_wave_hold = 0; }
                 else if (s_wave_cool) s_wave_cool--;
                 s_tr_was = trn;
+                // THE KNOBS THEMSELVES bring the waveform up, the tick they move (Arlo 12-23: "a little faster").
+                // Waiting for the loop to change cost up to a sixth of a second, more with Loop Change on the beat.
+                static float s_kref[2] = {-1.0f, -1.0f};
+                static const uint8_t kd[2] = {TPM_WIN, TPM_LEN};
+                for (int k = 0; k < 2; k++) {
+                    const float kp = tp.mtx.pos01[kd[k]];
+                    if (s_kref[k] < 0.0f) s_kref[k] = kp;
+                    else if (fabsf(kp - s_kref[k]) > 0.012f) {
+                        s_kref[k] = kp;
+                        if (!s_wave_cool && tp.len && cvmtx_src(&tp.mtx, kd[k]) >= 0) s_wave_hold = WAVE_HOLD_TICKS;
+                    }
+                }
             }
             {   // the scope (see scope_up)
                 static uint8_t s_scope_mode_was, s_scope_div, s_scope_col = 255;
