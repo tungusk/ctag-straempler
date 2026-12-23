@@ -2,9 +2,42 @@
 #include "esp_heap_caps.h"
 #include "tftspi.h"
 #include "scope.h"
+#include "disp_lock.h"
 
 #define SC_MAX 12          // columns a call at most (more have arrived: the oldest are skipped)
 #define SC_GAP 3           // blank columns ahead of the sweep
+
+// Send a block, then read the start of its centre line back off the panel and send again if it is not what was
+// sent. About one DMA transfer in a hundred reaches this panel with stale bytes ahead of it (12-15, cause not
+// found), which shifts the block and rotates its colours: a blue trace shows as a yellow square (Arlo 12-22).
+// The centre line is the row checked because it is never black, so a shifted block cannot pass for a good one.
+static void sc_send(int x, int y, int w, int h, color_t *buf)
+{
+    static int8_t s_rb = -1;              // -1 untried, 1 this panel reads back, 0 it does not
+    const int vr = h / 2;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        if (disp_select() != ESP_OK) return;
+        send_data(x, y, x + w - 1, y + h - 1, (uint32_t)(w * h), buf);
+        disp_deselect();
+        if (s_rb == 0) return;
+        enum { VN = 8 };
+        uint8_t rd[VN * 3 + 1];
+        if (w < VN) return;
+        if (read_data(x, y + vr, x + VN - 1, y + vr, VN, rd, 1) != ESP_OK) { s_rb = 0; return; }
+        const color_t *b = buf + vr * w;
+        bool same = true;
+        for (int i = 0; i < VN && same; i++)
+            same = !(((rd[1 + i * 3] ^ b[i].r) | (rd[2 + i * 3] ^ b[i].g) | (rd[3 + i * 3] ^ b[i].b)) & 0xFC);
+        if (s_rb < 0) {
+            if (same) { s_rb = 1; return; }
+            if (attempt == 2) s_rb = 0;
+            continue;
+        }
+        disp_vfy_n++;
+        if (same) return;
+        disp_vfy_bad++;
+    }
+}
 
 void scope_reset(scope_view_t *v)
 {
@@ -47,10 +80,7 @@ bool scope_draw(scope_view_t *v, const scope_tap_t *t, int x, int y, int w, int 
         for (int yy = y0; yy <= y1; yy++)
             for (int p = 0; p < SCOPE_CW; p++) buf[yy * wpx + (int)k * SCOPE_CW + p] = fg;
     }
-    if (disp_select() == ESP_OK) {
-        send_data(x + v->col * SCOPE_CW, y, x + v->col * SCOPE_CW + wpx - 1, y + h - 1, (uint32_t)(wpx * h), buf);
-        disp_deselect();
-    }
+    sc_send(x + v->col * SCOPE_CW, y, wpx, h, buf);
     free(buf);
     v->r += n; v->col += (int)n;
     if (v->col >= cols) {
@@ -113,10 +143,7 @@ bool scope_draw_stand(scope_view_t *v, const scope_tap_t *t, int x, int y, int w
                 for (int p = 0; p < SCOPE_CW; p++) buf[q * bw + k * SCOPE_CW + p] = fg;
             v->ylo[b + k] = lo[k]; v->yhi[b + k] = hi[k];
         }
-        if (disp_select() == ESP_OK) {
-            send_data(x + b * SCOPE_CW, y, x + b * SCOPE_CW + bw - 1, y + h - 1, (uint32_t)(bw * h), buf);
-            disp_deselect();
-        }
+        sc_send(x + b * SCOPE_CW, y, bw, h, buf);
     }
     if (buf) free(buf);
     return true;

@@ -2421,6 +2421,7 @@ static esp_err_t tape_start(void)
     tp.level = 0.9f;
     tp.res01 = 0.1f;
     tp.dj_k = 0.5f; tp.ovr_keep = 1.0f;
+    tp.scope_mode = 1;               // the standing trace (Arlo 12-22: "make that default")
     tp.monitor = true;
     tp.sync = true; tp.tape_bf = 0.0f; tp.speed = 1.0f; tp.play_cue = false; tp.rec_target_b = 0.0f;
     tp.mute_g = 1.0f;                          // monitor open (tp_mute_step ducks it during loads)
