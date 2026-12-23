@@ -253,6 +253,7 @@ typedef struct {
     float    save_bf, save_g0;        // the stamp of the range a save is writing (sidecar)
     uint32_t ovr_last;                // overdub at speed > 1: the last frame written (gap fill)
     volatile uint32_t rec_clip;       // input samples at full scale while this take was recorded (0 = clean)
+    uint8_t  loop_view;               // Setup Loop View: what the strip shows while a LOOP plays: 0 the waveform, 1 the scope (green)
     uint8_t  scope_mode;              // Setup Input Scope: 0 sweep (the level, drawn across), 1 standing (the wave itself)
     bool     scope_out;               // the scope is fed the OUTPUT this block (playing, not recording), else the input
     scope_tap_t scope;                // the input, for the scope the page shows while the tape is empty and stopped

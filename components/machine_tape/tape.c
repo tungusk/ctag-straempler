@@ -2445,6 +2445,7 @@ static esp_err_t tape_start(void)
     tp.level = 0.9f;
     tp.res01 = 0.1f;
     tp.dj_k = 0.5f; tp.ovr_keep = 1.0f;
+    tp.loop_view = 1;                // the scope while a loop plays too (Arlo 12-23: "lets try green while looping but make it a setting")
     tp.scope_mode = 1;               // the standing trace (Arlo 12-22: "make that default")
     tp.monitor = true;
     tp.sync = true; tp.tape_bf = 0.0f; tp.speed = 1.0f; tp.play_cue = false; tp.rec_target_b = 0.0f;
@@ -2500,6 +2501,7 @@ static cJSON *tape_preset_save(void)
     cJSON_AddBoolToObject(o, "st", tp.stereo);
     cJSON_AddBoolToObject(o, "ovm", tp.ovr_mix);
     cJSON_AddNumberToObject(o, "scp", tp.scope_mode);
+    cJSON_AddNumberToObject(o, "lpv", tp.loop_view);
     cJSON_AddNumberToObject(o, "ovk", tp.ovr_keep);
     cJSON_AddNumberToObject(o, "feel", tp.feel);
     cJSON_AddNumberToObject(o, "ptr", tp.tr_play);
@@ -2533,6 +2535,7 @@ static void tape_preset_load(const cJSON *node)
     cJSON *j;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "ovm")) && cJSON_IsBool(j)) tp.ovr_mix = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "scp")) && cJSON_IsNumber(j)) tp.scope_mode = j->valueint == 1 ? 1 : 0;
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "lpv")) && cJSON_IsNumber(j)) tp.loop_view = j->valueint == 1 ? 1 : 0;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "feel")) && cJSON_IsNumber(j)) tape_set_feel(j->valueint);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "ovk")) && cJSON_IsNumber(j)) tp.ovr_keep = tp_clampf((float)j->valuedouble, 0.5f, 1.0f);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "st")) && cJSON_IsBool(j)) tape_set_stereo(cJSON_IsTrue(j));

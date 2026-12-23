@@ -63,7 +63,7 @@ static int  s_setup_return = -1;      // Setup row (TR_*) to restore on return f
 enum { TR_TR1 = 0, TR_FEEL, TR_LOCK,                                  // playing
        TR_CLKSRC, TR_BPM, TR_LBEATS, TR_TEMPO,                        // clock and grid
        TR_FX1, TR_FX2, TR_FX3, TR_RESO, TR_DRIVE, TR_LEVEL,           // sound (FX1..FX3 stay together: TR_FX1 + slot)
-       TR_RSRC, TR_MON, TR_SCOPE, TR_RMODE, TR_RDEST, TR_OVR, TR_KEEP,          // recording
+       TR_RSRC, TR_MON, TR_SCOPE, TR_LVIEW, TR_RMODE, TR_RDEST, TR_OVR, TR_KEEP,          // recording
        TR_CV,                                                         // patching (Fit CV Range is the last row of that page)
        TR_TLEN, TR_CHAN, TR_CLEAR,                                    // the tape itself
        TR_N };
@@ -467,7 +467,8 @@ static scope_view_t s_scope = { .fixed = true };
 // THE STRIP IS THE SCOPE (Arlo 12-22), in the transport's colour, and it changes colour without a blink:
 //   stopped    blue   the input ("instead of the waveform")
 //   a new take red    the input; a take that runs out of tape goes straight back to blue
-//   playing    green  what the tape puts out, while the loop is the whole one: Length full, Scrub at home
+//   playing    green  what the tape puts out. Setup Loop View "waveform": only while the loop is the whole one
+//                     (Length full, Scrub at home), and a loop that is set shows the waveform
 // THE WAVEFORM takes the strip when there is a loop to look at: playing with Length or Scrub off their full /
 // home places, an overdub (the loop it is written into), and at any time while the loop is being worked on:
 // the encoder on IN / window / OUT, a grab, and for two seconds after Length or Scrub moved it.
@@ -486,7 +487,7 @@ static bool scope_up(void)
     if (tp.recording) return tp.rec_extend;
     if (tp.len == 0) return true;
     if (s_wave_hold || tb_is_crop(s_btn) || s_grab) return false;
-    return tp.playing ? loop_whole() : true;
+    return tp.playing ? (tp.loop_view || loop_whole()) : true;
 }
 static void draw_wave(void)
 {
@@ -1230,6 +1231,8 @@ ADJ(rdest) { (void)dir; if (!tp.recording && !tp.playing)   // switch dest only 
 // OVERDUB (back 12-19, Arlo): recording over a take REPLACES it by default;
 // "mix" adds the input to what is there, and Dub Keep is how much of the old
 // layer each mix pass leaves (100 % = it all stays).
+VAL(lview) { snprintf(v, n, "%s", tp.loop_view ? "scope" : "waveform"); }
+ADJ(lview) { (void)dir; tp.loop_view = !tp.loop_view; }
 VAL(scope) { snprintf(v, n, "%s", tp.scope_mode ? "standing" : "sweep"); }
 ADJ(scope) { (void)dir; tp.scope_mode = !tp.scope_mode; }
 VAL(ovr)   { snprintf(v, n, "%s", tp.ovr_mix ? "mix" : "replace"); }
@@ -1282,6 +1285,7 @@ static const pt_row_t tape_rows[TR_N] = {
     [TR_LEVEL]  = T_RNG("Output Level", level),
     [TR_RSRC]   = T_TOG("Record From", rsrc),
     [TR_MON]    = T_TOG("Input Monitor", mon),
+    [TR_LVIEW]  = T_TOG("Loop View", lview),       // the strip while a loop plays: scope (the green trace) / waveform
     [TR_SCOPE]  = T_TOG("Input Scope", scope),     // what a stopped tape's strip shows of the input: sweep / standing
     [TR_RMODE]  = T_TOG("TR2 Mode", rmode),        // tap (press in, press out) / hold (records while held)
     [TR_RDEST]  = T_TOG("Record To", rdest),       // tape (the loop) / card (long takes)
