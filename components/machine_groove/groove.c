@@ -459,6 +459,7 @@ static void groove_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE_
     ac.swing = (uint8_t)BT_SWING_EFF();
     // the two lines have a fader each (square law, 100 = unity); the 303 bus itself is at unity
     ac.host_gain_on = true;
+    ac.host_no_oth = true;
     // LINE BALANCE BY WHAT IS PLAYING (Arlo 12-13). The two faders are set for a 303 beside a string; when a peak
     // turns the string line into a second 303 it came in low, so there the second one comes up ("dual", 6 dB) and
     // the first goes down a touch (a quarter of it); and a 303 beside a pad line sits a little higher ("solo", 1 dB).

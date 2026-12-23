@@ -281,12 +281,15 @@ MACHINE_HOT void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, b
         for (int d = 0; d < ACM_PER; d++) {
             int md = (v == ac.sel ? 0 : ACM_PER) + d, pi = k_dest_pot[d];
             float k;
-            if (cvmtx_abs(&ac.mtx, md, &k)) {
+            // (under Groove the jacks belong to Groove's matrix: CV1 used to transpose line A AND open line B's filter,
+            //  with no page to see it on, 12-23)
+            const bool off = ac.host_no_oth && md >= ACM_PER;
+            if (!off && cvmtx_abs(&ac.mtx, md, &k)) {
                 ac.pot[v][pi] = (uint8_t)(k * 127.0f + 0.5f);
                 int e = ac.pot[v][pi] + ac.ext_off[v][d];
                 eff[pi] = e < 0 ? 0 : e > 127 ? 127 : e;
             } else {
-                int e = eff[pi] + (int)(cvmtx_val(&ac.mtx, cvm, md) * 64.0f) + ac.ext_off[v][d];
+                int e = eff[pi] + (off ? 0 : (int)(cvmtx_val(&ac.mtx, cvm, md) * 64.0f)) + ac.ext_off[v][d];
                 eff[pi] = e < 0 ? 0 : e > 127 ? 127 : e;
             }
         }

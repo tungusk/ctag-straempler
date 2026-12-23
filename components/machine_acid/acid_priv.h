@@ -60,6 +60,7 @@ typedef struct {
     int sel;                        // UI: selected voice
     float peak;
     bool host_gain_on; float host_gain[2];   // a host mixes the two lines itself (linear gain a line)
+    bool host_no_oth;               // a host with a matrix of its own on the jacks: the "Oth" entries (CV1-4 on the other line) are off
     bool host_tr2_off;              // a host has TR2 for something else right now
     void (*host_pat_adj)(int dir);  // a host with patterns: the header tag is a cursor stop, turn = this
     char host_tag[12];              // shown in the Live header ("P3")
