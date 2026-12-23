@@ -47,13 +47,20 @@ bool kstrip_draw(kstrip_t *st, int y, const kstrip_cell_t cells[KSTRIP_N], color
         TFT_fillRect(x, y, cw, KSTRIP_H, TFT_BLACK);
         // (a thin rule sat along the top of each cell until 12-20: Arlo, not needed under a button line)
         if (!c->label[0]) continue;
-        TFT_setFont(DEF_SMALL_FONT, NULL);
+        // The VALUE on top, its NAME under it in small capitals, a thin bar between (Arlo 12-23, from Tape:
+        // "put the values above the assignments"). A value whose knob has not caught yet is dim, as on Tape.
         _bg = TFT_BLACK;
-        _fg = lit ? TFT_WHITE : (color_t){150, 154, 165};
-        TFT_print((char *)c->label, x + 4, y + 5);
-        _fg = lit ? accent : TFT_WHITE;
-        TFT_print((char *)c->val, x + cw - 5 - TFT_getStringWidth((char *)c->val), y + 5);
-        int bx = x + 4, bw = cw - 8, by = y + 22, bh = 9;
+        TFT_setFont(DEFAULT_FONT, NULL);
+        if (TFT_getStringWidth((char *)c->val) > cw - 6) TFT_setFont(DEF_SMALL_FONT, NULL);
+        _fg = lit ? accent : c->live ? (color_t){225, 228, 236} : (color_t){120, 124, 138};
+        TFT_print((char *)c->val, x + 4, y + 4 + (17 - TFT_getfontheight()) / 2);
+        char up[sizeof(c->label)]; int n = 0;
+        for (; c->label[n]; n++) up[n] = (c->label[n] >= 'a' && c->label[n] <= 'z') ? c->label[n] - 32 : c->label[n];
+        up[n] = 0;
+        TFT_setFont(DEF_SMALL_FONT, NULL);
+        _fg = lit ? TFT_WHITE : (color_t){110, 114, 130};
+        TFT_print(up, x + 4, y + 29);
+        int bx = x + 4, bw = cw - 8, by = y + 23, bh = 3;
         float v = c->v01 < 0 ? 0 : c->v01 > 1 ? 1 : c->v01;
         int fw = (int)(v * (float)bw + 0.5f);
         color_t dim = { (uint8_t)(accent.r * 5 / 9), (uint8_t)(accent.g * 5 / 9), (uint8_t)(accent.b * 5 / 9) };
@@ -62,12 +69,12 @@ bool kstrip_draw(kstrip_t *st, int y, const kstrip_cell_t cells[KSTRIP_N], color
         if (c->has_mod) {                                 // where the parameter is being moved to, from where the knob left it
             float m = c->mod01 < 0 ? 0 : c->mod01 > 1 ? 1 : c->mod01;
             int mx = (int)(m * (float)bw + 0.5f), x0 = mx < fw ? mx : fw, x1 = mx < fw ? fw : mx;
-            if (x1 > x0) TFT_fillRect(bx + x0, by + bh + 2, x1 - x0, 2, TFT_WHITE);
+            if (x1 > x0) TFT_fillRect(bx + x0, by + bh + 1, x1 - x0, 1, TFT_WHITE);
         }
         if (!c->live) {                                   // where the knob is, until it catches
             float k = c->knob01 < 0 ? 0 : c->knob01 > 1 ? 1 : c->knob01;
             int kx = bx + (int)(k * (float)(bw - 2) + 0.5f);
-            TFT_fillRect(kx, by - 3, 2, bh + 6, TFT_WHITE);
+            TFT_fillRect(kx, by - 2, 2, bh + 4, TFT_WHITE);
         }
     }
     if (any) kstrip_paint_seq++;

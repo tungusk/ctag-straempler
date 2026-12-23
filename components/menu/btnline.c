@@ -3,7 +3,7 @@
 #include "knobstrip.h"
 
 const color_t BTNLINE_PLAIN = {150, 155, 172}, BTNLINE_PLAY = {40, 210, 95},
-              BTNLINE_REC = {240, 70, 55}, BTNLINE_WAIT = {235, 180, 50};
+              BTNLINE_REC = {240, 70, 55}, BTNLINE_WAIT = {235, 180, 50}, BTNLINE_STOP = {35, 120, 255};
 
 static unsigned hash_s(unsigned sig, const char *q) { for (; q && *q; q++) sig = (sig ^ (unsigned char)*q) * 16777619u; return sig * 31u + 7u; }
 static unsigned hash_c(unsigned sig, color_t c) { return (sig ^ (unsigned)(c.r | (c.g << 8) | (c.b << 16))) * 16777619u; }
@@ -35,20 +35,22 @@ void btnline_draw(int y, int bottom, const btnline_t *l, bool force)
         const color_t col = c ? l->cb : l->ca;
         const bool badge = c ? l->badge_b : l->badge_a;
         const int x0 = c * (_width / 2), wmax = _width / 2 - (c ? rw : 0);
-        TFT_setFont(DEF_SMALL_FONT, NULL);
-        const int lw = TFT_getStringWidth("TR1") + 5, lh = TFT_getfontheight();
+        // No "TR1" / "TR2" label since 12-23 (Arlo, from Tape): the word alone, centred in its half of the screen,
+        // which is where the button is. Only a TR2 word that would run into the status word moves left of it.
+        const int half = _width / 2;
         int font = big;
         TFT_setFont(font, NULL);
-        if (font == DEJAVU18_FONT && lw + TFT_getStringWidth((char *)txt) > wmax - 6) { font = UBUNTU16_FONT; TFT_setFont(font, NULL); }
+        if (font == DEJAVU18_FONT && TFT_getStringWidth((char *)txt) > wmax - 6) { font = UBUNTU16_FONT; TFT_setFont(font, NULL); }
         const int tw = TFT_getStringWidth((char *)txt), th = TFT_getfontheight();
-        int x = x0 + (wmax - (lw + tw)) / 2; if (x < x0 + 2) x = x0 + 2;
+        int x = x0 + (half - tw) / 2;
+        if (x + tw > x0 + wmax - 4) x = x0 + (wmax - tw) / 2;
+        if (x < x0 + 2) x = x0 + 2;
         const int ty = y + (fh - th) / 2;
-        if (badge) TFT_fillRect(x + lw - 4, ty - 1, tw + 8, th + 1, col);
-        _bg = badge ? col : TFT_BLACK; _fg = badge ? TFT_BLACK : col;
-        TFT_print((char *)txt, x + lw, ty);
+        const color_t use = !badge && !strcmp(txt, "STOP") ? BTNLINE_STOP : col;      // STOP is blue everywhere (the colour of stopped)
+        if (badge) TFT_fillRect(x - 4, ty - 1, tw + 8, th + 1, use);
+        _bg = badge ? use : TFT_BLACK; _fg = badge ? TFT_BLACK : use;
+        TFT_print((char *)txt, x, ty);
         _bg = TFT_BLACK;
-        TFT_setFont(DEF_SMALL_FONT, NULL);
-        _fg = (color_t){110, 114, 130}; TFT_print(c ? "TR2" : "TR1", x, y + fh - lh - (fh > lh ? 2 : 0));
     }
     TFT_setFont(DEFAULT_FONT, NULL);
     _fg = fg0; _bg = bg0;

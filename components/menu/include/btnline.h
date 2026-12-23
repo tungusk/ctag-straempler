@@ -3,8 +3,8 @@
 #include "tft.h"
 
 // btnline — the TR1 / TR2 line of a machine's Live page: what a press of each button does RIGHT NOW, in the
-// colour of what is going on, plus one small status word at the right end. A small "TR1" / "TR2" label with the
-// hint big beside it, the pair centred in its half of the screen (Tape's cells; Groove 12-20, the decks 12-21).
+// colour of what is going on, plus one small status word at the right end. Each hint is the word alone, big,
+// centred in its half of the screen (no "TR1" / "TR2" label since 12-23, as on Tape). The word STOP is always blue.
 // The machine says what the text is; the widget fits it and repaints only when something changed.
 typedef struct {
     const char *a, *b, *r;      // TR1 hint, TR2 hint, the status word ("" or NULL = none)
@@ -12,7 +12,7 @@ typedef struct {
     bool badge_a, badge_b;      // that hint is ON: black text on its own colour
 } btnline_t;
 
-extern const color_t BTNLINE_PLAIN, BTNLINE_PLAY, BTNLINE_REC, BTNLINE_WAIT;
+extern const color_t BTNLINE_PLAIN, BTNLINE_PLAY, BTNLINE_REC, BTNLINE_WAIT, BTNLINE_STOP;
 
 // y = top of the line, bottom = the first row that is not the line's (the knob strip's top, or the screen's
 // end). The band from y-1 to bottom is the line's to clear. Given under 14 rows it is drawn in the small font.
