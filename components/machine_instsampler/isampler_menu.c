@@ -131,6 +131,7 @@ static int  kl_loope(void)  { return kl_loops() + 1; }
 // is also the one before the source, so one click back from the top of the page reaches it.
 static int  kl_title(void)  { return kl_loope() + 1; }
 static int  klive_n(void)   { return kl_title() + 1; }
+static bool s_browse_append, s_browse_wave, s_browse_from_live;   // (the browser was opened from the Live page's source stop: it returns there)
 static bool s_patch_from_live;                  // the patch list was opened from the title: it returns to Live
 static inline bool kl_is_loop(int e) { return e == kl_loops() || e == kl_loope(); }
 // what the encoder steps over: the four dials (the knobs set them), and the loop edges of a patch with no sample
@@ -323,7 +324,15 @@ static void draw_osc(void)
         float ph = (float)i / (float)L_WW * (float)cycles; ph -= (float)(int)ph;
         float yv;
         if (inst.source == SRC_FM)      yv = sinf(6.2831853f * ph + inst.fm_index * sinf(6.2831853f * inst.fm_ratio * ph));
-        else if (inst.source == SRC_WT) yv = sinf(6.2831853f * ph);
+        else if (inst.source == SRC_WT) {
+            // the wave itself, at the position K5 has it (the nearer frame; a sine until one is loaded)
+            const int wl = inst.wave_len, nf = inst.wave_frames;
+            if (inst.wave && wl > 1) {
+                const int fr = nf > 1 ? (int)(inst.wpos * (float)(nf - 1) + 0.5f) : 0;
+                int k = (int)(ph * (float)wl); if (k >= wl) k = wl - 1;
+                yv = (float)inst.wave[fr * wl + k] / 32768.0f;
+            } else yv = sinf(6.2831853f * ph);
+        }
         else { float saw = 1.0f - 2.0f * ph, sq = ph < 0.5f ? 1.0f : -1.0f; yv = (1.0f - inst.shape) * saw + inst.shape * sq; }
         int py = cy - (int)(yv * (float)amp);
         if (i > 0) { int a = prevy < py ? prevy : py, b = prevy < py ? py : prevy; TFT_drawFastVLine(L_WX + i, a, b - a + 2 + (hf ? 1 : 0), wc); }
@@ -355,7 +364,7 @@ static void draw_wave(void)
         // indistinguishable from a browser that does not work
         char msg[40];   // TFT_print takes char*, not const char*
         snprintf(msg, sizeof(msg), "%s",
-                 inst.load_err[0] ? inst.load_err : "no sample - Setup > Load Sample");
+                 inst.load_err[0] ? inst.load_err : "no sample - click twice to load");
         _fg = inst.load_err[0] ? (color_t){240, 140, 120} : (color_t){90, 90, 100};
         TFT_print(msg, L_WX + 6, cy - TFT_getfontheight() / 2);
         if (inst.load_err[0]) {
@@ -454,7 +463,7 @@ static int dial_cy(void) { return 191; }   // along the BOTTOM since 12-23, over
 static unsigned dial_sig(int i)
 {
     switch (i) {
-        case 0:  return (unsigned)((inst.start_frac + inst.shape * 3.0f + inst.fm_index + inst.fold * 5.0f) * 1000.0f) * 17u + (unsigned)inst.source * 7919u + (inst.mtx.live[ISM_START]  ? 1u : 0u) + (unsigned)klive_focus(1) * 3u;
+        case 0:  return (unsigned)((inst.start_frac + inst.shape * 3.0f + inst.fm_index + inst.fold * 5.0f + inst.wpos * 7.0f) * 1000.0f + (float)inst.wave_frames) * 17u + (unsigned)inst.source * 7919u + (inst.mtx.live[ISM_START]  ? 1u : 0u) + (unsigned)klive_focus(1) * 3u;
         case 3:  return (unsigned)(inst.cutoff_base) * 131u          + (inst.mtx.live[ISM_CUTOFF] ? 2u : 0u) + (unsigned)klive_focus(4) * 3u;
         case 2:  return (unsigned)(inst.res01 * 1000.0f) * 29u       + (inst.mtx.live[ISM_RES]    ? 4u : 0u) + (unsigned)klive_focus(3) * 3u;
         default: return (unsigned)(inst.env_to_cut * 1000.0f) * 41u  + (inst.mtx.live[ISM_ENVCUT] ? 8u : 0u) + (unsigned)klive_focus(2) * 3u + (unsigned)inst.env2_dest * 9973u;
@@ -470,6 +479,10 @@ static void draw_dial(int i)
         case 0:
             // K5 is the source's own control: where a sample starts, or an oscillator's timbre
             if (inst.source == SRC_FM)      { snprintf(v, sizeof(v), "%.1f", inst.fm_index); dial(cx[0], cy, r, inst.fm_index / 8.0f, "fm idx", v, inst.mtx.live[ISM_START], klive_focus(1)); }
+            else if (inst.source == SRC_WT && inst.wave_frames > 1) {      // a table: K5 scans it, shown as the frame number
+                snprintf(v, sizeof(v), "%d", (int)(inst.wpos * (float)(inst.wave_frames - 1) + 0.5f) + 1);
+                dial(cx[0], cy, r, inst.wpos, "wave", v, inst.mtx.live[ISM_START], klive_focus(1));
+            }
             else if (inst.source == SRC_WT) { snprintf(v, sizeof(v), "%.0f%%", inst.fold * 100.0f); dial(cx[0], cy, r, inst.fold, "fold", v, inst.mtx.live[ISM_START], klive_focus(1)); }
             else if (inst.source == SRC_VA) { snprintf(v, sizeof(v), "%.0f%%", inst.shape * 100.0f); dial(cx[0], cy, r, inst.shape, "shape", v, inst.mtx.live[ISM_START], klive_focus(1)); }
             else { snprintf(v, sizeof(v), "%.0f%%", inst.start_frac * 100.0f);
@@ -632,7 +645,8 @@ static unsigned wave_sig(void)
     unsigned h = kl_z()->frames * 2654435761u;
     if (inst.source != SRC_SAMPLE)      // an oscillator: its picture follows the source and what shapes it
         return (unsigned)inst.source * 977u + (unsigned)(inst.shape * 200.0f) * 31u + (unsigned)(inst.fm_ratio * 100.0f) * 53u
-             + (unsigned)(inst.fm_index * 50.0f) * 131u + (unsigned)klive_focus(0) * 7u;
+             + (unsigned)(inst.fm_index * 50.0f) * 131u + (unsigned)klive_focus(0) * 7u
+             + (unsigned)(inst.wpos * (float)(inst.wave_frames > 1 ? inst.wave_frames - 1 : 0) + 0.5f) * 8191u + (unsigned)inst.wave_len * 13u;
     h ^= kl_z()->loop_start * 40503u;
     h ^= kl_z()->loop_end * 2246822519u;
     h ^= (unsigned)kl_z()->loop_mode * 7u;
@@ -834,6 +848,13 @@ static int keys_live_handler(int it_id, int event, void *ev_data)
             // control would silently do nothing until you went to Setup to arm it.
             // Reversible from Setup > Loop Mode, and the box appearing is the cue.
             if (s_live_sel == kl_title()) { s_live_edit = false; s_patch_from_live = true; return M_ISMP_PATCH; }
+            // The SOURCE stop: the first click goes in (turn to change the source); the second, on a source that
+            // plays a file, opens the browser for that file (Arlo 12-23). On VA / FM it just clicks out.
+            if (s_live_edit && s_live_sel == KL_SAMPLE && (inst.source == SRC_SAMPLE || inst.source == SRC_WT)) {
+                s_live_edit = false; s_browse_from_live = true;
+                s_browse_wave = (inst.source == SRC_WT); s_browse_append = false;
+                return M_ISMP_LOAD;
+            }
             if (!s_live_edit && kl_is_loop(s_live_sel) && kl_z()->frames)
                 kl_z()->loop_mode = LOOP_FWD;
             s_live_edit = !s_live_edit;                // click in / out of edit
@@ -856,7 +877,7 @@ static int keys_live_handler(int it_id, int event, void *ev_data)
 // 24 cases across three of them by hand — where one wrong number silently makes
 // a row edit a different parameter, which is invisible until someone turns it.
 enum {
-    KR_SOURCE = 0, KR_SHAPE, KR_FMR, KR_FMI, KR_FOLD, KR_LOADWAVE,
+    KR_SOURCE = 0, KR_SHAPE, KR_FMR, KR_FMI, KR_FOLD, KR_WPOS, KR_LOADWAVE,
     KR_ZONE, KR_LOAD, KR_ADDZONE, KR_CLEARZONES,
     KR_ROOT, KR_FINE, KR_AUTOTUNE, KR_TUNELOAD,
     KR_BASE, KR_QUANT,
@@ -874,7 +895,7 @@ enum {
 static const setup_item_t ks_setup_items[] = {
     {"Source",       ST_TOGGLE},
     {"Shape",        ST_RANGE},  {"FM Ratio",    ST_RANGE},  {"FM Index",  ST_RANGE},
-    {"Fold",         ST_RANGE},  {"Load Wave",   ST_ACTION},
+    {"Fold",         ST_RANGE},  {"Wave Pos",    ST_RANGE},  {"Load Wave",   ST_ACTION},
     {"Zone",         ST_RANGE},  {"Load Sample", ST_ACTION},
     {"Add Zone",     ST_ACTION}, {"Clear Zones", ST_ACTION},
     {"Root Note",    ST_RANGE},  {"Fine",        ST_RANGE},
@@ -906,8 +927,7 @@ static int s_setup_return = -1; // Setup row to restore on return from a sub-pag
 // Load Sample REPLACES the whole set, Add Zone APPENDS — same browser, and this
 // says which one asked for it. Cleared as soon as the browser returns so a later
 // plain load can never inherit it.
-static bool s_browse_append = false;
-static bool s_browse_wave = false;      // ...or Load Wave (the wavetable), same browser again
+// (s_browse_append / s_browse_wave, the latter for Load Wave, are declared at the top)
 
 // ONLY THE ROWS THE SOURCE USES are listed (12-23): a sample patch has no Shape, an oscillator no zones or loop.
 static setup_item_t s_ks_rows[KR_N];
@@ -920,6 +940,7 @@ static bool kr_shown(int r)
         case KR_SHAPE: return src == SRC_VA;
         case KR_FMR: case KR_FMI: return src == SRC_FM;
         case KR_FOLD: case KR_LOADWAVE: return src == SRC_WT;
+        case KR_WPOS: return src == SRC_WT && inst.wave_frames > 1;
         case KR_ZONE: case KR_LOAD: case KR_ADDZONE: case KR_CLEARZONES: case KR_ROOT: case KR_FINE: case KR_AUTOTUNE: case KR_TUNELOAD:
         case KR_LOOPMODE: case KR_LOOPSTART: case KR_LOOPEND: case KR_LOOPXFADE: return src == SRC_SAMPLE;
         default: return true;
@@ -946,6 +967,7 @@ static void ks_val(int i, char *v, size_t n)
         case KR_FMR: snprintf(v, n, "%.2f", inst.fm_ratio); break;
         case KR_FMI: snprintf(v, n, "%.1f", inst.fm_index); break;
         case KR_FOLD: snprintf(v, n, "%.0f%%", inst.fold * 100.0f); break;
+        case KR_WPOS: snprintf(v, n, "%d / %d", (int)(inst.wpos * (float)(inst.wave_frames - 1) + 0.5f) + 1, inst.wave_frames); break;
         case KR_LOADWAVE: snprintf(v, n, "%s", inst.wave_name[0] ? inst.wave_name : "(none)"); break;
         case KR_ZONE:
             if (inst.nzones <= 0) { snprintf(v, n, "(empty)"); break; }
@@ -1054,6 +1076,7 @@ static void ks_adj(int i, int dir)
         case KR_FMR: inst.fm_ratio = clampf(inst.fm_ratio + d * 0.25f, 0.25f, 16.0f); break;
         case KR_FMI: inst.fm_index = clampf(inst.fm_index + d * 0.25f, 0.0f, 8.0f); break;
         case KR_FOLD: inst.fold = clampf(inst.fold + d * 0.05f, 0.0f, 1.0f); break;
+        case KR_WPOS: inst.wpos = clampf(inst.wpos + d / (float)(inst.wave_frames > 1 ? inst.wave_frames - 1 : 1), 0.0f, 1.0f); break;
         case KR_ZONE:
             // retargets every per-zone row AND the Live waveform, so the preview
             // has to be rebuilt or it keeps showing the previous zone's audio
@@ -1232,6 +1255,7 @@ static int keys_load_handler(int it_id, int event, void *ev_data)
     if (r == 1 && s_browse_wave) {                  // the wavetable: load it, stay a wavetable patch
         s_browse_wave = false;
         if (keys_load_wave(sample_browser_selected()) == 0) inst.source = SRC_WT;
+        if (s_browse_from_live) { s_browse_from_live = false; return M_ISMP_LIVE; }
         return M_ISMP_SETUP;
     }
     if (r == 1) {
@@ -1247,9 +1271,14 @@ static int keys_load_handler(int it_id, int event, void *ev_data)
         }
         keys_load_zone(sample_browser_selected());
         keys_build_peaks();
+        s_browse_from_live = false;
         return M_ISMP_LIVE;             // loaded: jump straight to Live to play it
     }
-    if (r == 2) { s_browse_append = false; s_browse_wave = false; return M_ISMP_SETUP; }   // cancelled
+    if (r == 2) {                                                                          // cancelled
+        const int back = s_browse_from_live ? M_ISMP_LIVE : M_ISMP_SETUP;
+        s_browse_append = false; s_browse_wave = false; s_browse_from_live = false;
+        return back;
+    }
     return 0;
 }
 

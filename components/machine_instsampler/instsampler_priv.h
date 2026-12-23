@@ -39,7 +39,11 @@ enum { LFO_OFF = 0, LFO_CUT, LFO_PITCH };   // LFO destination (as Synth; the
 // WHAT SOUNDS (12-23, the Synth machine merged in): a patch plays a sample (the zones below) or one of the
 // three oscillators Synth had. Everything after the source is shared: envelope, filter, LFO, FX, matrix.
 enum { SRC_SAMPLE = 0, SRC_VA, SRC_FM, SRC_WT, SRC_N };
-#define IS_WT_MAX 4096           // wavetable cap (a single-cycle wave is 256..2048)
+// THE WAVETABLE. A short file is ONE cycle (256..2048 samples, anything under two frames). A longer one is a
+// TABLE of 2048-sample frames, the common wavetable-file layout, up to 64 of them, and K5 scans through it
+// (12-23, Arlo: in wavetable K5 should be the wave position). 256 KB of PSRAM, taken when a wave is first loaded.
+#define IS_WT_FRAME 2048
+#define IS_WT_MAX (64 * IS_WT_FRAME)
 enum { E2_CUT = 0, E2_PITCH, E2_TIMBRE, E2_N };   // where envelope 2 goes: filter cutoff, pitch (up to +2 oct), K5's timbre
 enum { LOOP_OFF = 0, LOOP_FWD };                              // LOOP_PP = v2
 
@@ -151,6 +155,8 @@ typedef struct {
     float fold;               // WT: wavefold 0..1 (K5 when WT)
     float phase, mphase;      // oscillator / FM modulator phase 0..1
     int16_t *wave;            // wavetable (PSRAM, allocated on the first Load Wave)
+    int   wave_frames;        // frames in the table (1 = a single cycle)
+    float wpos;               // 0..1 position through the frames (K5 when there is more than one)
     volatile int wave_len;    // samples in it (0 = none: a WT patch plays the saw until one is loaded)
     char  wave_name[SAMPLE_ID_LEN];
     reverb_t rv;              // output reverb (lazy PSRAM slab; RV_OFF = bypass)

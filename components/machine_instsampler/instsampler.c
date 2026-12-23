@@ -443,7 +443,9 @@ int keys_load_wave(const char *name)
     machine_block_wait();
     uint32_t n = sample_load(name, inst.wave, IS_WT_MAX, true);   // mono
     if (n < 2) { inst.wave_len = 0; inst.wave_name[0] = 0; return -1; }
-    inst.wave_len = (int)n;
+    if (n >= 2 * IS_WT_FRAME) { inst.wave_frames = (int)(n / IS_WT_FRAME); n = IS_WT_FRAME; }   // a table of frames
+    else                        inst.wave_frames = 1;                                            // one cycle
+    inst.wave_len = (int)n;                         // (the length of ONE frame; set last, it is what arms the oscillator)
     strlcpy(inst.wave_name, name, sizeof(inst.wave_name));
     return 0;
 }
@@ -457,7 +459,12 @@ static __attribute__((noinline)) void keys_osc_block(int32_t *out, is_voice_t *v
     const int frames = MACHINE_BLOCK / 2;
     const float shape = clampf(inst.shape + tmb, 0.0f, 1.0f);
     const float fmidx = clampf(inst.fm_index + tmb * 8.0f, 0.0f, 12.0f);
-    const float fold  = clampf(inst.fold + tmb, 0.0f, 1.0f);
+    const int   wfr   = inst.wave_frames;
+    // the timbre modulation goes to the POSITION of a multi-frame table, to the fold of a single cycle
+    const float fold  = clampf(inst.fold + (wfr > 1 ? 0.0f : tmb), 0.0f, 1.0f);
+    const float wp    = clampf(inst.wpos + tmb, 0.0f, 1.0f) * (float)(wfr > 1 ? wfr - 1 : 0);
+    const int   wf0   = (int)wp, wf1 = (wf0 + 1 < wfr) ? wf0 + 1 : wf0;
+    const float wmix  = wp - (float)wf0;
     const int src = inst.source;
     for (int f = 0; f < frames; f++) {
         fcoef += fcoef_inc;
@@ -482,7 +489,13 @@ static __attribute__((noinline)) void keys_osc_block(int32_t *out, is_voice_t *v
             float fr = fpos - (float)i0;
             if (i0 >= wl) i0 = wl - 1;
             int i1 = i0 + 1; if (i1 >= wl) i1 = 0;
-            osc = ((float)inst.wave[i0] + ((float)inst.wave[i1] - (float)inst.wave[i0]) * fr) / 32768.0f;
+            const int16_t *a = inst.wave + wf0 * wl;
+            osc = ((float)a[i0] + ((float)a[i1] - (float)a[i0]) * fr) / 32768.0f;
+            if (wf1 != wf0) {                                   // between two frames: crossfade them
+                const int16_t *b = inst.wave + wf1 * wl;
+                const float o2 = ((float)b[i0] + ((float)b[i1] - (float)b[i0]) * fr) / 32768.0f;
+                osc += (o2 - osc) * wmix;
+            }
             if (fold > 0.001f) {                                // wavefold: drive + reflect
                 osc *= 1.0f + fold * 4.0f;
                 while (osc >  1.0f) osc =  2.0f - osc;
@@ -618,7 +631,7 @@ MACHINE_HOT static void keys_process(int32_t out[MACHINE_BLOCK],
       if (s_src != inst.source) { s_src = inst.source; cvmtx_rearm(&inst.mtx); } }
     if (cvmtx_abs(&inst.mtx, ISM_START, &kk)) {       // K5: start point of a sample, the timbre of an oscillator
         if (inst.source == SRC_FM)      inst.fm_index = kk * 8.0f;
-        else if (inst.source == SRC_WT) inst.fold = kk;
+        else if (inst.source == SRC_WT) { if (inst.wave_frames > 1) inst.wpos = kk; else inst.fold = kk; }
         else if (inst.source == SRC_VA) inst.shape = kk;
         else                            inst.start_frac = kk;
     }
@@ -894,6 +907,7 @@ static cJSON *keys_preset_save(void)
     cJSON_AddNumberToObject(o, "fmr", inst.fm_ratio);
     cJSON_AddNumberToObject(o, "fmi", inst.fm_index);
     cJSON_AddNumberToObject(o, "fold", inst.fold);
+    cJSON_AddNumberToObject(o, "wpos", inst.wpos);
     cJSON_AddStringToObject(o, "wave", inst.wave_name);
     cJSON_AddNumberToObject(o, "pcv", inst.pitch_src);
     cJSON_AddNumberToObject(o, "gtr", inst.gate_src);
@@ -931,6 +945,7 @@ static void keys_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "fmr")) && cJSON_IsNumber(j))   inst.fm_ratio = clampf((float)j->valuedouble, 0.25f, 16.0f);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "fmi")) && cJSON_IsNumber(j))   inst.fm_index = clampf((float)j->valuedouble, 0.0f, 8.0f);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "fold")) && cJSON_IsNumber(j))  inst.fold = clampf((float)j->valuedouble, 0.0f, 1.0f);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "wpos")) && cJSON_IsNumber(j))  inst.wpos = clampf((float)j->valuedouble, 0.0f, 1.0f);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "wave")) && cJSON_IsString(j) && j->valuestring[0] &&
         (!inst.wave_len || strcmp(inst.wave_name, j->valuestring) != 0)) keys_load_wave(j->valuestring);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "base"))  && cJSON_IsNumber(j)) inst.base_note = j->valueint;

@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include "bootscreen.h"
+#include <math.h>
 #include "storage.h"
 #include "esp_system.h"
 #include "esp_heap_caps.h"
@@ -193,23 +194,27 @@ static void ui_ev_loop(void* pvParams)
 // screen. The init ends in a black fill. What needs the card (the SPI clock setting, the boot screen) is in
 // configDisplay, after the mount. White before app_main (the bootloader, the PSRAM test) cannot be reached from here.
 static spi_lobo_device_handle_t s_disp_spi_early;
-// A small hourglass in the middle of a black screen: "busy, back in a moment" (Arlo 12-23: the screen went blank
-// across a restart). Shown just before the firmware restarts itself and again the moment the panel wakes, so it
-// is up until the boot screen replaces it. Rectangles only: it must work before any font or setting is loaded.
+// THE WAIT MARK: the wave from the panel's LED window between the two buttons, in red, in the middle of a black
+// screen (Arlo 12-23: the screen went blank across a restart; an hourglass for an hour first). Flat lead, 2.5
+// cycles of a thick sine, flat tail: the same figure the web page draws (index.html #recled, a 54 x 20 box from
+// the panel's mask layer), here at 1.5x. Shown just before the firmware restarts itself and again the moment the
+// panel wakes, so it is up until the boot screen replaces it. No font or setting is needed to draw it.
 void ui_wait_mark(void)
 {
     TFT_resetclipwin();
     TFT_fillScreen(TFT_BLACK);
-    const color_t c = {150, 155, 172};
-    const int cx = _width / 2, cy = _height / 2, hw = 7, hh = 9;
-    TFT_fillRect(cx - hw - 1, cy - hh - 2, 2 * hw + 3, 2, c);          // the two end bars
-    TFT_fillRect(cx - hw - 1, cy + hh + 1, 2 * hw + 3, 2, c);
-    for (int i = 0; i <= hh; i++) {
-        const int w = hw - (i * hw) / hh;                               // half-width, narrowing to the waist
-        TFT_fillRect(cx - w, cy - hh + i, 2 * w + 1, 1, c);             // upper bulb: full of sand
-        TFT_fillRect(cx - w, cy + hh - i, 1, 1, c);                     // lower bulb: its outline...
-        TFT_fillRect(cx + w, cy + hh - i, 1, 1, c);
-        if (i < 3) TFT_fillRect(cx - w, cy + hh - i, 2 * w + 1, 1, c);  // ...and a little sand already down
+    const color_t c = {235, 40, 40};
+    const float sc = 1.5f;
+    const int x0 = _width / 2 - (int)(27.0f * sc), cy = _height / 2;
+    int prev = cy;
+    for (int px = (int)(6.6f * sc); px <= (int)(47.4f * sc); px++) {
+        const float u = (float)px / sc;                                  // position in the 54-wide figure
+        float y = 0.0f;
+        if (u > 13.25f && u < 40.75f) y = -7.0f * sinf(6.2831853f * (u - 13.25f) / 11.0f);
+        const int py = cy + (int)(y * sc + (y < 0 ? -0.5f : 0.5f));
+        const int a = prev < py ? prev : py, b = prev < py ? py : prev;
+        TFT_fillRect(x0 + px, a - 1, 2, b - a + 3, c);                   // a 3 px stroke, joined to the last column
+        prev = py;
     }
 }
 
