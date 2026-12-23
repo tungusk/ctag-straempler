@@ -460,10 +460,26 @@ static void draw_crop_sel(void)
 }
 
 static scope_view_t s_scope;
-static bool scope_up(void) { return tp.len == 0 && !tp.tr2_armed && tp.rec_dest != TPD_CARD && tp_ui_stopped(); }
+// The strip is the input scope whenever the tape is stopped, loop or no loop (Arlo 12-22: "instead of the
+// waveform"); the loop's waveform is back the moment it plays. Stopped, it also comes back while it is being
+// worked on: the encoder on IN / window / OUT, a grab, and for two seconds after Length or Scrub moved the loop.
+#define WAVE_HOLD_TICKS 50
+static int s_wave_hold;
+static bool scope_up(void)
+{
+    if (tp.tr2_armed || tp.rec_dest == TPD_CARD || !tp_ui_stopped()) return false;
+    return tp.len == 0 || (s_wave_hold == 0 && !tb_is_crop(s_btn) && !s_grab);
+}
 static void draw_wave(void)
 {
     int y0 = w_y(), h = w_h();
+    if (tp.len && scope_up()) {
+        _bg = TFT_BLACK; CLEAR_RECT(W_X - 2, y0, W_W + 4, h);
+        scope_reset(&s_scope);
+        s_last_ph = -1;
+        s_wave_len = tp.len;
+        return;
+    }
     if (tp.len && draw_wave_blit()) {          // the fast path paints every pixel of the strip
         draw_crop_sel();
         s_last_ph = -1;
@@ -538,6 +554,7 @@ static void draw_playhead(void)
 {
     int y0 = w_y(), h = w_h();
     int ph = -1;
+    if (scope_up()) return;                     // the strip is the input scope: no head, and no columns to restore
     if ((tp.len || tp.recording) && tp.rec_dest == TPD_TAPE) ph = frame_x((uint32_t)tp.pos);
     if (ph == s_last_ph && !tp.recording) return;
     if (s_last_ph >= 0 && s_last_ph != ph) wave_col(s_last_ph);
@@ -1040,7 +1057,8 @@ static int tape_main_handler(int it_id, int event, void *ev_data)
             tape_drop_adopt_kick();          // finish a crop once its file is closed
             tape_card_service();
             ui_fast_tick_request(40);        // this page animates: ~25 frames a second while it is up
-            {   // the input scope, while the tape is empty and stopped (blue: the stopped colour)
+            if (s_wave_hold && --s_wave_hold == 0) draw_wave();      // the loop was left alone: back to the scope
+            {   // the input scope, while the tape is stopped (blue: the stopped colour)
                 static bool s_scope_was;
                 const bool up = scope_up();
                 if (up && !s_scope_was) scope_reset(&s_scope);
@@ -1066,7 +1084,7 @@ static int tape_main_handler(int it_id, int event, void *ev_data)
             if (++s_cdiv >= 4) {
                 s_cdiv = 0;
                 unsigned cs = crop_sig();
-                if (cs != s_sig_crop) { draw_wave(); redraw_strip(); s_sig_crop = cs; }
+                if (cs != s_sig_crop) { s_wave_hold = WAVE_HOLD_TICKS; draw_wave(); redraw_strip(); s_sig_crop = cs; }
                 else if (strip_idle() != (s_strip_mode == 1)) { draw_buttons(); draw_hint(); }
                 else if (s_strip_mode == 1) draw_panel(false);   // knob values and trigger hints follow along
             }
