@@ -42,9 +42,9 @@ static const color_t REC_COL  = {230, 60, 50};
 // big filename up top (like the other machines), then a tall waveform, then a
 // static button row along the bottom.
 static int w_y(void) { return 47; }              // wave top (below Tape header + big name, + pad)
-static int w_h(void) { return 106; }             // waveform height
-static int crop_ry(void) { return 156; }         // crop readout (IN/OUT/beats)
-static int strip_y(void) { return 176; }         // edit + FX button row
+static int w_h(void) { return 128; }             // waveform height (106 until 12-23: the readout and the trigger words shrank a step, the idle hint went)
+static int crop_ry(void) { return 178; }         // crop readout (IN/OUT/beats)
+static int strip_y(void) { return 192; }         // edit + FX button row
 
 // on-screen elements the encoder scrolls (turn = move selection, press = act):
 // the NAME title (= the Load affordance, upper-left in the wave), the crop points,
@@ -581,10 +581,17 @@ static void draw_playhead(void)
 
 // crop readout below the wave: IN / OUT / beats, the selected point emphasised
 // (crop points are selected "in place" by scrolling, not via buttons).
+static void crop_readout_body(int y);
 static void draw_crop_readout(void)
 {
     int y = crop_ry();
-    _bg = TFT_BLACK; CLEAR_RECT(0, y, _width, TFT_getfontheight() + 3);
+    TFT_setFont(DEF_SMALL_FONT, NULL);
+    _bg = TFT_BLACK; CLEAR_RECT(0, y, _width, TFT_getfontheight() + 2);
+    crop_readout_body(y);
+    TFT_setFont(DEFAULT_FONT, NULL);
+}
+static void crop_readout_body(int y)
+{
     if (tp.rec_dest == TPD_CARD) return;
     uint32_t bt = tape_beat_frames();
     if (tp.recording) {                              // while recording, the crop is meaningless —
@@ -641,7 +648,7 @@ static bool strip_swap(void)
 {
     int mode = strip_idle() ? 1 : 0;
     if (mode == s_strip_mode) return false;
-    _bg = TFT_BLACK; CLEAR_RECT(0, 174, _width, 240 - 174);
+    _bg = TFT_BLACK; CLEAR_RECT(0, 190, _width, 240 - 190);
     s_strip_mode = mode;
     return true;
 }
@@ -715,13 +722,13 @@ static void draw_buttons(void)
 // knobs is set to. Scrolling on to the edit / FX buttons brings those back in
 // its place. Every cell is cached and repainted only when its text changes, so
 // a turning knob repaints one value, about six times a second.
-#define SP_Y   174                      // top of the bottom area (below the crop readout)
+#define SP_Y   190                      // top of the bottom area (below the crop readout)
 #define SP_H   (240 - SP_Y)
-#define SP_TRY 175                      // trigger row (big font)
-#define SP_TRH 27
-#define SP_KLY 203                      // knob labels (small font)
-#define SP_KVY 213                      // knob values
-#define SP_HY  229                      // hint line while the panel is up
+#define SP_TRY 191                      // trigger row (big font)
+#define SP_TRH 21
+#define SP_KLY 214                      // knob labels (small font)
+#define SP_KVY 224                      // knob values
+#define SP_HY  240                      // (bottom of the knob values; the panel has no hint line since 12-23)
 static char s_sp_txt[10][14];           // 0-1 trigger verbs, 2-5 knob labels, 6-9 knob values
 static uint8_t s_sp_col[2];
 
@@ -812,8 +819,8 @@ static void draw_panel(bool force)
         int x = 6 + c * 156;
         CLEAR_RECT(x, SP_TRY, 154, SP_TRH);
         TFT_setFont(DEF_SMALL_FONT, NULL);
-        _fg = (color_t){110, 114, 130}; TFT_print((c ? tp.tr_rec : tp.tr_play) == 9 ? "TR2" : "TR1", x, SP_TRY + 10);   // the gates as picked (web: ptr / rtr)
-        TFT_setFont(DEJAVU24_FONT, NULL);
+        _fg = (color_t){110, 114, 130}; TFT_print((c ? tp.tr_rec : tp.tr_play) == 9 ? "TR2" : "TR1", x, SP_TRY + 6);   // the gates as picked (web: ptr / rtr)
+        TFT_setFont(DEJAVU18_FONT, NULL);
         _fg = COL[col[c]]; TFT_print(t[c], x + 30, SP_TRY + 1);
         s_sp_col[c] = col[c];
     }
@@ -840,7 +847,8 @@ static void draw_hint(void)
 {
     if (strip_swap()) draw_buttons();   // (paints the panel instead when that is what is up)
     const bool idle = s_strip_mode == 1;
-    int y = idle ? SP_HY : strip_y() + (TFT_getfontheight() * 2 + 6);
+    if (idle) return;                   // the panel fills the area; its hint line went (Arlo 12-23)
+    int y = strip_y() + (TFT_getfontheight() * 2 + 6);
     TFT_setFont(DEF_SMALL_FONT, NULL);
     _bg = TFT_BLACK; CLEAR_RECT(0, y, _width, TFT_getfontheight() + 2);
     bool stopped = tp_ui_stopped();
