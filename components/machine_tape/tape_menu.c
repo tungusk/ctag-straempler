@@ -811,7 +811,7 @@ static void draw_panel(bool force)
     char t[10][14]; uint8_t col[2] = { 0, 0 };
     // what a press of each trigger does NOW
     const char *a, *b;
-    if (tp.recording)      { a = "STOP"; col[0] = 4; b = tp.rec_extend ? "LOOP" : "DONE"; col[1] = 2;
+    if (tp.recording)      { a = "STOP"; col[0] = 4; b = tp.rec_extend ? "LOOP" : "DONE"; col[1] = tp.rec_extend ? 1 : 2;   // LOOP is green: it leads to playing (Arlo 12-23)
                              // pressed, and rolling on to the bar line it will end at
                              if (tp.rec_target_b > 0.0f || tp.rec_stop_target) { b = "TO BAR"; col[1] = 3; } }
     else if (tp.play_cue)  { a = "WAIT"; b = "DUB"; col[0] = 3; }
