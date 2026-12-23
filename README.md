@@ -20,8 +20,6 @@ the starter card).
 | [Sampler](docs/machines/sampler.md) | Two-voice clock-synced loop recorder — CV matrix, quantized crop windows |
 | [Looper](docs/machines/looper.md) | 4-track clock-synced RAM looper |
 | [Slicer](docs/machines/slicer.md) | Any-length slicer (grid / transient / `.ot`), streamed tails |
-| [Granular](docs/machines/granular.md) | 16-grain cloud |
-| [Glitch](docs/machines/glitch.md) | Live-input stutter / beat-repeat |
 | [Drums](docs/machines/drums.md) | 4 pads × 2 choke layers, master DJ filter, per-pad reverb sends |
 | [Deck](docs/machines/deck.md) | Tempo-syncing track player — one deck of the DoubleDecker engine, clock-locked varispeed, BPM analysis on load |
 | [DoubleDecker](docs/machines/dualdeck.md) | Two synced decks + crossfader + per-deck DJ filters (the same engine as Deck) |

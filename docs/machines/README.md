@@ -16,8 +16,6 @@ page, and the broadcast/bounce services.
 | [Sampler](sampler.md) | Two-voice clock-synced loop recorder with CV matrix and crop windows |
 | [Looper](looper.md) | 4-track clock-synced RAM looper with per-track filters |
 | [Slicer](slicer.md) | Any-length sample slicer — grid, transient, or `.ot` slices, streamed tails |
-| [Granular](granular.md) | 16-grain cloud over a mono sample |
-| [Glitch](glitch.md) | Live-input stutter / beat-repeat, clock-synced |
 | [Drums](drums.md) | 4 pads × 2 choke layers, one-shot drum sampler with master filter |
 | [Deck](deck.md) | Tempo-syncing track player — varispeed phase-locked to external clock |
 | [DoubleDecker](dualdeck.md) | Two synced decks with crossfader and per-deck DJ filters |

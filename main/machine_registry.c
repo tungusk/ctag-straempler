@@ -33,8 +33,9 @@ const machine_t *const machine_registry[] = {
     &machine_sampler3,       // "Sampler" — the deck-architecture rebuild
     &machine_looper,
     &machine_slicer,
-    &machine_granular,
-    &machine_glitch,
+    // Granular and Glitch left the roster 2026-12-23 (Arlo: Tape's work overlaps them; "keep them in the repo
+    // but remove them from prod for now"). Their components still compile; to bring one back, add
+    // `&machine_granular,` / `&machine_glitch,` here.
     &machine_drumsampler,
     &machine_deck,         // "Deck" — the DoubleDecker engine with one deck (merged 2026-12-19)
     &machine_dualdeck,     // "DoubleDecker" — clock-locked track blender
