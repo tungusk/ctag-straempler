@@ -1111,10 +1111,11 @@ static int tape_main_handler(int it_id, int event, void *ev_data)
                 for (int k = 0; k < 2; k++) {
                     const float kp = tp.mtx.pos01[kd[k]];
                     if (s_kref[k] < 0.0f) s_kref[k] = kp;
-                    else if (fabsf(kp - s_kref[k]) > 0.012f) {
+                    else if (fabsf(kp - s_kref[k]) > 0.03f) {         // (0.012 until 12-23: a resting knob's jitter got there)
                         s_kref[k] = kp;
                         if (!s_wave_cool && tp.len && cvmtx_src(&tp.mtx, kd[k]) >= 0) s_wave_hold = WAVE_HOLD_TICKS;
                     }
+                    else s_kref[k] += (kp - s_kref[k]) * 0.02f;        // slow drift is followed, so it never adds up to a move
                 }
             }
             {   // the scope (see scope_up)
