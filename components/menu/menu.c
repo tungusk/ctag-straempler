@@ -96,12 +96,16 @@ static const machine_ui_t *machine_ui(void){
 // main-menu selection index: file-scope so a machine rebind can reset it —
 // the entry count changes across machines and a stale index points nowhere
 static int s_main_menu_pos = 0;
+static bool s_boot_hold = false;      // from initMenu to the first bind: the boot screen owns the display
 
 static int main_menu_def_handler(int it_id, int event, void* event_data){
     const machine_ui_t *mui = machine_ui();
 
     switch(event){
         case EV_ENTERED_MENU:
+            // (start-up: initMenu makes this page the active one, and that arrives here as an entry, 12.7 s
+            // after power-on and 1.7 s before the machine's page: the bar was painted across the boot screen)
+            if (s_boot_hold) break;
             // repaint the whole bar (labels included): a machine's full-screen
             // page may have cleared it, and SelectMainMenu only draws the
             // highlight boxes, not the label text
@@ -282,7 +286,6 @@ static void autosave_now(void);
 // (machine_core mutes audio around the stop/start), persist the choice, and
 // queue the UI rebind — menuMachineBindNow rebuilds menusys with the new
 // machine's pages and re-enters M_MAIN on the next event-loop pass
-static bool s_boot_hold = false;      // from initMenu to the first bind: the boot screen owns the display
 static bool s_bind_pending = false;   // activated, but its AUTOSAVE entry not loaded yet
 static bool s_bind_read_failed = false;   // AUTOSAVE.JSN exists but the bind could not read it
 static void autosave_disarm(void);

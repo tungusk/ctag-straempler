@@ -108,7 +108,7 @@ void bootscreen_draw(const char *version, const char *const *lines, int n){
         cj(lines[i], y, 0);
 
     // the quip, with the cursor a verbose boot leaves blinking
-    _fg = TFT_GREEN;
+    _fg = (color_t){40, 210, 100};                  // the UI's own green: pure 0,255,0 reads as yellow on this panel (Arlo 12-23)
     y = _height - 2 * ROW - MARGIN;
     cj("wrover, wanderer, nomad, vagabond,", y, 0); y += ROW;
     {   const int xe = cj("call me what you will", y, 10);
