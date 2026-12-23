@@ -273,8 +273,10 @@ static void stream_task(void *pv)
 {
     int gen = (int)(intptr_t)pv;   // this task's generation; retire when superseded
     HMP3Decoder dec = MP3InitDecoder();
-    uint8_t *inbuf = malloc(RADIO_IN_SIZE);
-    short *pcm = malloc(2 * 1152 * sizeof(short));
+    // Both in PSRAM since 12-23: with this task's 20 KB stack they no longer fit the ~39 KB of internal
+    // memory the build leaves free ("decoder OOM" on a fresh boot).
+    uint8_t *inbuf = heap_caps_malloc(RADIO_IN_SIZE, MALLOC_CAP_SPIRAM);
+    short *pcm = heap_caps_malloc(2 * 1152 * sizeof(short), MALLOC_CAP_SPIRAM);
     if (!dec || !inbuf || !pcm) { set_err("decoder OOM"); goto done; }
 
     int attempts = 0;

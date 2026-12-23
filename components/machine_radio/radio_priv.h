@@ -11,7 +11,7 @@
 #define RADIO_RATE        44100
 #define RADIO_RING_FRAMES (RADIO_RATE * 4)     // 4 s stereo ring (~690 KB PSRAM)
 #define RADIO_LOW_WATER   (RADIO_RATE / 2)     // pre-buffer ~0.5 s before playing
-#define RADIO_IN_SIZE     8192                 // socket->decoder byte buffer (internal)
+#define RADIO_IN_SIZE     8192                 // socket->decoder byte buffer (PSRAM)
 #define RADIO_MIN_FRAME   1600                 // decode only with > a max MP3 frame present
 #define RADIO_URL_LEN     176
 #define RADIO_NAME_LEN    24
