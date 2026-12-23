@@ -24,7 +24,7 @@ static unsigned cell_sig(const kstrip_cell_t *c, bool lit)
     h = (h ^ (unsigned)(c->v01 * 200.0f)) * 16777619u;
     h = (h ^ (c->live ? 1000u : (unsigned)(c->knob01 * 70.0f))) * 16777619u;
     h = (h ^ (c->has_mod ? 1u + (unsigned)(c->mod01 * 36.0f) : 0u)) * 16777619u;      // (two pixels a step: a slow drift repaints a few times a second at most)
-    return (h ^ (lit ? 1u : 0u)) * 16777619u;
+    return (h ^ (lit ? 1u : 0u) ^ ((unsigned)c->focus << 4)) * 16777619u;
 }
 
 bool kstrip_draw(kstrip_t *st, int y, const kstrip_cell_t cells[KSTRIP_N], color_t accent)
@@ -58,7 +58,7 @@ bool kstrip_draw(kstrip_t *st, int y, const kstrip_cell_t cells[KSTRIP_N], color
         for (; c->label[n]; n++) up[n] = (c->label[n] >= 'a' && c->label[n] <= 'z') ? c->label[n] - 32 : c->label[n];
         up[n] = 0;
         TFT_setFont(DEF_SMALL_FONT, NULL);
-        _fg = lit ? TFT_WHITE : (color_t){110, 114, 130};
+        _fg = c->focus == 2 ? (color_t){130, 255, 150} : c->focus ? (color_t){210, 190, 120} : lit ? TFT_WHITE : (color_t){110, 114, 130};
         TFT_print(up, x + 4, y + 29);
         int bx = x + 4, bw = cw - 8, by = y + 23, bh = 3;
         float v = c->v01 < 0 ? 0 : c->v01 > 1 ? 1 : c->v01;

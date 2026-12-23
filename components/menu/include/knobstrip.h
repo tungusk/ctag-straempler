@@ -26,6 +26,7 @@ typedef struct {
     bool  live;          // the knob has picked the parameter up
     bool  has_mod;       // something is moving the parameter away from v01 (a CV, a host's wander):
     float mod01;         // ...where it is right now, 0..1; drawn as a thin line under the bar, from v01 to here
+    uint8_t focus;       // the encoder is on this cell: 1 = picked (name pale yellow), 2 = being edited (name green)
 } kstrip_cell_t;
 
 typedef struct {
