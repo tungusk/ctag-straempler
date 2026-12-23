@@ -1555,6 +1555,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             ol *= g; orr *= g;
             if (ol > 32000.0f) ol = 32000.0f; else if (ol < -32000.0f) ol = -32000.0f;
             if (orr > 32000.0f) orr = 32000.0f; else if (orr < -32000.0f) orr = -32000.0f;
+            if (tp.scope_out) scope_put(&tp.scope, (int16_t)((ol + orr) * 0.5f));     // (a stereo tape fed it nothing while playing: the trace froze, 12-22)
             out[f * 2] = ((int32_t)(int16_t)ol) << 16;
             out[f * 2 + 1] = ((int32_t)(int16_t)orr) << 16;
             continue;
