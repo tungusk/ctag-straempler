@@ -16,6 +16,7 @@ bool scope_draw(scope_view_t *v, const scope_tap_t *t, int x, int y, int w, int 
 {
     const int cols = w / SCOPE_CW, cy = h / 2;
     if (cols < SC_MAX + SC_GAP + 1 || h < 8) return true;
+    if (v->fixed) v->gain = 1;
     if (v->fresh) {
         TFT_fillRect(x, y, w, h, (color_t){0, 0, 0});
         TFT_fillRect(x, y + cy, w, 1, dim);
@@ -55,9 +56,68 @@ bool scope_draw(scope_view_t *v, const scope_tap_t *t, int x, int y, int w, int 
     if (v->col >= cols) {
         // a sweep is done: fit the height to what it saw (a step of two at a time, between x1 and x16)
         const int top = v->pk * v->gain;
-        if (top > 120 && v->gain > 1) v->gain >>= 1;
+        if (v->fixed) ;
+        else if (top > 120 && v->gain > 1) v->gain >>= 1;
         else if (top < 44 && v->gain < 16) v->gain <<= 1;
         v->col = 0; v->pk = 0;
     }
+    return true;
+}
+
+#define ST_BAND 10         // snapshot points a transfer
+bool scope_draw_stand(scope_view_t *v, const scope_tap_t *t, int x, int y, int w, int h, color_t fg, color_t dim)
+{
+    int pts = w / SCOPE_CW; if (pts > SCOPE_CAP) pts = SCOPE_CAP;
+    const int cy = h / 2;
+    if (pts < ST_BAND || h < 8 || h > 255) return true;
+    if (v->fresh) {
+        TFT_fillRect(x, y, w, h, (color_t){0, 0, 0});
+        TFT_fillRect(x, y + cy, w, 1, dim);
+        memset(v->ylo, 255, sizeof(v->ylo)); memset(v->yhi, 255, sizeof(v->yhi));    // (nothing matches: all of it is sent)
+        v->fresh = false; v->seq = t->cap_seq - 1;
+        if (v->sgain < 1) v->sgain = 4;
+    }
+    if (t->cap_seq == v->seq) return true;
+    int16_t c[SCOPE_CAP];
+    memcpy(c, t->cap[t->cap_cur], sizeof(c));
+    v->seq = t->cap_seq;
+    int pk = 0;
+    for (int i = 0; i < pts; i++) { const int a = c[i] < 0 ? -c[i] : c[i]; if (a > pk) pk = a; }
+    const int top = pk * v->sgain;
+    if (v->fixed) v->sgain = 1;
+    else if (top > 30000 && v->sgain > 1) v->sgain >>= 1;             // fit the height, a step of two at a time
+    else if (top < 10000 && v->sgain < 64) v->sgain <<= 1;
+    uint8_t yy[SCOPE_CAP];
+    for (int i = 0; i < pts; i++) {
+        int p = cy - (int)c[i] * v->sgain * cy / 32768;               // (up is positive)
+        yy[i] = (uint8_t)(p < 0 ? 0 : p > h - 1 ? h - 1 : p);
+    }
+    color_t *buf = NULL;
+    const int bw = ST_BAND * SCOPE_CW;
+    const color_t black = {0, 0, 0};
+    for (int b = 0; b + ST_BAND <= pts; b += ST_BAND) {
+        uint8_t lo[ST_BAND], hi[ST_BAND];
+        bool same = true;
+        for (int k = 0; k < ST_BAND; k++) {
+            const int i = b + k, a = yy[i], n = yy[i + 1 < pts ? i + 1 : i];       // a column runs to its neighbour: one line
+            lo[k] = (uint8_t)(a < n ? a : n); hi[k] = (uint8_t)(a < n ? n : a);
+            if (hi[k] == lo[k]) { if (hi[k] < h - 1) hi[k]++; else lo[k]--; }      // two pixels thick at least
+            if (lo[k] != v->ylo[i] || hi[k] != v->yhi[i]) same = false;
+        }
+        if (same) continue;
+        if (!buf && !(buf = heap_caps_malloc((size_t)bw * h * sizeof(color_t), MALLOC_CAP_DMA))) return false;
+        for (int i = 0; i < bw * h; i++) buf[i] = black;
+        for (int p = 0; p < bw; p++) buf[cy * bw + p] = dim;
+        for (int k = 0; k < ST_BAND; k++) {
+            for (int q = lo[k]; q <= hi[k]; q++)
+                for (int p = 0; p < SCOPE_CW; p++) buf[q * bw + k * SCOPE_CW + p] = fg;
+            v->ylo[b + k] = lo[k]; v->yhi[b + k] = hi[k];
+        }
+        if (disp_select() == ESP_OK) {
+            send_data(x + b * SCOPE_CW, y, x + b * SCOPE_CW + bw - 1, y + h - 1, (uint32_t)(bw * h), buf);
+            disp_deselect();
+        }
+    }
+    if (buf) free(buf);
     return true;
 }

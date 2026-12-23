@@ -63,7 +63,7 @@ static int  s_setup_return = -1;      // Setup row (TR_*) to restore on return f
 enum { TR_TR1 = 0, TR_FEEL, TR_LOCK,                                  // playing
        TR_CLKSRC, TR_BPM, TR_LBEATS, TR_TEMPO,                        // clock and grid
        TR_FX1, TR_FX2, TR_FX3, TR_RESO, TR_DRIVE, TR_LEVEL,           // sound (FX1..FX3 stay together: TR_FX1 + slot)
-       TR_RSRC, TR_MON, TR_RMODE, TR_RDEST, TR_OVR, TR_KEEP,          // recording
+       TR_RSRC, TR_MON, TR_SCOPE, TR_RMODE, TR_RDEST, TR_OVR, TR_KEEP,          // recording
        TR_CV,                                                         // patching (Fit CV Range is the last row of that page)
        TR_TLEN, TR_CHAN, TR_CLEAR,                                    // the tape itself
        TR_N };
@@ -459,7 +459,9 @@ static void draw_crop_sel(void)
     }
 }
 
-static scope_view_t s_scope;
+// fixed: the input is drawn to the waveform's own scale, so what comes in and what was recorded look the same
+// height (Arlo 12-22: the fitted scope made the input look taller than the take)
+static scope_view_t s_scope = { .fixed = true };
 // The strip is the input scope whenever the tape is stopped, loop or no loop (Arlo 12-22: "instead of the
 // waveform"); the loop's waveform is back the moment it plays. Stopped, it also comes back while it is being
 // worked on: the encoder on IN / window / OUT, a grab, and for two seconds after Length or Scrub moved the loop.
@@ -1060,10 +1062,14 @@ static int tape_main_handler(int it_id, int event, void *ev_data)
             if (s_wave_hold && --s_wave_hold == 0) draw_wave();      // the loop was left alone: back to the scope
             {   // the input scope, while the tape is stopped (blue: the stopped colour)
                 static bool s_scope_was;
+                static uint8_t s_scope_mode_was, s_scope_div;
                 const bool up = scope_up();
-                if (up && !s_scope_was) scope_reset(&s_scope);
-                s_scope_was = up;
-                if (up) scope_draw(&s_scope, &tp.scope, W_X, w_y(), W_W, w_h(), (color_t){70, 130, 210}, (color_t){40, 44, 58});
+                if (up && (!s_scope_was || tp.scope_mode != s_scope_mode_was)) scope_reset(&s_scope);
+                s_scope_was = up; s_scope_mode_was = tp.scope_mode;
+                const color_t sfg = {70, 130, 210}, sdim = {40, 44, 58};
+                if (!up) ;
+                else if (!tp.scope_mode) scope_draw(&s_scope, &tp.scope, W_X, w_y(), W_W, w_h(), sfg, sdim);
+                else if (++s_scope_div & 1) scope_draw_stand(&s_scope, &tp.scope, W_X, w_y(), W_W, w_h(), sfg, sdim);   // every other tick: it can be the whole strip
             }
             wave_follow();
             unsigned hs = head_sig(), ps = pos_sig();
@@ -1191,6 +1197,8 @@ ADJ(rdest) { (void)dir; if (!tp.recording && !tp.playing)   // switch dest only 
 // OVERDUB (back 12-19, Arlo): recording over a take REPLACES it by default;
 // "mix" adds the input to what is there, and Dub Keep is how much of the old
 // layer each mix pass leaves (100 % = it all stays).
+VAL(scope) { snprintf(v, n, "%s", tp.scope_mode ? "standing" : "sweep"); }
+ADJ(scope) { (void)dir; tp.scope_mode = !tp.scope_mode; }
 VAL(ovr)   { snprintf(v, n, "%s", tp.ovr_mix ? "mix" : "replace"); }
 ADJ(ovr)   { (void)dir; tp.ovr_mix = !tp.ovr_mix; }
 VAL(keep)  { if (tp.ovr_mix) snprintf(v, n, "%d%%", (int)(tp.ovr_keep * 100.0f + 0.5f)); else snprintf(v, n, "- (mix only)"); }
@@ -1241,6 +1249,7 @@ static const pt_row_t tape_rows[TR_N] = {
     [TR_LEVEL]  = T_RNG("Output Level", level),
     [TR_RSRC]   = T_TOG("Record From", rsrc),
     [TR_MON]    = T_TOG("Input Monitor", mon),
+    [TR_SCOPE]  = T_TOG("Input Scope", scope),     // what a stopped tape's strip shows of the input: sweep / standing
     [TR_RMODE]  = T_TOG("TR2 Mode", rmode),        // tap (press in, press out) / hold (records while held)
     [TR_RDEST]  = T_TOG("Record To", rdest),       // tape (the loop) / card (long takes)
     [TR_OVR]    = T_TOG("Overdub", ovr),           // replace (punch-in) / mix (adds to the tape)

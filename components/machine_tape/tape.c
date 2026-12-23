@@ -2474,6 +2474,7 @@ static cJSON *tape_preset_save(void)
     cJSON_AddNumberToObject(o, "lsel", tp.len_sel);
     cJSON_AddBoolToObject(o, "st", tp.stereo);
     cJSON_AddBoolToObject(o, "ovm", tp.ovr_mix);
+    cJSON_AddNumberToObject(o, "scp", tp.scope_mode);
     cJSON_AddNumberToObject(o, "ovk", tp.ovr_keep);
     cJSON_AddNumberToObject(o, "feel", tp.feel);
     cJSON_AddNumberToObject(o, "ptr", tp.tr_play);
@@ -2506,6 +2507,7 @@ static void tape_preset_load(const cJSON *node)
     if (!node) return;
     cJSON *j;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "ovm")) && cJSON_IsBool(j)) tp.ovr_mix = cJSON_IsTrue(j);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "scp")) && cJSON_IsNumber(j)) tp.scope_mode = j->valueint == 1 ? 1 : 0;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "feel")) && cJSON_IsNumber(j)) tape_set_feel(j->valueint);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "ovk")) && cJSON_IsNumber(j)) tp.ovr_keep = tp_clampf((float)j->valuedouble, 0.5f, 1.0f);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "st")) && cJSON_IsBool(j)) tape_set_stereo(cJSON_IsTrue(j));
