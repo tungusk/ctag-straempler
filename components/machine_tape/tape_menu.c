@@ -736,8 +736,8 @@ static void draw_buttons(void)
 #define SP_H   (240 - SP_Y)
 #define SP_TRY 191                      // trigger row (big font)
 #define SP_TRH 21
-#define SP_KLY 214                      // knob labels (small font)
-#define SP_KVY 224                      // knob values
+#define SP_KLY 230                      // knob labels (small font)
+#define SP_KVY 213                      // knob values
 #define SP_HY  240                      // (bottom of the knob values; the panel has no hint line since 12-23)
 static char s_sp_txt[10][14];           // 0-1 trigger verbs, 2-5 knob labels, 6-9 knob values
 static uint8_t s_sp_col[2];
@@ -829,23 +829,22 @@ static void draw_panel(bool force)
         if (!force && !strcmp(t[c], s_sp_txt[c]) && col[c] == s_sp_col[c]) continue;
         int x = 6 + c * 156;
         CLEAR_RECT(x, SP_TRY, 154, SP_TRH);
-        TFT_setFont(DEF_SMALL_FONT, NULL);
-        _fg = (color_t){110, 114, 130}; TFT_print((c ? tp.tr_rec : tp.tr_play) == 9 ? "TR2" : "TR1", x, SP_TRY + 6);   // the gates as picked (web: ptr / rtr)
+        // (no TR1 / TR2 labels, Arlo 12-23: left word = TR1, right word = TR2)
         TFT_setFont(DEJAVU18_FONT, NULL);
-        _fg = COL[col[c]]; TFT_print(t[c], x + 30, SP_TRY + 1);
+        _fg = COL[col[c]]; TFT_print(t[c], x + (154 - TFT_getStringWidth(t[c])) / 2, SP_TRY + 1);   // centred in its half of the screen
         s_sp_col[c] = col[c];
     }
     const int cw = (_width - 12) / 4;
     TFT_setFont(DEF_SMALL_FONT, NULL);
     for (int k = 0; k < 4; k++) {
         if (!force && !strcmp(t[2 + k], s_sp_txt[2 + k])) continue;
-        CLEAR_RECT(6 + k * cw, SP_KLY, cw, SP_KVY - SP_KLY);
+        CLEAR_RECT(6 + k * cw, SP_KLY, cw, 240 - SP_KLY);          // (the values sit ABOVE their labels, Arlo 12-23)
         _fg = (color_t){110, 114, 130}; TFT_print(t[2 + k], 6 + k * cw, SP_KLY);
     }
     TFT_setFont(DEFAULT_FONT, NULL);
     for (int k = 0; k < 4; k++) {
         if (!force && !strcmp(t[6 + k], s_sp_txt[6 + k]) && live[k] == s_live[k]) continue;
-        CLEAR_RECT(6 + k * cw, SP_KVY, cw, SP_HY - SP_KVY);
+        CLEAR_RECT(6 + k * cw, SP_KVY, cw, SP_KLY - SP_KVY);
         // dim = the knob has not been moved yet, so this is not where it points
         _fg = live[k] ? (color_t){225, 228, 236} : (color_t){120, 124, 138}; TFT_print(t[6 + k], 6 + k * cw, SP_KVY);
         s_live[k] = live[k];
