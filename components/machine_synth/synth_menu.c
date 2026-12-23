@@ -59,7 +59,8 @@ static int slive_n(void)        { return SLIVE_BASE + 1 + (s_env_view ? SLIVE_LF
 // tag, dials, ENV/LFO header, then that view's values (Arlo 2026-09-10)
 static int slive_title_el(void) { return SLIVE_BASE; }
 static int slive_param0(void)   { return SLIVE_BASE + 1; }
-static int  s_live_sel  = 1;      // start on the first dial
+static int  s_live_sel  = 0;      // focused element. The encoder SKIPS the four dials (elements 1..4) since 12-23:
+                                  // they sit over their knobs now, and the knobs are how they are set (Arlo)
 static bool s_live_edit = false;
 static int slive_focus(int e) { return s_live_sel != e ? 0 : (s_live_edit ? 2 : 1); }
 static inline float sclampf(float x, float lo, float hi){ return x < lo ? lo : x > hi ? hi : x; }
@@ -496,14 +497,14 @@ static int synth_live_handler(int it_id, int event, void *ev_data)
         case EV_FWD: {
             int prev = s_live_sel;
             if (s_live_edit) slive_edit(+1);
-            else s_live_sel = (s_live_sel + 1) % slive_n();
+            else do s_live_sel = (s_live_sel + 1) % slive_n(); while (s_live_sel >= 1 && s_live_sel <= 4);
             slive_repaint(prev);
             break;
         }
         case EV_BWD: {
             int prev = s_live_sel;
             if (s_live_edit) slive_edit(-1);
-            else s_live_sel = (s_live_sel + slive_n() - 1) % slive_n();
+            else do s_live_sel = (s_live_sel + slive_n() - 1) % slive_n(); while (s_live_sel >= 1 && s_live_sel <= 4);
             slive_repaint(prev);
             break;
         }

@@ -126,7 +126,8 @@ static int  kl_loops(void)  { return KL_PARAM0 + kl_nparam(); }
 static int  kl_loope(void)  { return kl_loops() + 1; }
 static int  klive_n(void)   { return kl_loope() + 1; }
 static inline bool kl_is_loop(int e) { return e == kl_loops() || e == kl_loope(); }
-static int  s_live_sel  = 1;      // focused element (start on the first dial)
+static int  s_live_sel  = 0;      // focused element. The encoder SKIPS the four dials (elements 1..4) since 12-23:
+                                  // they sit over their knobs now, and the knobs are how they are set (Arlo)
 static bool s_live_edit = false;  // false = browsing, true = editing the focus
 // focus code for a drawn element: 0 none, 1 selected(browse), 2 editing
 static int klive_focus(int elem) { return s_live_sel != elem ? 0 : (s_live_edit ? 2 : 1); }
@@ -743,14 +744,14 @@ static int keys_live_handler(int it_id, int event, void *ev_data)
         case EV_FWD: {
             int prev = s_live_sel;
             if (s_live_edit) klive_edit(+1);
-            else s_live_sel = (s_live_sel + 1) % klive_n();
+            else do s_live_sel = (s_live_sel + 1) % klive_n(); while (s_live_sel >= 1 && s_live_sel <= 4);
             klive_repaint(prev);
             break;
         }
         case EV_BWD: {
             int prev = s_live_sel;
             if (s_live_edit) klive_edit(-1);
-            else s_live_sel = (s_live_sel + klive_n() - 1) % klive_n();
+            else do s_live_sel = (s_live_sel + klive_n() - 1) % klive_n(); while (s_live_sel >= 1 && s_live_sel <= 4);
             klive_repaint(prev);
             break;
         }
