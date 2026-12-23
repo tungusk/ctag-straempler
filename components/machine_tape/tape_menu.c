@@ -237,17 +237,19 @@ static void draw_header_name(void)
     // selection on its own, so recolouring the text too was just noise
     _fg = (color_t){245, 247, 250};
     TFT_print((char *)nm, nx, ny);
+    // SELECTED = BOLD (Arlo 12-22): the name again, a pixel to the right, over itself
+    if (sel) { const uint8_t ft = font_transparent; font_transparent = 1; TFT_print((char *)nm, nx + 1, ny); font_transparent = ft; nw += 1; }
     if (saved) {                                   // green check after the name
         int cx = nx + nw + 8, cy = ny + bh / 2; color_t g = {70, 220, 120};
         TFT_drawLine(cx, cy, cx + 4, cy + 5, g);   TFT_drawLine(cx + 1, cy, cx + 5, cy + 5, g);
         TFT_drawLine(cx + 4, cy + 5, cx + 11, cy - 5, g); TFT_drawLine(cx + 5, cy + 5, cx + 12, cy - 5, g);
     }
-    if (sel) {                                     // selection outline (3px, Arlo 2026-07-25)
-        int bw = nw + (saved ? 26 : 12);
-        color_t gr = {120, 124, 138};
-        // nest INWARD from the original 1px bounds — growing outward pushed the
-        // bottom edge past the cleared band and left it on screen as an underline
-        for (int k = 0; k < 3; k++) TFT_drawRect(3 + k, ny - 3 + k, bw - 2 * k, bh + 6 - 2 * k, gr);
+    if (sel) {                                     // selection outline: one dim line now (it was 3 px of light grey;
+        int bw = nw + (saved ? 26 : 12);           //   Arlo 12-22 "mellow the white border", the bold name carries it)
+        color_t gr = {72, 76, 92};
+        // kept INSIDE the cleared band — growing outward once left the bottom
+        // edge on screen as an underline
+        TFT_drawRect(3, ny - 3, bw, bh + 6, gr);
     }
     TFT_setFont(DEFAULT_FONT, NULL);
 }
@@ -471,6 +473,7 @@ static scope_view_t s_scope = { .fixed = true };
 // the encoder on IN / window / OUT, a grab, and for two seconds after Length or Scrub moved it.
 #define WAVE_HOLD_TICKS 50
 static int s_wave_hold;
+static int s_wave_cool;                  // ticks after a transport change in which a moved loop does not start the hold
 static bool s_strip_scope;               // the strip holds the scope's picture now
 static bool loop_whole(void)
 {
@@ -1078,6 +1081,15 @@ static int tape_main_handler(int it_id, int event, void *ev_data)
             tape_card_service();
             ui_fast_tick_request(40);        // this page animates: ~25 frames a second while it is up
             if (s_wave_hold) s_wave_hold--;
+            {   // the transport moving the loop is not the loop being worked on: a take ending (its window is
+                // fitted a moment later) or play clearing the loop settings must not bring the waveform up
+                static int8_t s_tr_was = -1;
+                const int8_t trn = tp.recording ? 2 : tp.playing ? 1 : 0;
+                if (trn == 2) s_wave_cool = 75;
+                else if (trn != s_tr_was) { if (s_wave_cool < 25) s_wave_cool = 25; s_wave_hold = 0; }
+                else if (s_wave_cool) s_wave_cool--;
+                s_tr_was = trn;
+            }
             {   // the scope (see scope_up)
                 static uint8_t s_scope_mode_was, s_scope_div, s_scope_col = 255;
                 const bool up = scope_up();
@@ -1111,7 +1123,7 @@ static int tape_main_handler(int it_id, int event, void *ev_data)
             if (++s_cdiv >= 4) {
                 s_cdiv = 0;
                 unsigned cs = crop_sig();
-                if (cs != s_sig_crop) { s_wave_hold = WAVE_HOLD_TICKS; draw_wave(); redraw_strip(); s_sig_crop = cs; }
+                if (cs != s_sig_crop) { if (!s_wave_cool) s_wave_hold = WAVE_HOLD_TICKS; draw_wave(); redraw_strip(); s_sig_crop = cs; }
                 else if (strip_idle() != (s_strip_mode == 1)) { draw_buttons(); draw_hint(); }
                 else if (s_strip_mode == 1) draw_panel(false);   // knob values and trigger hints follow along
             }

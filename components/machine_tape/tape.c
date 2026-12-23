@@ -413,12 +413,16 @@ static void tape_rec_stop_locked(float n, double e, float bf)
     tp_take_done(ol, fmod(over, outlen));
 }
 
+static bool s_first_play;                 // (see tp_loop_clear)
 // user asked to stop recording. A fresh take with quantize on keeps rolling to
 // the next beat/bar so the loop is a whole number of beats; else stop now.
 static void tape_rec_stop_request(void)
 {
     if (!tp.recording) return;
     if (s_ovr_out) return;                                        // an overdub is already blending out
+    // TR2 ENDS A FRESH TAKE INTO A LOOP AT THE KNOB POSITIONS (Arlo 12-22): Scrub and Length count from here
+    // as they stand, without having to be moved first
+    if (tp.rec_extend) { cvmtx_set_live(&tp.mtx, TPM_WIN, true); cvmtx_set_live(&tp.mtx, TPM_LEN, true); s_first_play = false; }
     // clock locked at both ends of the take: count BEATS OF THE CLOCK, not frames
     // at an estimated tempo (the estimate's error went straight into the length)
     if (tp.rec_extend && tp_rq() && tp.rec_b0_ok && !tp.rec_target_b) {
@@ -990,6 +994,21 @@ static void tp_length_step(const tp_ctl_t *c)
 }
 
 // TRANSPORT: what TR1 and TR2 do in this block.
+// THE FIRST PLAY OF A TAKE THAT WAS STOPPED CLEARS THE LOOP SETTINGS (Arlo 12-22): a take ended with the stop
+// button, or by the tape running out, plays whole and from its start the first time, wherever the Scrub and
+// Length knobs were left; each takes charge again when it is next moved. Later stops and starts keep the loop.
+// (Matrix offsets on those two destinations are patching, not knob positions, and stand.)
+static bool s_first_play;
+static void tp_loop_clear(void)
+{
+    cvmtx_set_live(&tp.mtx, TPM_WIN, false);
+    cvmtx_set_live(&tp.mtx, TPM_LEN, false);
+    tp.len_fr = 0; tp.len_off = 0; tp.mov_fr = 0; tp.win_move = 0.0f;
+    rt.k725_s_wlive = false; rt.k724_widx = -1;
+    rt.k809_s_lset = false; rt.k808_lcell = 0; rt.k810_plen = 0;
+    s_lbias = 0;
+}
+
 static void tp_transport(const machine_io_t *io)
 {
     // A load streams into the SAME bank for seconds and only checked "stopped"
@@ -1030,11 +1049,12 @@ static void tp_transport(const machine_io_t *io)
                 if (!s_ovr_out) s_ovr_out = TP_OVR_N;
                 s_ovr_stop = true;
             } else {
-                if (tp.recording) tp_take_done(tp.len, tp.pos);   // stopping a fresh take: finalize + save (and cancel any pending bar-stop)
+                if (tp.recording) { tp_take_done(tp.len, tp.pos); s_first_play = true; }   // stopping a fresh take: finalize + save (and cancel any pending bar-stop)
                 tp.playing = false;
             }
         }
         else if (tp.len) {                         // (a blank tape has nothing to play: TR1 used to "play" it, which only muted the monitor)
+            if (s_first_play) { s_first_play = false; tp_loop_clear(); }
             uint32_t ein, eout; tape_eff_window(&ein, &eout);
             double b; float bf;
             // a stamped loop under a locked clock comes in ON ITS BAR LINE: wait
@@ -1434,6 +1454,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                 if (w + 1 > tp.len) tp.len = w + 1;
                 if (w + 1 >= tp.cap) {                   // tape full
                     tape_rec_stop(); tp.playing = false;
+                    s_first_play = true;
                     // a momentary gate still held must not roll a fresh take over
                     // the one just finished before its save starts (#102)
                     tp.full_latch = true;

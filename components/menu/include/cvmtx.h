@@ -125,6 +125,10 @@ void cvmtx_init(cvmtx_t *m, const char *const *labels, int n, const int8_t *def_
 void cvmtx_reset_defaults(cvmtx_t *m);   // everything off, then the defaults as ABS
 void cvmtx_rearm(cvmtx_t *m);            // preset/patch load, engine change: recapture
 void cvmtx_rearm_dest(cvmtx_t *m, int d);            // just one destination
+// AUDIO TASK ONLY, between two cvmtx_track calls: put an ABS destination's knob in or out of charge NOW. Out is a
+// re-arm that does not wait for the next block; in makes the knob's present position count without it having
+// to move first (Tape: a punch-out loops at where the knobs stand).
+void cvmtx_set_live(cvmtx_t *m, int d, bool live);
 void cvmtx_set_takeover(cvmtx_t *m, int d, int tk);  // CVM_TK_*, at init
 void cvmtx_set_base(cvmtx_t *m, int d, float v01);   // the host's current value (CATCH)
 void cvmtx_set_catch_tol(cvmtx_t *m, int d, float t);// CATCH nearness, 0 = default

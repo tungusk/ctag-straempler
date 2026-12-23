@@ -87,6 +87,13 @@ void cvmtx_rearm(cvmtx_t *m) { m->rearm = 0xFFFFu; }
 void cvmtx_rearm_dest(cvmtx_t *m, int d)
 { if (d >= 0 && d < CVMTX_MAX) m->rearm |= (1u << d); }
 
+void cvmtx_set_live(cvmtx_t *m, int d, bool live)
+{
+    if (d < 0 || d >= CVMTX_MAX) return;
+    if (!live) { m->live[d] = false; m->rearm |= (1u << d); return; }
+    if (m->mode[d] == CVM_ABS && cvmtx_src(m, d) >= 0) { m->live[d] = true; m->rearm &= ~(1u << d); }
+}
+
 void cvmtx_set_takeover(cvmtx_t *m, int d, int tk)
 { if (d >= 0 && d < CVMTX_MAX) m->tk[d] = (uint8_t)(tk == CVM_TK_CATCH ? CVM_TK_CATCH : CVM_TK_GRAB); }
 
