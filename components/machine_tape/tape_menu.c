@@ -205,6 +205,8 @@ static void draw_header_status(void)
 }
 
 // the input meter shares row B (drawn by draw_meter, further down)
+// The input meter is hidden (Arlo 12-23: the standing trace shows the level now). 1 brings it back.
+#define TAPE_VU 0
 #define MT_W  96
 #define MT_X  (W_X + W_W - MT_W)
 #define MT_Y  25
@@ -227,7 +229,7 @@ static void draw_header_name(void)
     TFT_setFont(DEJAVU24_FONT, NULL);
     // pool ids run to SAMPLE_ID_LEN now: drop a size before trimming, and leave
     // room for the saved-check and the selection outline the width feeds
-    int avail = _width - 16 - (saved ? 26 : 12) - (MT_W + 8);   // the input meter sits right of the name
+    int avail = _width - 16 - (saved ? 26 : 12) - (TAPE_VU ? MT_W + 8 : 0);   // the input meter sits right of the name
     if (TFT_getStringWidth(nb) > avail) TFT_setFont(DEFAULT_FONT, NULL);
     menuTFTEllipsize(nb, avail);
     nm = nb;
@@ -545,6 +547,7 @@ static int meter_px(int pk, int h)
 }
 static void draw_meter(bool full)
 {
+    if (!TAPE_VU) { tp.in_pk[0] = tp.in_pk[1] = 0; return; }
     const int h = MT_W;
     int g_top = h * 36 / 48, a_top = h * 45 / 48;             // -12 dB and -3 dB
     for (int c = 0; c < 2; c++) {
