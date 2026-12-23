@@ -17,6 +17,9 @@
 #include "setup_menu.h"
 #include "glitch_priv.h"
 #include "clock_ui.h"
+#include <string.h>
+#include "knobstrip.h"
+#include "btnline.h"
 
 static const color_t LIVE_COL   = {40, 160, 90};
 static const color_t GLITCH_COL = {230, 90, 40};
@@ -65,6 +68,39 @@ static void info_block(void){
     s_last_win = gl.win_ms;
 }
 
+// ---- the bottom of the page: TR1 / TR2 and K5..K8, as on the other machines (12-22) ----
+#define STRIP_Y (_height - KSTRIP_H)
+static kstrip_t s_strip;
+static void bottom_update(bool force){
+    kstrip_cell_t c[KSTRIP_N];
+    memset(c, 0, sizeof(c));
+    const bool lk = clock_core()->clk.locked;
+    for (int k = 0; k < KSTRIP_N; k++){
+        int d = -1;
+        for (int j = 0; j < GLM_N; j++) if (cvmtx_src(&gl.mtx, j) == 4 + k){ d = j; break; }
+        if (d < 0) continue;
+        c[k].knob01 = gl.mtx.pos01[d]; c[k].live = gl.mtx.live[d];
+        switch (d){
+            case GLM_WIN:    snprintf(c[k].label, sizeof(c[k].label), "Win");
+                             if (gl.sync && lk) KSTRIP_VAL(c[k].val, "%s", div_name(gl.division)); else KSTRIP_VAL(c[k].val, "%dms", gl.win_ms);
+                             c[k].v01 = (float)(gl.win_ms - 20) / 480.0f; break;
+            case GLM_PITCH: { const int pc = gl.pitch_cv;
+                             const int x100 = pc > 2253 ? 100 + (pc - 2253) * 100 / 1842 : pc >= 1843 ? 100 : 50 + pc * 50 / 1843;
+                             snprintf(c[k].label, sizeof(c[k].label), "Pitch"); KSTRIP_VAL(c[k].val, "x%d.%02d", x100 / 100, x100 % 100);
+                             c[k].v01 = (float)pc / 4095.0f; break; }
+            case GLM_LEVEL:  snprintf(c[k].label, sizeof(c[k].label), "Level"); KSTRIP_VAL(c[k].val, "%d", gl.level * 100 / 255);
+                             c[k].v01 = (float)gl.level / 255.0f; break;
+        }
+    }
+    const bool again = kstrip_draw(&s_strip, STRIP_Y, c, LIVE_COL);
+    const bool held = gl.stutter && !gl.latch;
+    const btnline_t l = { .a = "GLITCH", .b = "LATCH", .r = !gl.sync ? "FREE" : lk ? "LOCK" : "NO CLOCK",
+                          .ca = held ? BTNLINE_WAIT : BTNLINE_PLAIN, .cb = gl.latch ? BTNLINE_WAIT : BTNLINE_PLAIN,
+                          .cr = !gl.sync ? BTNLINE_PLAIN : lk ? BTNLINE_PLAY : BTNLINE_WAIT, .badge_a = held, .badge_b = gl.latch };
+    btnline_over_strip(STRIP_Y, &l, force || again);
+    _bg = TFT_BLACK;
+}
+
 static void live_full_redraw(void){
     TFT_resetclipwin();
     TFT_fillScreen(TFT_BLACK);
@@ -72,10 +108,8 @@ static void live_full_redraw(void){
     TFT_print("Glitch", 6, 4);
     state_block();
     info_block();
-    _fg = (color_t){90, 90, 90};
-    TFT_setFont(DEF_SMALL_FONT, NULL);
-    TFT_print("TR1:hold-glitch  TR2:latch  knob6:window  knob7:pitch", 6, _height - TFT_getfontheight() - 1);
-    TFT_setFont(DEFAULT_FONT, NULL);
+    kstrip_reset(&s_strip);
+    bottom_update(true);
 }
 
 static int glitch_live_handler(int it_id, int event, void *ev_data){
@@ -85,6 +119,7 @@ static int glitch_live_handler(int it_id, int event, void *ev_data){
         case EV_TIMER_REPEATING_FAST:
             if (gl.stutter != s_last_stutter) state_block();
             info_block();   // refresh window/BPM/lock
+            bottom_update(false);
             break;
         case EV_LONG_PRESS: return M_GLITCH_SETUP;   // toggle Live -> Setup
         default: break;

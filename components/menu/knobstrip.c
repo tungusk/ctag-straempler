@@ -26,8 +26,9 @@ static unsigned cell_sig(const kstrip_cell_t *c, bool lit)
     return (h ^ (lit ? 1u : 0u)) * 16777619u;
 }
 
-void kstrip_draw(kstrip_t *st, int y, const kstrip_cell_t cells[KSTRIP_N], color_t accent)
+bool kstrip_draw(kstrip_t *st, int y, const kstrip_cell_t cells[KSTRIP_N], color_t accent)
 {
+    bool any = false;
     const int cw = _width / KSTRIP_N;
     int64_t now = esp_timer_get_time();
     Font keep = cfont;
@@ -40,7 +41,7 @@ void kstrip_draw(kstrip_t *st, int y, const kstrip_cell_t cells[KSTRIP_N], color
         bool lit = st->touch_us[i] && now - st->touch_us[i] < LIT_US;
         unsigned sig = cell_sig(c, lit);
         if (sig == st->sig[i]) continue;
-        st->sig[i] = sig;
+        st->sig[i] = sig; any = true;
         int x = i * cw;
         TFT_fillRect(x, y, cw, KSTRIP_H, TFT_BLACK);
         // (a thin rule sat along the top of each cell until 12-20: Arlo, not needed under a button line)
@@ -69,4 +70,5 @@ void kstrip_draw(kstrip_t *st, int y, const kstrip_cell_t cells[KSTRIP_N], color
         }
     }
     cfont = keep; _fg = kfg; _bg = kbg;
+    return any;
 }

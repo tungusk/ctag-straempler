@@ -435,9 +435,7 @@ static void draw_knobs(void){
             c[k].v01 = (float)trk.flt_res_cv / 4095.0f;
         }
     }
-    unsigned was[KSTRIP_N]; memcpy(was, s_ks.sig, sizeof(was));
-    kstrip_draw(&s_ks, STRIP_Y, c, (color_t){40, 200, 90});
-    if (memcmp(was, s_ks.sig, sizeof(was))) s_btn_again = true;       // a repainted cell wiped the rows the button line shares
+    if (kstrip_draw(&s_ks, STRIP_Y, c, (color_t){40, 200, 90})) s_btn_again = true;       // a repainted cell wiped the rows the button line shares
     _bg = TFT_BLACK;
 }
 
@@ -466,9 +464,7 @@ static void btn_line(bool force){
     const btnline_t l = { .a = a, .b = b, .r = r, .ca = ca, .cb = cb, .cr = cr, .badge_b = badge };
     // hard against the strip (Arlo 12-21: "more pad than needed between the button hint and the knob lines"):
     // the strip's own top rows are the gap, and the scroll gets the rows the centring spent
-    // 12-22, "could maybe reduce line spacing even a little more": three rows INTO the strip's empty top
-    #define BTN_INTO 3
-    btnline_draw(STRIP_Y - 20 + BTN_INTO, STRIP_Y + BTN_INTO, &l, force || s_btn_again);
+    btnline_over_strip(STRIP_Y, &l, force || s_btn_again);
     s_btn_again = false;
     _bg = TFT_BLACK;
 }

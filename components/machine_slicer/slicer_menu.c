@@ -18,6 +18,8 @@
 #include "sample_browser.h"
 #include "setup_menu.h"
 #include "slicer_priv.h"
+#include "knobstrip.h"
+#include "btnline.h"
 
 static const color_t BG      = {0, 0, 0};        // black canvas (deck grammar)
 static const color_t WAVE    = {70, 110, 180};
@@ -31,15 +33,15 @@ static const color_t CUR_COL = {40, 200, 90};    // playing slice
 #define EB_X 6
 #define EB_W (_width - 12)
 #define TB_Y 6                     // transport box top
-#define WH   80                    // waveform height (inside the box)
+#define WH   62                    // waveform height (inside the box)
 #define TB_H (WH + 12)             // transport box height (6 px margin for a thick border)
 #define WX  (EB_X + 6)             // waveform inside the transport box
 #define WY  (TB_Y + 6)
 #define WW  (EB_W - 12)
 #define FB_Y (TB_Y + TB_H + 5)     // file-name box
-#define FB_H 42
+#define FB_H 34                    // (12-22: the three boxes gave up 30 rows to the button line and knob strip)
 #define XB_Y (FB_Y + FB_H + 5)     // FX box
-#define XB_H 54
+#define XB_H 48
 
 static int s_last_cur = -1, s_last_sel = -1, s_last_slices = -1, s_last_peaks = -1;
 static bool s_last_loading = true;   // reader-load in progress at the last redraw
@@ -217,6 +219,45 @@ static void draw_waveform(void){
     draw_speed();
 }
 
+// ---- the bottom of the page: TR1 / TR2 and K5..K8, as on the other machines (12-22) ----
+#define STRIP_Y (_height - KSTRIP_H)
+static kstrip_t s_strip;
+static void bottom_update(bool force){
+    kstrip_cell_t c[KSTRIP_N];
+    memset(c, 0, sizeof(c));
+    for (int k = 0; k < KSTRIP_N; k++){
+        int d = -1;
+        for (int j = 0; j < SLM_N; j++) if (cvmtx_src(&sl.mtx, j) == 4 + k){ d = j; break; }
+        if (d < 0) continue;
+        c[k].knob01 = sl.mtx.pos01[d]; c[k].live = sl.mtx.live[d];
+        switch (d){
+            case SLM_SLICE:  snprintf(c[k].label, sizeof(c[k].label), "Slice"); KSTRIP_VAL(c[k].val, "%d/%d", sl.n_slices ? sl.sel + 1 : 0, sl.n_slices);
+                             c[k].v01 = sl.n_slices > 1 ? (float)sl.sel / (float)(sl.n_slices - 1) : 0.0f; c[k].live = true; c[k].knob01 = c[k].v01; break;
+            case SLM_SPEED: { const int pc = sl.pitch_cv;
+                             const int x100 = pc > 2253 ? 100 + (pc - 2253) * 100 / 1842 : pc >= 1843 ? 100 : 50 + pc * 50 / 1843;
+                             snprintf(c[k].label, sizeof(c[k].label), "Speed"); KSTRIP_VAL(c[k].val, "x%d.%02d", x100 / 100, x100 % 100);
+                             c[k].v01 = (float)pc / 4095.0f; break; }
+            case SLM_LEVEL:  snprintf(c[k].label, sizeof(c[k].label), "Level"); KSTRIP_VAL(c[k].val, "%d", sl.level * 100 / 255);
+                             c[k].v01 = (float)sl.level / 255.0f; break;
+            case SLM_PITCH:  snprintf(c[k].label, sizeof(c[k].label), "Pitch"); KSTRIP_VAL(c[k].val, "%+d", (int)((sl.mtx.pos01[d] - 0.5f) * 48.0f));
+                             c[k].v01 = sl.mtx.pos01[d]; break;
+            case SLM_FILTER: snprintf(c[k].label, sizeof(c[k].label), "Filter"); KSTRIP_VAL(c[k].val, "%s", sl.fx_fmode == 1 ? "low" : sl.fx_fmode == 2 ? "high" : "off");
+                             c[k].v01 = (float)sl.fx_filt / 4095.0f; break;
+            case SLM_RESO:   snprintf(c[k].label, sizeof(c[k].label), "Reso"); KSTRIP_VAL(c[k].val, "%d", (int)(sl.fx_res * 100.0f));
+                             c[k].v01 = sl.fx_res; break;
+        }
+    }
+    const bool again = kstrip_draw(&s_strip, STRIP_Y, c, SEL_COL);
+    char a[12];
+    snprintf(a, sizeof(a), "FIRE %d", (sl.n_slices ? sl.sel + 1 : 0) % 1000);
+    const bool none = sl.len == 0 || sl.n_slices < 1;
+    const btnline_t l = { .a = none ? "-" : a, .b = none ? "-" : "FIRE+NEXT",
+                          .r = sl.loading ? "LOADING" : none ? "NO SAMPLE" : sl.auto_on ? "AUTO" : "",
+                          .ca = sl.playing ? BTNLINE_PLAY : BTNLINE_PLAIN, .cb = BTNLINE_PLAIN, .cr = sl.loading ? BTNLINE_WAIT : BTNLINE_PLAIN };
+    btnline_over_strip(STRIP_Y, &l, force || again);
+    _bg = TFT_BLACK;
+}
+
 static void live_full_redraw(void){
     TFT_resetclipwin();
     TFT_fillScreen(TFT_BLACK);
@@ -233,6 +274,8 @@ static void live_full_redraw(void){
     draw_highlights();
     s_last_cur = sl.cur; s_last_sel = sl.sel; s_last_slices = sl.n_slices; s_last_peaks = sl.peak_n;
     s_last_loading = sl.loading;
+    kstrip_reset(&s_strip);
+    bottom_update(true);
 }
 
 static int slicer_live_handler(int it_id, int event, void *ev_data){
@@ -265,6 +308,7 @@ static int slicer_live_handler(int it_id, int event, void *ev_data){
                 static int s_pcv = -1;
                 if (sl.pitch_cv != s_pcv){ draw_speed(); s_pcv = sl.pitch_cv; }
             }
+            bottom_update(false);
             if (event == EV_TIMER_REPEATING_SLOW){
                 // streaming internals through /status v1 (remote debugging)
                 char dbg[48];

@@ -15,6 +15,9 @@
 #define KSTRIP_N 4
 #define KSTRIP_H 40
 
+// a cell's value text, cut to fit (and quiet under -Werror=format-truncation, which a bare snprintf into val is not)
+#define KSTRIP_VAL(dst, ...) do { char t_[40]; snprintf(t_, sizeof(t_), __VA_ARGS__); snprintf(dst, sizeof(dst), "%.*s", (int)sizeof(dst) - 1, t_); } while (0)
+
 typedef struct {
     char  label[8];      // "" = this knob does nothing here (cell drawn empty)
     char  val[10];
@@ -33,4 +36,5 @@ typedef struct {
 } kstrip_t;
 
 void kstrip_reset(kstrip_t *st);     // on page entry: everything repaints, nothing lit
-void kstrip_draw(kstrip_t *st, int y, const kstrip_cell_t cells[KSTRIP_N], color_t accent);
+// returns true when any cell was repainted (a button line drawn a few rows into the strip's empty top must follow)
+bool kstrip_draw(kstrip_t *st, int y, const kstrip_cell_t cells[KSTRIP_N], color_t accent);

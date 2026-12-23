@@ -6,6 +6,7 @@
 // ONE row, playhead moves repaint slices — never the whole lane.
 #include <stdio.h>
 #include <math.h>
+#include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "menusys.h"
@@ -23,6 +24,8 @@
 #include "setup_menu.h"
 #include "looper_priv.h"
 #include "clock_ui.h"
+#include "knobstrip.h"
+#include "btnline.h"
 
 // Deck's transport grammar, ported to the 4-lane view (Arlo): the state lives
 // on a FAT color-coded box around the bar, the playhead is a neutral WHITE line
@@ -78,7 +81,9 @@ static void lanes_reset_cache(void){
     s_last_sel = -1; s_last_bpm10 = -12345; s_last_locked = false;
 }
 
-static int lane_y(int i){ return TFT_getfontheight() + 11 + i * 46; }
+// (12-22: 38 rows a lane, was 46: the button line and the knob strip took the bottom 60)
+#define LANE_H 36
+static int lane_y(int i){ return TFT_getfontheight() + 11 + i * (LANE_H + 2); }
 #define LANE_BX 26
 #define LANE_BW (_width - 150)
 #define LANE_BH 26
@@ -178,7 +183,7 @@ static void lane_chrome(int i){
     int fh = TFT_getfontheight();
     lp_track_t *t = &lp.tr[i];
     _bg = LANE_BG;
-    TFT_fillRect(0, y, _width, 44, _bg);
+    TFT_fillRect(0, y, _width, LANE_H, _bg);
 
     // lane number: a WHITE PLATE when this lane is selected (the DoubleDecker
     // focus cue — the selection must be unmissable), a dim number otherwise.
@@ -216,7 +221,7 @@ static void lane_chrome(int i){
 // reflecting t->vol (CV6 on the selected track). Cached in pixels so it only
 // repaints on a visible change.
 #define VOL_X (_width - 9)
-#define VOL_H 30
+#define VOL_H 28
 static void lane_vol(int i){
     int y = lane_y(i) + 7;
     lp_track_t *t = &lp.tr[i];
@@ -268,6 +273,56 @@ static void header_update(void){
     TFT_print(buf, _width - TFT_getStringWidth(buf) - 6, 4);
 }
 
+// ---- the bottom of the page: what TR1 / TR2 do to the selected track right now, and K5..K8 (as on Tape,
+// Groove, the decks and the Tracker; 12-22) ----
+#define STRIP_Y (_height - KSTRIP_H)
+static kstrip_t s_strip;
+static void bottom_update(bool force){
+    kstrip_cell_t c[KSTRIP_N];
+    memset(c, 0, sizeof(c));
+    const lp_track_t *t = &lp.tr[lp.sel];
+    const uint16_t st = lp_state();
+    for (int k = 0; k < KSTRIP_N; k++){
+        int d = -1;
+        for (int j = 0; j < LPM_N; j++) if (cvmtx_src(&lp.mtx, j) == 4 + k){ d = j; break; }
+        if (d < 0 || (lp_dests[d].when & ~st)) continue;             // no job, or its section is switched off
+        c[k].knob01 = lp.mtx.pos01[d]; c[k].live = lp.mtx.live[d];
+        switch (d){
+            case LPM_LEVEL:  snprintf(c[k].label, sizeof(c[k].label), "Level"); KSTRIP_VAL(c[k].val, "%d", t->vol * 100 / 255);
+                             c[k].v01 = (float)t->vol / 255.0f; break;
+            case LPM_PAN:  { const int pp = ((int)t->pan - 2048) * 50 / 2048;
+                             snprintf(c[k].label, sizeof(c[k].label), "Pan");
+                             if (pp == 0) KSTRIP_VAL(c[k].val, "C"); else KSTRIP_VAL(c[k].val, "%c%d", pp < 0 ? 'L' : 'R', pp < 0 ? -pp : pp);
+                             c[k].v01 = (float)t->pan / 4095.0f; break; }
+            case LPM_CUTOFF: snprintf(c[k].label, sizeof(c[k].label), "Cutoff"); KSTRIP_VAL(c[k].val, "%d", 120 + (int)t->cutoff * 5800 / 4095);
+                             c[k].v01 = (float)(t->cutoff > 295 ? t->cutoff - 295 : 0) / 3800.0f; break;
+            case LPM_RESO:   snprintf(c[k].label, sizeof(c[k].label), "Reso"); KSTRIP_VAL(c[k].val, "%d", (t->res > 900 ? t->res - 900 : 0) * 100 / 3000);
+                             c[k].v01 = (float)(t->res > 900 ? t->res - 900 : 0) / 3000.0f; break;
+        }
+    }
+    const bool again = kstrip_draw(&s_strip, STRIP_Y, c, (color_t){60, 150, 220});
+    // TR1 is the context action (the encoder press does the same), TR2 play / stop
+    const char *a = "-", *b = "-", *r = "";
+    color_t ca = BTNLINE_PLAIN, cb = BTNLINE_PLAIN, cr = BTNLINE_PLAIN;
+    bool ba = false;
+    const bool synced = lp.sync_on && lp.locked;
+    switch (t->state){
+        case LP_EMPTY: a = synced ? "ARM" : "REC"; break;
+        case LP_ARMED: a = "CANCEL"; ca = BTNLINE_WAIT; ba = true; break;
+        case LP_REC:   a = "END"; ca = BTNLINE_REC; ba = true; break;
+        case LP_PLAY:  a = "STOP"; ca = BTNLINE_PLAY; b = "STOP"; cb = BTNLINE_PLAY; break;
+        case LP_STOP:  a = "RE-REC"; break;
+    }
+    if (t->state != LP_PLAY && t->state != LP_REC && t->state != LP_ARMED && t->len > 0) b = "PLAY";
+    if (!t->buf) a = "NO RAM";
+    if (!lp.sync_on) r = "FREE";
+    else if (!lp.locked) { r = "NO CLOCK"; cr = BTNLINE_WAIT; }
+    else { r = "LOCK"; cr = BTNLINE_PLAY; }
+    const btnline_t l = { .a = a, .b = b, .r = r, .ca = ca, .cb = cb, .cr = cr, .badge_a = ba };
+    btnline_over_strip(STRIP_Y, &l, force || again);
+    _bg = TFT_BLACK;
+}
+
 static void live_full_redraw(void){
     TFT_resetclipwin();
     TFT_fillScreen(TFT_BLACK);
@@ -278,12 +333,8 @@ static void live_full_redraw(void){
     lanes_reset_cache();
     header_update();
     lanes_update();
-    // control hint along the bottom — the full grammar, house format
-    _bg = TFT_BLACK; _fg = (color_t){90, 90, 90};
-    TFT_setFont(DEF_SMALL_FONT, NULL);
-    TFT_print("turn:sel press/TR1:rec TR2:play/stop hold:setup", 6,
-              _height - TFT_getfontheight() - 1);
-    TFT_setFont(DEFAULT_FONT, NULL);
+    kstrip_reset(&s_strip);
+    bottom_update(true);
 }
 
 static int looper_live_handler(int it_id, int event, void *ev_data){
@@ -295,6 +346,7 @@ static int looper_live_handler(int it_id, int event, void *ev_data){
         case EV_TIMER_REPEATING_FAST:
             header_update();
             lanes_update();
+            bottom_update(false);
             break;
         case EV_FWD:
             lp.sel = (lp.sel + 1) % LP_TRACKS;

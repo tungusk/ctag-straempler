@@ -19,12 +19,14 @@
 #include "setup_menu.h"
 #include "clock_ui.h"
 #include "knobstrip.h"
+#include "btnline.h"
+#include "clock.h"
 #include "beats_priv.h"
 
 #define GX 28
 #define GY 20
 #define CW 18
-#define RH (bt.host_line ? 14 : 16)  // eleven rows: 16 px each on their own, 14 when a host draws its button line under them (at 15 the line cut the last row, 12-21)
+#define RH 14                        // eleven rows of 14: the button line (a host's, or the machine's own since 12-22) sits under them. At 15 the line cut the last row, 12-21
 #define LINE_BOT (GY + BT_TRACKS * RH)
 #define LINE_Y (LINE_BOT + (240 - KSTRIP_H + 5 - LINE_BOT - 20) / 2)      // centred between the grid and the strip's labels (acid_menu.c)
 #define STRIP_Y (240 - KSTRIP_H)
@@ -171,6 +173,16 @@ static void draw_title(void)
     TFT_setFont(DEFAULT_FONT, NULL);
 }
 
+// on its own (no host): the machine's own button line, where a host would draw its (12-22)
+static void own_line(int y, bool force)
+{
+    const bool lk = clock_core()->clk.locked && clock_core_src() != CLK_SRC_OFF;
+    const btnline_t l = { .a = bt.run ? "STOP" : "START", .b = "-", .r = lk ? "LOCK" : "NO CLOCK",
+                          .ca = bt.run ? BTNLINE_PLAY : BTNLINE_PLAIN, .cb = BTNLINE_PLAIN, .cr = lk ? BTNLINE_PLAY : BTNLINE_WAIT };
+    btnline_draw(y, STRIP_Y, &l, force);
+    _bg = TFT_BLACK;
+}
+
 static void live_full_redraw(void)
 {
     TFT_resetclipwin();
@@ -191,7 +203,7 @@ static void live_full_redraw(void)
     s_kit = bt.kit;
     draw_head();
     draw_header(true);
-    if (bt.host_line) bt.host_line(LINE_Y, true);
+    if (bt.host_line) bt.host_line(LINE_Y, true); else own_line(LINE_Y, true);
 }
 
 // a host rests rows (an arranger's intro and breaks): those rows dim, repainted only when the set changes
@@ -271,10 +283,10 @@ static int beats_live_handler(int it_id, int event, void *ev_data)
         case EV_TIMER_REPEATING_FAST:
             ui_fast_tick_request(40);     // the playhead: a 16th is 125 ms at 120, the normal 300 ms tick skipped steps (12-20)
             { static uint32_t seen; if (bt.redraw_seq != seen) { seen = bt.redraw_seq; live_full_redraw(); } }
-            draw_rests(); draw_head(); draw_strip(); if (bt.host_line) bt.host_line(LINE_Y, false); break;
+            draw_rests(); draw_head(); draw_strip(); if (bt.host_line) bt.host_line(LINE_Y, false); else own_line(LINE_Y, false); break;
         case EV_TIMER_REPEATING_SLOW:
             if (bt.kit != s_kit) live_full_redraw();      // the kit changed under the page (web, preset)
-            draw_rests(); draw_head(); draw_header(false); draw_strip(); if (bt.host_line) bt.host_line(LINE_Y, false);
+            draw_rests(); draw_head(); draw_header(false); draw_strip(); if (bt.host_line) bt.host_line(LINE_Y, false); else own_line(LINE_Y, false);
             break;
         case EV_LONG_PRESS: return bt.long_target ? bt.long_target : M_BEATS_SETUP;
         default: break;

@@ -18,6 +18,8 @@
 #include "setup_menu.h"
 #include "clock_ui.h"
 #include "knobstrip.h"
+#include "btnline.h"
+#include "clock.h"
 #include "acid_priv.h"
 
 #define GX 28
@@ -345,6 +347,16 @@ static void draw_header(bool force)
     TFT_setFont(DEFAULT_FONT, NULL);
 }
 
+// on its own (no host): the machine's own button line, where a host would draw its (12-22)
+static void own_line(int y, bool force)
+{
+    const bool lk = clock_core()->clk.locked && clock_core_src() != CLK_SRC_OFF;
+    const btnline_t l = { .a = ac.run ? "STOP" : "START", .b = (ac.sel & 1) ? "NEW B" : "NEW A", .r = lk ? "LOCK" : "NO CLOCK",
+                          .ca = ac.run ? BTNLINE_PLAY : BTNLINE_PLAIN, .cb = BTNLINE_PLAIN, .cr = lk ? BTNLINE_PLAY : BTNLINE_WAIT };
+    btnline_draw(y, STRIP_Y, &l, force);
+    _bg = TFT_BLACK;
+}
+
 static void live_full_redraw(void)
 {
     TFT_resetclipwin();
@@ -356,7 +368,7 @@ static void live_full_redraw(void)
     s_head = -2;
     draw_head();
     draw_header(true);
-    if (ac.host_line) ac.host_line(LINE_Y, true);
+    if (ac.host_line) ac.host_line(LINE_Y, true); else own_line(LINE_Y, true);
 }
 
 static int acid_live_handler(int it_id, int event, void *ev_data)
@@ -416,7 +428,7 @@ static int acid_live_handler(int it_id, int event, void *ev_data)
             for (int v = 0; v < AC_VOICES; v++) draw_pad_prog(v, false);
             draw_head();
             draw_strip();
-            if (ac.host_line) ac.host_line(LINE_Y, false);
+            if (ac.host_line) ac.host_line(LINE_Y, false); else own_line(LINE_Y, false);
             if (event == EV_TIMER_REPEATING_SLOW) draw_header(false);
             break;
         case EV_LONG_PRESS: return ac.long_target ? ac.long_target : M_ACID_SETUP;
