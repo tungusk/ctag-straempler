@@ -1066,7 +1066,7 @@ static int tape_main_handler(int it_id, int event, void *ev_data)
                 const bool up = scope_up();
                 if (up && (!s_scope_was || tp.scope_mode != s_scope_mode_was)) scope_reset(&s_scope);
                 s_scope_was = up; s_scope_mode_was = tp.scope_mode;
-                const color_t sfg = {70, 130, 210}, sdim = {40, 44, 58};
+                const color_t sfg = {35, 120, 255}, sdim = {40, 44, 58};   // the stopped waveform's own blue (wave_lit)
                 if (!up) ;
                 else if (!tp.scope_mode) scope_draw(&s_scope, &tp.scope, W_X, w_y(), W_W, w_h(), sfg, sdim);
                 else if (++s_scope_div & 1) scope_draw_stand(&s_scope, &tp.scope, W_X, w_y(), W_W, w_h(), sfg, sdim);   // every other tick: it can be the whole strip

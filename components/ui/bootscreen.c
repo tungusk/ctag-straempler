@@ -41,11 +41,15 @@ static bool hero_glyph(char ch, hglyph_t *g)
         if (w) p += ((w * h - 1) / 8) + 1;
     }
 }
+// BOLD (Arlo 12-22): every font pixel is drawn HERO_B pixels larger to the right and down, which thickens the
+// strokes, and the letters stand HERO_TR further apart so they do not close up.
+#define HERO_B  2
+#define HERO_TR 1
 static int hero_width(const char *t, int k)
 {
     int w = 0; hglyph_t g;
-    for (; *t; t++) if (hero_glyph(*t, &g)) w += g.adv * k;
-    return w - k;
+    for (; *t; t++) if (hero_glyph(*t, &g)) w += g.adv * k + HERO_TR;
+    return w - k - HERO_TR + HERO_B;
 }
 // draws t with its left edge at x; *ax = the centre of the letter at index `mark` (the A, for its dots)
 static void hero_draw(const char *t, int x, int y, int k, int mark, int *ax)
@@ -53,7 +57,7 @@ static void hero_draw(const char *t, int x, int y, int k, int mark, int *ax)
     hglyph_t g;
     for (int i = 0; t[i]; i++) {
         if (!hero_glyph(t[i], &g)) continue;
-        if (i == mark && ax) *ax = x + (g.xoff + g.w / 2) * k + k / 2;
+        if (i == mark && ax) *ax = x + (g.xoff + g.w / 2) * k + k / 2 + HERO_B / 2;
         for (int r = 0; r < g.h; r++) {
             int run = -1;
             for (int c = 0; c <= g.w; c++) {
@@ -61,12 +65,12 @@ static void hero_draw(const char *t, int x, int y, int k, int mark, int *ax)
                 const bool on = c < g.w && (g.bits[bit >> 3] & (0x80 >> (bit & 7)));
                 if (on && run < 0) run = c;
                 if (!on && run >= 0) {
-                    TFT_fillRect(x + (g.xoff + run) * k, y + (g.yoff + r) * k, (c - run) * k, k, _fg);
+                    TFT_fillRect(x + (g.xoff + run) * k, y + (g.yoff + r) * k, (c - run) * k + HERO_B, k + HERO_B, _fg);
                     run = -1;
                 }
             }
         }
-        x += g.adv * k;
+        x += g.adv * k + HERO_TR;
     }
 }
 
@@ -79,13 +83,13 @@ void bootscreen_draw(const char *version, const char *const *lines, int n){
     _fg = TFT_CYAN;
     const char *name = "STRAMPLER";
     int k = 2;
-    if (hero_width(name, k) > _width - 2 * MARGIN) k = 1;
+    if (hero_width(name, k) > _width - 8) k = 1;        // (bold, it is 312 of the 320: 4 a side)
     const int fh = 24 * k;
     int y = 8 + (fh / 7) + 3, cx = _width / 2;
     hero_draw(name, (_width - hero_width(name, k)) / 2, y, k, 3, &cx);
     {   hglyph_t g; int top = y;
         if (hero_glyph('A', &g)) top = y + g.yoff * k;          // the top of the capitals
-        const int d = fh / 7;
+        const int d = fh / 7 + HERO_B;
         TFT_fillRect(cx - d - d / 2 - 1, top - d - 3, d, d, _fg);
         TFT_fillRect(cx + d / 2 + 1,     top - d - 3, d, d, _fg);
     }
