@@ -28,6 +28,7 @@ page, and the broadcast/bounce services.
 | [Keys](keys.md) | Tonal instrument sampler — pitched sample playback with sustain loop |
 | [Tape](tape.md) | Single-track tape recorder/editor — big-waveform crop UI, FX-in-path |
 | [Editor](editor.md) | Sample editor — normalize / reverse / fade / trim, audition with TR1 |
+| [Groove](groove.md) | 808 / 909 drum machine plus two generated 303 / pad lines — patterns, arranger, mixer, master |
 
 *Screenshots are pulled from the live device's shadow framebuffer
 (`/screenshot`). Refresh them any time with `tools/capture_docs.sh <ip>`.*

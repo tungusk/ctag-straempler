@@ -35,8 +35,8 @@ play it.
 
 Turn to pick an element, press to edit it. Long-press leaves edit; with
 nothing in edit it goes to Setup. Elements: the engine tag + waveform (edit = VA/FM/WT), four
-dials (timbre — shape, FM index or WT fold by engine — cutoff, resonance,
-env>cut), then the bottom strip. Press its `ENV`/`LFO` title to switch the
+dials in knob order (timbre — shape, FM index or WT fold by engine — env>cut,
+resonance, cutoff), then the bottom strip. Press its `ENV`/`LFO` title to switch the
 strip between the ADSR points and the LFO cells (sync, div/rate, shape, amt,
 dest).
 
@@ -46,7 +46,7 @@ dest).
 |---|---|
 | CV1 | 1V/oct pitch (any CV1–CV8 can be picked from the web page) |
 | TR1 | Gate (ADSR); TR2 can be picked instead |
-| Knob 5 / 6 / 7 / 8 | Timbre / cutoff / resonance / env>cut (CV matrix defaults) |
+| Knob 5 / 6 / 7 / 8 | Timbre / env>cut / resonance / cutoff (CV matrix defaults) |
 | Encoder long | Live ↔ Setup |
 
 ## Setup

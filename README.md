@@ -10,8 +10,10 @@ Active development is on the [`v09-machines`](../../tree/v09-machines) branch.
 
 **[docs/machines](docs/machines/README.md)** — one page per machine with live
 screenshots, feature breakdowns, and control tables, plus the
-[common concepts](docs/machines/common.md) (the CV matrix, the module-wide
-clock, the sample pool, encoder grammar, the web page, broadcast/bounce).
+[common concepts](docs/machines/common.md) (the CV matrix and knob takeover,
+the module-wide clock, the shared button line and knob strip, the sample
+pool, encoder grammar, the web page and its lock, broadcast/bounce, boot and
+the starter card).
 
 | Machine | One-liner |
 |---|---|
@@ -21,15 +23,16 @@ clock, the sample pool, encoder grammar, the web page, broadcast/bounce).
 | [Granular](docs/machines/granular.md) | 16-grain cloud |
 | [Glitch](docs/machines/glitch.md) | Live-input stutter / beat-repeat |
 | [Drums](docs/machines/drums.md) | 4 pads × 2 choke layers, master DJ filter, per-pad reverb sends |
-| [Deck](docs/machines/deck.md) | Tempo-syncing track player — PLL-locked varispeed, exact BPM analysis |
-| [DoubleDecker](docs/machines/dualdeck.md) | Two synced decks + crossfader + per-deck DJ filters |
+| [Deck](docs/machines/deck.md) | Tempo-syncing track player — one deck of the DoubleDecker engine, clock-locked varispeed, BPM analysis on load |
+| [DoubleDecker](docs/machines/dualdeck.md) | Two synced decks + crossfader + per-deck DJ filters (the same engine as Deck) |
 | [Tracker](docs/machines/tracker.md) | MOD/XM/IT module player (libxmp) with performance loop + scrub |
 | [Freesound](docs/machines/freesound.md) | freesound.org search / preview / download, from the panel or the web page |
 | [Radio](docs/machines/radio.md) | Internet radio (icecast MP3, any rate, live-resampled) |
 | [Synth](docs/machines/synth.md) | Mono VA/FM/wavetable voice — 1V/oct, ADSR, filter, LFO, patches |
 | [Keys](docs/machines/keys.md) | Tonal instrument sampler — pitched playback with sustain loop |
 | [Tape](docs/machines/tape.md) | Single-track tape recorder/editor — big-waveform crop UI, FX printed to tape |
-| [Editor](docs/machines/editor.md) | Sample editor on the panel or the web page (normalize / reverse / fade / trim), audition with TR1 |
+| [Editor](docs/machines/editor.md) | Sample editor on the panel or the web page (normalize / reverse / fade / trim / crop / slice), audition with TR1 |
+| [Groove](docs/machines/groove.md) | Drum machine (808 / 909) plus two 303-style bass lines |
 
 ## Web + network features
 
@@ -38,7 +41,12 @@ out like the module (live screen mirror, encoder, triggers, CV knobs and
 jacks), the active machine's settings, CV matrix and FX, the module-wide
 clock, a keyboard, and a file manager that can **load the selected sample
 straight into the active machine**. Upload converts on import (MP3 / any rate
-/ any depth → native). Sample names can be up to 31 characters.
+/ any depth → native). Sample names can be up to 31 characters. An optional
+**web lock** puts the whole interface behind a shared key.
+
+The **clock** is one setting for the whole module: a CV jack (CV4 by
+default), the internal clock, or the **line input** — either a sync pulse on
+one side of it or the tempo of the music coming in.
 
 ![The panel card: a live screen mirror, the CV matrix with knob entries, the core clock, and the machine selector](docs/remote-tab.jpg)
 
@@ -54,7 +62,9 @@ module-wide CLOCK, and the machine selector.*
 - **Bounce**: record any machine's output to a new pool take from the browser.
 - **OTA updates**: `tools/ota.sh` flashes over WiFi in ~14 s, with rollback.
 - **Starter card**: [`card/`](card/README.md) is what goes on a blank SD card
-  (`tools/make_card.sh` zips it); the firmware makes the folders itself.
+  (`tools/make_card.sh` zips it); the firmware makes the folders itself. A
+  `bootlogo.bmp` on the card is shown as the boot screen; without one the
+  module shows a text boot screen.
 
 Build and hardware notes live in [CLAUDE.md](CLAUDE.md); flashable snapshots
 of every milestone are in [`bin/`](bin/).

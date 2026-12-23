@@ -26,7 +26,7 @@ Auto-Tune find it), and play it pitched over ±2 octaves from 1V/oct with a
   and optional **tempo sync** to the core clock, 4 bars to 1/16.
 - **CV matrix** destinations: Cutoff, Reso, Env>Cut, Level, Pitch, Start,
   LoopMov, LoopLen. The knobs are matrix entries with takeover: K5 start,
-  K6 cutoff, K7 reso, K8 env>cut.
+  K6 env>cut, K7 reso, K8 cutoff.
 - **FX1 / FX2 / FX3 Reverb** slots (no Filter or Band effect — the voice
   filter is the one filter). **Named patches** (`Save Patch` / `Load Patch`).
 - Live dashboard: waveform strip with the loop window boxed and a playhead,
@@ -43,7 +43,7 @@ Auto-Tune find it), and play it pitched over ±2 octaves from 1V/oct with a
 |---|---|
 | CV1 | 1V/oct pitch (input selectable) |
 | TR1 | Gate, retriggers from the start offset (TR1 or TR2 selectable) |
-| Knobs 5–8 | start / cutoff / res / env>cut (CV matrix defaults, takeover) |
+| Knobs 5–8 | start / env>cut / res / cutoff (CV matrix defaults, takeover) |
 | Encoder | Pick an element, press to edit, long to leave edit |
 | Encoder long | Live ↔ Setup |
 

@@ -45,6 +45,6 @@ Prev/Next, **Get** with an inline "Save as" name, and a direct-URL fetch
 ## Notes
 
 The API key is set in **System → Settings → Api Key** (panel text entry, or
-the web Settings screen). The web page never reads the key back; it only
+the same row on the web GLOBAL card). The web page never reads the key back; it only
 shows whether one is set. Original-quality downloads (OAuth) are not
 implemented; previews are the download path.

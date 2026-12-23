@@ -36,7 +36,7 @@ Radio has no TR or CV jobs.
 
 ## Tips
 
-- **Sample the radio**: Remote page → BOUNCE while playing → a `BNC_` take
+- **Sample the radio**: web BOUNCE card while playing → a `BNC_` take
   lands in the pool.
 - Radio + the MP3 broadcast encoder don't fit the CPU together — while Radio
   plays, use the WAV broadcast or bounce instead, and stop Radio before OTA

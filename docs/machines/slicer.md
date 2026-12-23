@@ -26,6 +26,10 @@ SD while a slice plays.
   Shimmer) with mix. Both run only while the box is ON.
 - Speed: unity plateau at noon, 0.5x–2x. Pitch from a 1V/oct jack, quantized
   to semitones.
+- Along the bottom of Live: the **TR1 / TR2 button line** (TR1 reads
+  FIRE n for the selected slice, green while a slice plays; TR2 reads
+  FIRE+NEXT; the right end shows LOADING, NO SAMPLE or AUTO) and the
+  **K5–K8 knob strip** with each knob's job and value.
 - Async loads with progress — a long file scans peaks + envelope in the
   background (~1.5 min per 8 min of audio). Sample names up to 31 characters;
   the web file browser can load a sample straight into the Slicer.
@@ -37,9 +41,13 @@ SD while a slice plays.
 | TR1 | Fire the selected slice |
 | TR2 | Fire the selected slice and step to the next |
 | CV1 | Pitch, 1V/oct (input selectable) |
-| CV matrix | Slice (CV3), Speed (K7), Filter (K6), Reso (K8); Level, Pitch unassigned |
-| Encoder | Pick Slices / File / FX; press into the slice bar, turn to select, press to play, long to leave |
+| CV matrix | Speed (K5), Slice (K6), Reso (K7), Filter (K8); Level, Pitch unassigned |
+| Encoder | Pick Slices / File / FX; press into the slice bar, turn to select, press to play, long to leave. Press on File opens the browser, press on FX turns the box on or off |
 | Encoder long | Live ↔ Setup |
+
+These are the CV matrix defaults and can be changed there. Slice on K6 also
+follows a CV patched to that jack. The filter and resonance knobs are heard
+only while the FX box is ON.
 
 ## Setup
 
