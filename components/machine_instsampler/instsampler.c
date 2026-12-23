@@ -918,10 +918,12 @@ static void keys_preset_load(const cJSON *node)
     if (!node) return;
     is_zone_t *z = &inst.zone[0];
     cJSON *j;
+    bool old_synth = false;       // a patch the old Synth machine wrote: other key names, and its matrix in another order
     // the source and its oscillator values. A patch written by the old Synth machine has "eng" (0 VA / 1 FM / 2 WT)
     // and "note" where this one has "src" and "base": it loads as the matching oscillator patch.
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "src")) && cJSON_IsNumber(j)) inst.source = clampi(j->valueint, 0, SRC_N - 1);
     else if ((j = cJSON_GetObjectItemCaseSensitive(node, "eng")) && cJSON_IsNumber(j)) {
+        old_synth = true;
         inst.source = clampi(j->valueint + 1, SRC_VA, SRC_WT);
         if ((j = cJSON_GetObjectItemCaseSensitive(node, "note")) && cJSON_IsNumber(j)) inst.base_note = j->valueint;
     }
@@ -1074,6 +1076,20 @@ static void keys_preset_load(const cJSON *node)
         const cJSON *cvv = cJSON_GetObjectItemCaseSensitive(node, "cvv");
         if (cvv && cJSON_IsNumber(cvv) && cvv->valueint >= 2) {
             cvmtx_load(&inst.mtx, node);
+            if (old_synth) {
+                // The old Synth's destinations were Cutoff, Reso, Timbre, Env>Cut, LFO Rate, LFO Depth, Level, Pitch.
+                // Read as ours they put K5 on Env>Cut and K6 on Level (Arlo, 12-23, the day of the merge). Move each
+                // to its place here; LFO Rate and LFO Depth have no destination in this machine and are dropped.
+                static const int8_t from[ISM_N] = { 0, 1, 3, 6, 7, 2, -1, -1 };     // ISM_* <- old index
+                int8_t src[ISM_N]; uint8_t mode[ISM_N]; float amt[ISM_N];
+                for (int d = 0; d < ISM_N; d++) {
+                    const int o = from[d];
+                    src[d]  = o >= 0 ? inst.mtx.src[o] : -1;
+                    mode[d] = o >= 0 ? (uint8_t)inst.mtx.mode[o] : (uint8_t)CVM_OFFSET;
+                    amt[d]  = o >= 0 ? inst.mtx.amt[o] : 0.0f;
+                }
+                for (int d = 0; d < ISM_N; d++) { inst.mtx.src[d] = src[d]; inst.mtx.mode[d] = mode[d]; inst.mtx.amt[d] = amt[d]; }
+            }
             cvmtx_rearm(&inst.mtx);   // re-arm knob takeover against the loaded values
         }
     }
