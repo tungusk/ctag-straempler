@@ -39,12 +39,13 @@ static int s_last_state = -1;
 // WHILE IT PLAYS THE BLOCK IS A SCOPE (12-23, Arlo: the standing wave from Tape, here): the stream itself in the
 // playing green, in the rectangle the state word has when it is not playing. The word comes back for buffering,
 // stopped and errors.
+#define RD_BH 130                        // height of the state rectangle / the scope; station and title sit under it
 static scope_view_t s_scope;            // (fitted height: a quiet stream at fixed full scale was a nearly flat line)
 static void state_block(void)
 {
     color_t c = state_col();
     int fh = TFT_getfontheight();
-    int by = fh + 18, bh = 62;
+    int by = fh + 18, bh = RD_BH;
     if (rd.state == RADIO_PLAYING) {
         scope_reset(&s_scope);                      // (its first draw paints the rectangle)
         s_last_state = rd.state;
@@ -68,7 +69,7 @@ static char s_info_s[48], s_info_t[84];
 static void info_block(void)
 {
     int fh = TFT_getfontheight();
-    int y = fh + 90;
+    int y = fh + 18 + RD_BH + 8;
 
     // the station line: while stopped/errored, show the SELECTED station (turn
     // to pick); while active, show what's playing
@@ -133,7 +134,7 @@ static int radio_live_handler(int it_id, int event, void *ev_data)
             if (rd.state == RADIO_PLAYING) {
                 static uint8_t div;
                 ui_fast_tick_request(40);           // 25 ticks a second while it plays; the trace every other one, as on Tape
-                if (++div & 1) scope_draw_stand(&s_scope, &rd_scope, 10, TFT_getfontheight() + 18, _width - 20, 62,
+                if (++div & 1) scope_draw_stand(&s_scope, &rd_scope, 10, TFT_getfontheight() + 18, _width - 20, RD_BH,
                                                 COL_PLAY, (color_t){16, 60, 30});
             }
             break;
