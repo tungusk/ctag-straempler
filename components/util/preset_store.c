@@ -130,16 +130,18 @@ int preset_store_list(const preset_store_t *ps, char ids[][12], int max)
     DIR *d = opendir(ps->dir);
     if (d) {
         struct dirent *e;
-        while (n < max && (e = readdir(d)) != NULL)
-            if (ps_any(e->d_name, ids[n], 12)) n++;
+        // EVERY file is read and the list kept sorted (descending) as it fills, so with more files than `max` it is
+        // the LAST of the order that fall off, not whichever the directory happened to hold past the cap (review 12-23)
+        char key[12];
+        while ((e = readdir(d)) != NULL) {
+            if (!ps_any(e->d_name, key, sizeof(key))) continue;
+            if (n == max && (max == 0 || strcasecmp(ids[n - 1], key) >= 0)) continue;     // full, and it sorts after the last kept
+            int j = (n < max ? n++ : n - 1) - 1;
+            while (j >= 0 && strcasecmp(ids[j], key) < 0) { snprintf(ids[j + 1], 12, "%s", ids[j]); j--; }
+            snprintf(ids[j + 1], 12, "%s", key);
+        }
         closedir(d);
     }
     sd_lock_give();
-    for (int i = 1; i < n; i++) {                     // insertion sort, descending
-        char key[12]; snprintf(key, sizeof(key), "%s", ids[i]);
-        int j = i - 1;
-        while (j >= 0 && strcasecmp(ids[j], key) < 0) { snprintf(ids[j+1], 12, "%s", ids[j]); j--; }
-        snprintf(ids[j+1], 12, "%s", key);
-    }
     return n;
 }

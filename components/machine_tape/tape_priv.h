@@ -119,6 +119,7 @@ typedef struct {
     bool     monitor;                 // hear input through FX while stopped
     int      fx_route;                // TPFX_* — where the chain sits vs the record head
     bool     play_oneshot;            // crop end: stop (one-shot) vs wrap (loop, default)
+    bool     play_rev;                // PLAY MODE's other half: the window is read back to front (playback only)
     // grid
     // clock: the CORE clock (clock_core(), clock.h) — source / ppq / internal
     // BPM are module-wide settings now; Tape's Setup rows write through
@@ -274,11 +275,17 @@ enum { TPM_IN = 0, TPM_OUT, TPM_WIN, TPM_LVL, TPM_CUT,
        TPM_RES,   // filter resonance
        TPM_SPD,   // tape speed (K5 by default)
        TPM_LEN,   // loop length (K7 by default)
+       TPM_PMODE, // play mode: loop / once / reverse loop / reverse once (12-23)
        TPM_N };
 
 // labels are LIVE (the FX rows rename with the slot's effect): tape.c owns the
 // array; the menu refreshes it on CV-page entry
 extern const char *tape_mtx_labels[TPM_N];
+// PLAY MODE as it is right now, the matrix included: bit 0 = once, bit 1 = reverse (0 loop, 1 once, 2 rev loop, 3 rev once)
+int tape_pmode_eff(void);
+extern const char *const tape_pmode_name[4];
+// where the head is ON THE TAPE (in reverse the playhead counts forward and the read is mirrored in the window)
+uint32_t tape_head_frame(void);
 extern const int8_t tape_mtx_defaults[TPM_N];   // default knob wiring (ABS entries)
 void tape_mtx_refresh_labels(void);
 

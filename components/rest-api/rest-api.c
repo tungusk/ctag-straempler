@@ -2861,7 +2861,10 @@ static esp_err_t ice_state_handler(httpd_req_t *req)
 //   curl -X POST --data-binary @build/ctag-straempler.bin http://<ip>/ota
 // the hourglass, drawn by the UI task (it owns the display) just before a restart
 static void *wait_mark_fn(void) { ui_wait_mark(); return NULL; }
-static void restart_wait_mark(void) { bool ran = false; ui_call_sync(wait_mark_fn, NULL, 400, &ran); (void)ran; }
+// ...and then the display is KEPT: this task takes the display lock and never gives it back, so a page's own
+// tick (Drums redraws 25 times a second) cannot paint over the mark in the moment before the restart (review 12-23).
+// Only ever called with the restart as the next thing.
+static void restart_wait_mark(void) { bool ran = false; ui_call_sync(wait_mark_fn, NULL, 400, &ran); if (ran) disp_lock_take(); }
 
 static esp_err_t ota_post_handler(httpd_req_t *req)
 {

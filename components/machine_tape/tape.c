@@ -1063,7 +1063,7 @@ static void tp_transport(const machine_io_t *io)
             // a stamped loop under a locked clock comes in ON ITS BAR LINE: wait
             // (at most a bar) for the clock to reach the bar phase this window
             // start was recorded at. One-shots and unstamped tapes start now.
-            if (tp.sync && tp.tape_bf > 0.0f && tp.len && !tp.play_oneshot && tp_clock_beats(&b, &bf)) {
+            if (tp.sync && tp.tape_bf > 0.0f && tp.len && !(tape_pmode_eff() & 1) && tp_clock_beats(&b, &bf)) {
                 double d = b - ((double)tp.tape_g0 + (double)ein / (double)tp.tape_bf);
                 tp.cue_prev = (float)(d - 4.0 * floor(d / 4.0));
                 tp.play_cue = true;
@@ -1117,6 +1117,41 @@ static void tp_transport(const machine_io_t *io)
 // SPEED: clock lock and the Speed knob. Also ends a fresh take that was rolling
 // to its bar, and starts a cued play on its bar line. Returns frames of tape
 // per output frame for this block.
+// PLAY MODE (12-23, Arlo: once / loop / reverse / reverse loop, mappable, playback only).
+// REVERSE IS A MIRRORED READ, not a head running backwards: tp.pos still counts forward through the window, so the
+// seam, the clock lock, the window knobs and the declicker are untouched, and only the frame that is READ is
+// reflected inside the effective window. Recording and overdub always read forward.
+static volatile uint8_t s_pm;                           // the mode in force this block (matrix included)
+const char *const tape_pmode_name[4] = { "loop", "once", "rev loop", "rev once" };
+int tape_pmode_eff(void) { return s_pm; }
+static inline uint32_t tp_mirror(uint32_t i, uint32_t ein, uint32_t hi) { return (i >= ein && i < hi) ? hi - 1 - (i - ein) : i; }
+uint32_t tape_head_frame(void)
+{
+    uint32_t p = (uint32_t)tp.pos;
+    if (!(s_pm & 2) || tp.recording) return p;
+    uint32_t ein, eout; tape_eff_window(&ein, &eout);
+    return tp_mirror(p, ein, eout < tp.len ? eout : tp.len);
+}
+static void tp_pmode_step(const int cvm[8])
+{
+    static int8_t q;                                    // the source's step, with hysteresis so a level near an edge does not chatter
+    int base = (tp.play_rev ? 2 : 0) + (tp.play_oneshot ? 1 : 0);
+    float kk, x;
+    if (cvmtx_abs(&tp.mtx, TPM_PMODE, &kk)) { x = kk * 3.0f; base = 0; }     // a knob picks the mode outright
+    else {
+        // a CV steps on from the Setup choice: full depth = all four modes across the input. CV3 and CV4 are the
+        // bipolar jacks and rest at mid-scale, so they count from the middle: 0 V is the Setup choice, about
+        // 1.7 V a step (up or down); the others count from the bottom.
+        const int sc = cvmtx_src(&tp.mtx, TPM_PMODE);
+        x = cvmtx_val(&tp.mtx, cvm, TPM_PMODE);
+        if (sc == 2 || sc == 3) x = (x - 0.5f * tp.mtx.amt[TPM_PMODE]) * 2.0f;
+        x *= 3.0f;
+    }
+    if (fabsf(x - (float)q) > 0.65f) q = (int8_t)lroundf(x);
+    int m = base + q;
+    s_pm = (uint8_t)(m < 0 ? 0 : m > 3 ? 3 : m);
+}
+
 static double tp_speed_step(float mx_spd, uint32_t ein, uint32_t eout)
 {
     double spd = 1.0;
@@ -1264,6 +1299,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     tp_scrub_step(&ctl);
     tp_length_step(&ctl);
     float mx_spd = cvmtx_val(&tp.mtx, cvm, TPM_SPD); // an offset source: +-1 = an octave either way
+    tp_pmode_step(cvm);
     // FX param modulation: hand the rack its per-slot offsets (applied inside
     // fxrack_process around each stage; base values stay menu/preset-clean)
     tp_rk.cv1[0] = TP_MX(TPM_FX1A);
@@ -1328,7 +1364,10 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
     float    tmon[MACHINE_BLOCK / 2], tmonr[MACHINE_BLOCK / 2];   // the tape under the head (its monitor)
     float    wg[MACHINE_BLOCK / 2];     // share of the NEW audio in the write (overdub blend-out)
     if (s_xf_arm) { s_xf_arm = false; s_xf_n = TP_XF_N; }
+    const uint32_t mhi = eout < tp.len ? eout : tp.len;
+    #define MR(i) (rv ? tp_mirror((i), ein, mhi) : (i))
     for (int f = 0; f < frames; f++) {
+        const bool rv = (s_pm & 2) && !tp.recording && mhi > ein;     // reverse: playback only
         // source: input while recording-from-input or monitoring; else tape
         float src = 0.0f, srcr = 0.0f;
         uint32_t p = (uint32_t)tp.pos;
@@ -1359,8 +1398,8 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         else if (on_tape && !rec_in) {
             float fr = (float)(tp.pos - (double)p);
             if (spd == 1.0 && fr == 0.0f) {
-                tl = (float)tp_rd(p) / 32768.0f;
-                if (st) tr = (float)tp_rdc(1, p) / 32768.0f;
+                tl = (float)tp_rd(MR(p)) / 32768.0f;
+                if (st) tr = (float)tp_rdc(1, MR(p)) / 32768.0f;
             }
             else {
                 // off-speed: 4-point Hermite across the loop seam (neighbours wrap
@@ -1369,13 +1408,13 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
                 uint32_t i0 = p > ein ? p - 1 : (hi > ein ? hi - 1 : p);
                 uint32_t i2 = p + 1 < hi ? p + 1 : ein;
                 uint32_t i3 = i2 + 1 < hi ? i2 + 1 : ein;
-                float y0 = (float)tp_rd(i0), y1 = (float)tp_rd(p), y2 = (float)tp_rd(i2), y3 = (float)tp_rd(i3);
+                float y0 = (float)tp_rd(MR(i0)), y1 = (float)tp_rd(MR(p)), y2 = (float)tp_rd(MR(i2)), y3 = (float)tp_rd(MR(i3));
                 float c1 = 0.5f * (y2 - y0);
                 float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
                 float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
                 tl = (((c3 * fr + c2) * fr + c1) * fr + y1) / 32768.0f;
                 if (st) {
-                    y0 = (float)tp_rdc(1, i0); y1 = (float)tp_rdc(1, p); y2 = (float)tp_rdc(1, i2); y3 = (float)tp_rdc(1, i3);
+                    y0 = (float)tp_rdc(1, MR(i0)); y1 = (float)tp_rdc(1, MR(p)); y2 = (float)tp_rdc(1, MR(i2)); y3 = (float)tp_rdc(1, MR(i3));
                     c1 = 0.5f * (y2 - y0);
                     c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
                     c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
@@ -1402,8 +1441,8 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             if (on_tape && !(tp.recording && tp.rec_src == TPS_INPUT) && s_xf_pos >= 0.0 && s_xf_pos < (double)tp.len) {
                 float x = (float)s_xf_n * (1.0f / TP_XF_N);
                 float g = x * x * (3.0f - 2.0f * x);              // 1 -> 0
-                src += ((float)tp_rd((uint32_t)s_xf_pos) / 32768.0f - src) * g;
-                if (st) srcr += ((float)tp_rdc(1, (uint32_t)s_xf_pos) / 32768.0f - srcr) * g;
+                src += ((float)tp_rd(MR((uint32_t)s_xf_pos)) / 32768.0f - src) * g;
+                if (st) srcr += ((float)tp_rdc(1, MR((uint32_t)s_xf_pos)) / 32768.0f - srcr) * g;
                 s_xf_pos += spd; s_xf_n--;
             } else s_xf_n = 0;
         }
@@ -1416,9 +1455,9 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
         }
         // a cut = the source changed, or the tape head jumped (seam, retrigger,
         // a take finalized back to its start)
-        uint8_t sid = (tp.recording && tp.rec_src == TPS_INPUT) ? 1 : on_tape ? 2
+        uint8_t sid = (tp.recording && tp.rec_src == TPS_INPUT) ? 1 : on_tape ? (rv ? 3 : 2)     // (a flip of direction is a cut too)
                     : (!tp.playing && tp.monitor) ? 1 : 0;
-        bool cut = sid != s_dk_id || (sid == 2 && (p < s_dk_lastp || p > s_dk_lastp + 5));
+        bool cut = sid != s_dk_id || (sid >= 2 && (p < s_dk_lastp || p > s_dk_lastp + 5));
         s_dk_id = sid; s_dk_lastp = p;
         // a MIX punch-in adds to the tape: the new part comes up from nothing
         // rather than from where the tape was
@@ -1485,7 +1524,7 @@ static void tape_process(int32_t out[MACHINE_BLOCK],
             if (!empty_rec) {
                 double end = (double)(eout < tp.len ? eout : tp.len);
                 if (tp.pos >= end) {
-                    if (tp.play_oneshot && !tp.recording) tp.playing = false;  // one-shot: stop at end
+                    if ((s_pm & 1) && !tp.recording) tp.playing = false;  // once: stop at the end
                     // off-speed, carry the overshoot across the seam (the loop
                     // keeps its exact length); straight playback lands on ein
                     double over = tp.pos - end;
@@ -2408,15 +2447,15 @@ const char *tape_mtx_labels[TPM_N] = {
     [TPM_LVL] = "Level", [TPM_CUT] = "Cutoff",
     [TPM_FX1A] = "FX1 (off)", [TPM_FX1B] = "FX1 (off)",
     [TPM_FX2A] = "FX2 (off)", [TPM_FX2B] = "FX2 (off)", [TPM_RVMX] = "Rev Mix",
-    [TPM_RES] = "Reso", [TPM_SPD] = "Speed", [TPM_LEN] = "Length" };
-_Static_assert(TPM_N == 13, "a new CV destination needs a label and a default here");
+    [TPM_RES] = "Reso", [TPM_SPD] = "Speed", [TPM_LEN] = "Length", [TPM_PMODE] = "Play Mode" };
+_Static_assert(TPM_N == 14, "a new CV destination needs a label and a default here");
 // the panel knobs as ABSOLUTE matrix entries (CV5..8 = 4..7), since 2026-12-16:
 // K5 tape speed, K6 window move (scrub), K7 loop length, K8 output filter
 // cutoff. Scrub and Length sit on the middle pair (Arlo). Reso is a Setup value
 // unless a jack is given to it. Drive stays Setup-only (Arlo 2026-07-25).
 const int8_t tape_mtx_defaults[TPM_N] = {
     [TPM_IN] = -1, [TPM_OUT] = -1, [TPM_LVL] = -1,
-    [TPM_FX1A] = -1, [TPM_FX1B] = -1, [TPM_FX2A] = -1, [TPM_FX2B] = -1, [TPM_RVMX] = -1, [TPM_RES] = -1,
+    [TPM_FX1A] = -1, [TPM_FX1B] = -1, [TPM_FX2A] = -1, [TPM_FX2B] = -1, [TPM_RVMX] = -1, [TPM_RES] = -1, [TPM_PMODE] = -1,
     [TPM_SPD] = 4, [TPM_WIN] = 5, [TPM_LEN] = 6, [TPM_CUT] = 7 };          // K5, K6, K7, K8
 
 void tape_mtx_refresh_labels(void)
@@ -2522,6 +2561,7 @@ static cJSON *tape_preset_save(void)
     cJSON_AddBoolToObject(o, "mon", tp.monitor);
     cJSON_AddNumberToObject(o, "fxr2", tp.fx_route);  // FX route
     cJSON_AddBoolToObject(o, "osht", tp.play_oneshot);
+    cJSON_AddBoolToObject(o, "prv", tp.play_rev);
     cJSON_AddNumberToObject(o, "ptm", tp.play_trig);
     cJSON_AddStringToObject(o, "lbid", tp.lb_id);
     cJSON_AddNumberToObject(o, "lbf", tp.lb_bf);
@@ -2565,8 +2605,9 @@ static void tape_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "fxr2")) && cJSON_IsNumber(j))
         tp.fx_route = (j->valueint >= 0 && j->valueint < TPFX_N) ? j->valueint : TPFX_PRE;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "osht")) && cJSON_IsBool(j))   tp.play_oneshot = cJSON_IsTrue(j);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "prv")) && cJSON_IsBool(j))    tp.play_rev = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "ptm")) && cJSON_IsNumber(j) && j->valueint >= 0 && j->valueint < TPT_N) tp.play_trig = (int8_t)j->valueint;
-    if (tp.play_oneshot) tp.play_trig = TPT_RETRIG;   // one row now: one-shot = every press plays it once from the start
+    // (once no longer forces TR1 to restart: Play Mode is its own row since 12-23; old one-shot states were saved with restart)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "lbid")) && cJSON_IsString(j)) strlcpy(tp.lb_id, j->valuestring, sizeof(tp.lb_id));
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "lbf")) && cJSON_IsNumber(j)) tp.lb_bf = (j->valuedouble >= 2000.0 && j->valuedouble <= 2000000.0) ? (float)j->valuedouble : 0.0f;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "setbeats")) && cJSON_IsNumber(j)) tape_set_loop_beats(j->valueint);   // remote: the tape is n beats

@@ -60,7 +60,7 @@ static int  s_cur_slot = 0;           // FX slot the sub-page edits (shared with
 static int  s_setup_return = -1;      // Setup row (TR_*) to restore on return from a sub-page
 // THE SETUP ROWS, in the order they are shown; tape_rows[] below is indexed by
 // these, so a row is added, moved or removed in ONE place.
-enum { TR_TR1 = 0, TR_FEEL, TR_LOCK,                                  // playing
+enum { TR_TR1 = 0, TR_PMODE, TR_FEEL, TR_LOCK,                                  // playing
        TR_CLKSRC, TR_BPM, TR_LBEATS, TR_TEMPO,                        // clock and grid
        TR_FX1, TR_FX2, TR_FX3, TR_RESO, TR_DRIVE, TR_LEVEL,           // sound (FX1..FX3 stay together: TR_FX1 + slot)
        TR_RSRC, TR_MON, TR_SCOPE, TR_LVIEW, TR_RMODE, TR_RDEST, TR_OVR, TR_KEEP,          // recording
@@ -578,7 +578,7 @@ static void draw_playhead(void)
     int y0 = w_y(), h = w_h();
     int ph = -1;
     if (scope_up()) return;                     // the strip is the input scope: no head, and no columns to restore
-    if ((tp.len || tp.recording) && tp.rec_dest == TPD_TAPE) ph = frame_x((uint32_t)tp.pos);
+    if ((tp.len || tp.recording) && tp.rec_dest == TPD_TAPE) ph = frame_x(tape_head_frame());
     if (ph == s_last_ph && !tp.recording) return;
     if (s_last_ph >= 0 && s_last_ph != ph) wave_col(s_last_ph);
     if (ph >= 0) TFT_drawLine(ph, y0, ph, y0 + h - 1, tp.recording ? REC_COL : PH_COL);
@@ -777,6 +777,7 @@ static bool sp_knob(int src, char *lab, char *val, size_t n)
             else           snprintf(val, n, "%.2fs", (double)((float)ein / TP_RATE));
             break;
         }
+        case TPM_PMODE: snprintf(lab, n, "MODE"); snprintf(val, n, "%s", tape_pmode_name[tape_pmode_eff()]); break;
         case TPM_LEN:
             snprintf(lab, n, "LENGTH");
             if (!tp.len) break;
@@ -817,7 +818,7 @@ static void draw_panel(bool force)
     else if (tp.play_cue)  { a = "WAIT"; b = "DUB"; col[0] = 3; }
     else if (tp.playing)   { a = "STOP"; col[0] = 4; b = tp.ovr_mix ? "DUB +" : "DUB"; col[1] = 2; }
     else                   { a = tp.len ? "PLAY" : "-"; b = "REC"; col[0] = tp.len ? 1 : 0; col[1] = 2; }
-    if (!tp.recording && tp.len && tp.play_trig == TPT_RETRIG) a = tp.play_oneshot ? "ONCE" : "RETRIG";
+    if (!tp.recording && tp.len && tp.play_trig == TPT_RETRIG) a = (tape_pmode_eff() & 1) ? "ONCE" : "RETRIG";
     if (!tp.recording && tp.len && tp.play_trig == TPT_GATE)   a = "GATE";
     if (col[0] == 4 && strcmp(a, "STOP")) col[0] = 1;     // (only the word STOP is blue)
     snprintf(t[0], 14, "%s", a); snprintf(t[1], 14, "%s", b);
@@ -1199,8 +1200,9 @@ static int tape_main_handler(int it_id, int event, void *ev_data)
 static int s_wipe_ask = -1;
 
 static const char *const tp_feel_name[TPL_N] = { "slide", "repeat", "hop" };
-static const char *const tp_tr1_name[4] = { "start/stop", "restart", "hold", "one-shot" };
-static int tp_tr1_now(void) { return tp.play_oneshot ? 3 : tp.play_trig; }
+// (the old fourth value, "one-shot", was "restart" + once: once is the Play Mode row now, and works with all three)
+static const char *const tp_tr1_name[3] = { "start/stop", "restart", "hold" };
+static int tp_tr1_now(void) { return tp.play_trig < 3 ? tp.play_trig : 0; }
 static const char *stopped_or(const char *s) { return (!tp.playing && !tp.recording) ? s : "stop first"; }
 
 // a row's value string / its adjust / its action. ADJ and ACT withdraw a
@@ -1214,9 +1216,14 @@ static const char *stopped_or(const char *s) { return (!tp.playing && !tp.record
                   static int x_##name##_do(void)
 
 VAL(tr1)   { snprintf(v, n, "%s", tp_tr1_name[tp_tr1_now()]); }
-ADJ(tr1)   { int m = (tp_tr1_now() + (dir > 0 ? 1 : 3)) % 4;
-             tp.play_oneshot = (m == 3);                  // one-shot: every press plays it once from the start
-             tp.play_trig = (int8_t)(m == 3 ? TPT_RETRIG : m); }
+ADJ(tr1)   { tp.play_trig = (int8_t)((tp_tr1_now() + (dir > 0 ? 1 : 2)) % 3); }
+// PLAY MODE: what happens at the end of the window, and which way it is read. (TR1's "one-shot" is still there:
+// it is "restart" with this row on once, as it always was underneath.) Shows the mode in force in brackets when a
+// CV has moved it off the row's own value.
+VAL(pmode) { const int b = (tp.play_rev ? 2 : 0) + (tp.play_oneshot ? 1 : 0), e = tape_pmode_eff();
+             if (e != b) snprintf(v, n, "%s (%s)", tape_pmode_name[b], tape_pmode_name[e]); else snprintf(v, n, "%s", tape_pmode_name[b]); }
+ADJ(pmode) { const int m = (((tp.play_rev ? 2 : 0) + (tp.play_oneshot ? 1 : 0)) + (dir > 0 ? 1 : 3)) % 4;
+             tp.play_oneshot = (m & 1) != 0; tp.play_rev = (m & 2) != 0; }
 VAL(feel)  { snprintf(v, n, "%s", tp_feel_name[tp.feel]); }
 ADJ(feel)  { tape_set_feel((tp.feel + (dir > 0 ? 1 : TPL_N - 1)) % TPL_N); }
 VAL(lock)  { snprintf(v, n, "%s", tp.sync ? "on" : "off"); }
@@ -1298,6 +1305,7 @@ static uint16_t tape_rows_state(void) { return tp.ovr_mix ? TS_MIX : 0; }
 #define T_ACT(lab, nm) { lab, NULL, PT_ACTION, .render = v_##nm, .action = x_##nm }
 static const pt_row_t tape_rows[TR_N] = {
     [TR_TR1]    = T_TOG("TR1 Mode", tr1),          // start/stop / restart / hold / one-shot
+    [TR_PMODE]  = T_TOG("Play Mode", pmode),       // loop / once / rev loop / rev once (also a CV Matrix destination)
     [TR_FEEL]   = T_TOG("Loop Feel", feel),        // slide / repeat / hop: how scrub and Length behave on a take with a grid
     [TR_LOCK]   = T_TOG("Clock Lock", lock),       // a take follows the clock by speed, and a fresh take ends on a bar
     [TR_CLKSRC] = T_TOG("Clock In", clksrc),
