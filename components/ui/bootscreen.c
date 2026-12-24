@@ -1,4 +1,4 @@
-// Verbose boot screen for a card without bootlogo.bmp: the name in the big
+// The boot page (since 12-23 always, the card's bootlogo.bmp no longer replaces it): the name in the big
 // font, then boot-log lines in the fixed 8x12 font, left-aligned like a BIOS,
 // and a quip at the bottom. The display fonts stop at ASCII, so the umlaut is
 // two squares drawn over the A.
@@ -74,6 +74,9 @@ static void hero_draw(const char *t, int x, int y, int k, int mark, int *ax)
     }
 }
 
+static int s_next_y = -1;      // where the next log line goes (bootscreen_more)
+void ui_wave_draw(int x0, int y0);
+
 void bootscreen_draw(const char *version, const char *const *lines, int n){
     TFT_fillScreen(TFT_BLACK);
     _bg = TFT_BLACK;
@@ -94,9 +97,13 @@ void bootscreen_draw(const char *version, const char *const *lines, int n){
         TFT_fillRect(cx + d / 2 + 1,     top - d - 3, d, d, _fg);
     }
 
+    // the wave from the front panel, under the name
+    y += fh + 8;
+    ui_wave_draw((_width - 88) / 2, y);
+    y += 33 + 8;
+
     // the log: version tag (the first word of version.txt), then the caller's lines
     TFT_setFont(SMALL_FONT, NULL);
-    y += fh + 10;
     char tag[48];
     snprintf(tag, sizeof tag, "%s", version ? version : "");
     char *sp = strchr(tag, ' ');
@@ -106,6 +113,7 @@ void bootscreen_draw(const char *version, const char *const *lines, int n){
     _fg = TFT_LIGHTGREY;
     for (int i = 0; i < n && y < _height - 3 * ROW; i++, y += ROW)
         cj(lines[i], y, 0);
+    s_next_y = y;
 
     // the quip, with the cursor a verbose boot leaves blinking
     _fg = (color_t){40, 210, 100};                  // the UI's own green: pure 0,255,0 reads as yellow on this panel (Arlo 12-23)
@@ -113,4 +121,18 @@ void bootscreen_draw(const char *version, const char *const *lines, int n){
     cj("wrover, wanderer, nomad, vagabond,", y, 0); y += ROW;
     {   const int xe = cj("call me what you will", y, 10);
         TFT_fillRect(xe + 3, y + 2, 7, ROW - 3, _fg); }
+}
+
+// more log lines under the ones already there (the card's, once it is mounted)
+void bootscreen_more(const char *const *lines, int n)
+{
+    if (s_next_y < 0) return;
+    int y = s_next_y;
+    _bg = TFT_BLACK; font_transparent = 0;
+    TFT_setFont(SMALL_FONT, NULL);
+    _fg = TFT_LIGHTGREY;
+    for (int i = 0; i < n && y < _height - 3 * ROW; i++, y += ROW)
+        cj(lines[i], y, 0);
+    s_next_y = y;
+    TFT_setFont(DEFAULT_FONT, NULL);
 }

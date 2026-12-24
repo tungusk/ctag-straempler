@@ -236,12 +236,10 @@ static const uint8_t WAITMARK[WAITMARK_H][WAITMARK_W / 8] = {
     { 0x00, 0x00, 0x00, 0x0f, 0xf8, 0x00, 0x1f, 0xf0, 0x00, 0x00, 0x00 },
     { 0x00, 0x00, 0x00, 0x03, 0xe0, 0x00, 0x07, 0xc0, 0x00, 0x00, 0x00 },
 };
-void ui_wait_mark(void)
+// the wave alone, its top left at x0,y0 (the boot page draws it under the name)
+void ui_wave_draw(int x0, int y0)
 {
-    TFT_resetclipwin();
-    TFT_fillScreen(TFT_BLACK);
     const color_t c = {255, 0, 0};                                       // (235,40,40 at first: Arlo, more saturated)
-    const int x0 = (_width - WAITMARK_W) / 2, y0 = (_height - WAITMARK_H) / 2;
     for (int y = 0; y < WAITMARK_H; y++) {
         int run = -1;                                                    // start of the run of set pixels being collected
         for (int x = 0; x <= WAITMARK_W; x++) {
@@ -250,6 +248,29 @@ void ui_wait_mark(void)
             else if (!on && run >= 0) { TFT_fillRect(x0 + run, y0 + y, x - run, 1, c); run = -1; }
         }
     }
+}
+void ui_wait_mark(void)
+{
+    TFT_resetclipwin();
+    TFT_fillScreen(TFT_BLACK);
+    ui_wave_draw((_width - WAITMARK_W) / 2, (_height - WAITMARK_H) / 2);
+}
+
+// THE BOOT PAGE, IN TWO STEPS (12-23, Arlo: "can't we do it all in firmware font and have it appear right away"):
+// the name, the wave, the version and the two lines that need no card are drawn the moment the panel wakes;
+// the card and host lines are added once the card is mounted. The card's bootlogo.bmp no longer replaces it.
+static void boot_page_early(void)
+{
+    esp_chip_info_t ci; esp_chip_info(&ci);
+    char l0[44], l1[44];
+    snprintf(l0, sizeof l0, "esp32-wrover rev %d, %d cores, %d MHz",
+             ci.revision, ci.cores, CONFIG_ESP32_DEFAULT_CPU_FREQ_MHZ);
+    snprintf(l1, sizeof l1, "psram %u KB, internal %u KB free",
+             (unsigned)(heap_caps_get_total_size(MALLOC_CAP_SPIRAM) / 1024),
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
+    const char *lines[] = { l0, l1 };
+    TFT_resetclipwin();
+    bootscreen_draw(STRAMPLER_FW_VERSION, lines, 2);
 }
 
 static void displayWake(void){
@@ -297,7 +318,7 @@ static void displayWake(void){
     TFT_display_init();
     printf("OK\r\n");
     TFT_setRotation(LANDSCAPE_FLIP);       // (configDisplay sets it again with the rest; the hourglass needs it now)
-    ui_wait_mark();
+    boot_page_early();
     s_disp_spi_early = spi;
 }
 
@@ -332,24 +353,14 @@ void configDisplay(){
     TFT_resetclipwin();
     _fg = TFT_CYAN;
     //TFT_print("Freesound Sampler", CENTER, CENTER); 
-    struct stat st = {0};
-    if (stat("/sdcard/bootlogo.bmp", &st) != -1) {
-        TFT_bmp_image(CENTER, CENTER, 0, "/sdcard/bootlogo.bmp", NULL, 0);
-    } else {
-        // no logo on the card (or no card): the verbose boot screen
-        esp_chip_info_t ci; esp_chip_info(&ci);
-        char l0[44], l1[44], l2[48], l3[44], card[16], host[32];
-        snprintf(l0, sizeof l0, "esp32-wrover rev %d, %d cores, %d MHz",
-                 ci.revision, ci.cores, CONFIG_ESP32_DEFAULT_CPU_FREQ_MHZ);
-        snprintf(l1, sizeof l1, "psram %u KB, internal %u KB free",
-                 (unsigned)(heap_caps_get_total_size(MALLOC_CAP_SPIRAM) / 1024),
-                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
-        if (sdStorageInfo(card, sizeof card)) snprintf(l2, sizeof l2, "card: %s, no bootlogo.bmp", card);
+    {   // the boot page is up since the panel woke (boot_page_early): the two lines the card answers
+        char l2[48], l3[44], card[16], host[32];
+        if (sdStorageInfo(card, sizeof card)) snprintf(l2, sizeof l2, "card: %s", card);
         else                                  snprintf(l2, sizeof l2, "card: none");
         if (!configGetStringSetting("hostname", host, sizeof host) || !host[0]) strcpy(host, "ctag-modular");
         snprintf(l3, sizeof l3, "host: %s.local", host);
-        const char *lines[] = { l0, l1, l2, l3 };
-        bootscreen_draw(STRAMPLER_FW_VERSION, lines, 4);
+        const char *lines[] = { l2, l3 };
+        bootscreen_more(lines, 2);
     }
     // No hold of its own any more (it was 3 s at power-on, 0.2 s after a flash): the boot screen now stays up
     // through the rest of start-up, until the machine's page is drawn (menu.c s_boot_hold), which is seconds.

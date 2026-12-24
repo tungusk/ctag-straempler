@@ -1071,7 +1071,7 @@ body.nosbar .sbar{display:none}
     <div class="kv" style="margin-top:4px">CTAG Str&#228;mpler &#8212; upstream by Robert Manzke (CC BY-NC-SA 4.0); v09-machines fork by Arlo + Claude</div>
   </div>
   <div id="setform" style="display:none">
-    <b class="sub" id="blogo_hdr" data-t="BOOT LOGO" style="cursor:pointer;user-select:none;display:block;margin-top:10px" onclick="foldToggle('blogo')"><span id="blogo_arw">&#9656; </span>BOOT LOGO</b>
+    <b class="sub" id="blogo_hdr" data-t="BOOT LOGO" style="cursor:pointer;user-select:none;display:none;margin-top:10px" onclick="foldToggle('blogo')"><span id="blogo_arw">&#9656; </span>BOOT LOGO</b>
     <div id="blogo_body" style="display:none">
       <div class="dz" id="bldz" onclick="document.getElementById('blf').click()">
         <b>DROP OR TAP</b>
@@ -2790,7 +2790,7 @@ function rpSetCard(inner,asTable){
   var aslot=document.getElementById('aboutslot');
   if(aslot&&abt)aslot.appendChild(abt);                          // under the screen that toggles it
   if(slot&&form){slot.appendChild(form);form.style.display='';}  // MOVE, never re-template
-  foldInit('about');foldInit('blogo');
+  foldInit('about');   // (BOOT LOGO is hidden since 12-23: the card's picture no longer replaces the boot page)
   webDraw();
   foldAll();                     // the matrix / FX cards were just rebuilt
   return '';                     // #rparams is only an error slot now
