@@ -80,7 +80,7 @@ void bootscreen_draw(const char *version, const char *const *lines, int n){
     font_transparent = 0;
 
     // the name, twice the font's size if that fits the screen, centred, with its two dots over the A
-    _fg = (color_t){255, 0, 0};                     // saturated red, as the wait mark before it (cyan until 12-23; Arlo)
+    _fg = (color_t){16, 150, 72};                   // a deeper green than the UI's (cyan until 12-23, red for an hour; Arlo)
     const char *name = "STRAMPLER";
     int k = 2;
     if (hero_width(name, k) > _width - 8) k = 1;        // (bold, it is 312 of the 320: 4 a side)
