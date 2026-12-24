@@ -36,6 +36,7 @@ typedef struct {
     char err[56];                  // last error (shown in state + UI)
     volatile uint32_t reconnects;  // auto-reconnects this session
     int  sel;                      // on-device station selector position
+    volatile uint8_t req_play, req_rec;   uint8_t done_play, done_rec;   // TR1 / TR2 edges counted by the audio task, served on the UI task
 } radio_state_t;
 
 extern radio_state_t rd;

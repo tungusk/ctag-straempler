@@ -494,7 +494,11 @@ static void radio_process(int32_t out[MACHINE_BLOCK],
                           const int32_t in[MACHINE_BLOCK],
                           const machine_io_t *io)
 {
-    (void)in; (void)io;
+    (void)in;
+    // TR1 = play/stop, TR2 = record (a bounce to the card). Both open files or tasks, so the edge is only
+    // counted here; radio_serve_trigs does the work on the UI task.
+    if (io->trig_rising & 1) rd.req_play++;
+    if (io->trig_rising & 2) rd.req_rec++;
     int frames = MACHINE_BLOCK / 2;
     if (rd.state != RADIO_PLAYING || !rd.ring) {
         memset(out, 0, MACHINE_BLOCK * sizeof(int32_t));   // silence unless playing
