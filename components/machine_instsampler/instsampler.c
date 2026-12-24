@@ -1116,6 +1116,23 @@ static void keys_preset_load(const cJSON *node)
 // (usr/synth since 12-23, when this machine took the name Synth: the old Synth machine's patches are there and load)
 static const preset_store_t KS_PS = { "/sdcard/usr/synth", "PAT_" };
 
+// ---- BUILT-IN PATCHES (12-23, Arlo: a couple of simple presets using the synth voices) ----------------------
+// They live in the firmware, so they are there on a blank card; the patch list shows them after the saved ones.
+// Each is the same JSON a saved patch holds, but only the SOUND: no knob routing and no sample, and the two FX
+// slots and the reverb are switched off. K5-K8 pick a value up again when they are moved.
+static const struct { const char *name, *json; } KS_BUILTIN[] = {
+    { "BASS", "{\"fold\":0,\"wpos\":0,\"gld\":0,\"lvl\":0.8,\"lfx\":0,\"lfw\":0,\"lfr\":5,\"lfd\":0,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":0,\"fmr\":2,\"fmi\":2,\"shape\":0.0,\"res\":0.3,\"src\":1,\"cut\":380,\"e2c\":0.55,\"atk\":0.002,\"dec\":0.25,\"sus\":0.7,\"rel\":0.12,\"at2\":0.001,\"de2\":0.2,\"su2\":0.0,\"re2\":0.1}" },
+    { "ACID", "{\"fold\":0,\"wpos\":0,\"gld\":0.05,\"lvl\":0.8,\"lfx\":0,\"lfw\":0,\"lfr\":5,\"lfd\":0,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":0,\"fmr\":2,\"fmi\":2,\"shape\":0.0,\"res\":0.82,\"src\":1,\"cut\":240,\"e2c\":0.85,\"atk\":0.002,\"dec\":0.2,\"sus\":0.8,\"rel\":0.06,\"at2\":0.001,\"de2\":0.13,\"su2\":0.0,\"re2\":0.08}" },
+    { "SQ LEAD", "{\"fold\":0,\"wpos\":0,\"gld\":0.04,\"lvl\":0.8,\"lfx\":2,\"lfw\":0,\"lfr\":5.5,\"lfd\":0.08,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":0,\"fmr\":2,\"fmi\":2,\"shape\":1.0,\"res\":0.25,\"src\":1,\"cut\":1900,\"e2c\":0.3,\"atk\":0.005,\"dec\":0.3,\"sus\":0.8,\"rel\":0.2,\"at2\":0.005,\"de2\":0.4,\"su2\":0.5,\"re2\":0.2}" },
+    { "PLUCK", "{\"fold\":0,\"wpos\":0,\"gld\":0,\"lvl\":0.8,\"lfx\":0,\"lfw\":0,\"lfr\":5,\"lfd\":0,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":0,\"fmr\":2,\"fmi\":2,\"shape\":0.5,\"res\":0.35,\"src\":1,\"cut\":300,\"e2c\":1.0,\"atk\":0.001,\"dec\":0.35,\"sus\":0.0,\"rel\":0.25,\"at2\":0.001,\"de2\":0.09,\"su2\":0.0,\"re2\":0.09}" },
+    { "PAD", "{\"fold\":0,\"wpos\":0,\"gld\":0,\"lvl\":0.8,\"lfx\":1,\"lfw\":0,\"lfr\":0.3,\"lfd\":0.3,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":0,\"fmr\":2,\"fmi\":2,\"shape\":0.2,\"res\":0.2,\"src\":1,\"cut\":800,\"e2c\":0.4,\"atk\":0.6,\"dec\":0.8,\"sus\":0.8,\"rel\":1.4,\"at2\":1.2,\"de2\":1.0,\"su2\":0.6,\"re2\":1.4}" },
+    { "E PIANO", "{\"fold\":0,\"wpos\":0,\"gld\":0,\"lvl\":0.8,\"lfx\":0,\"lfw\":0,\"lfr\":5,\"lfd\":0,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":0,\"fmr\":1.0,\"fmi\":2.5,\"shape\":0,\"res\":0.05,\"src\":2,\"cut\":6000,\"e2c\":0.0,\"atk\":0.002,\"dec\":1.4,\"sus\":0.0,\"rel\":0.35,\"at2\":0.002,\"de2\":1.4,\"su2\":0.0,\"re2\":0.35}" },
+    { "BELL", "{\"fold\":0,\"wpos\":0,\"gld\":0,\"lvl\":0.8,\"lfx\":0,\"lfw\":0,\"lfr\":5,\"lfd\":0,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":0,\"fmr\":3.5,\"fmi\":5.0,\"shape\":0,\"res\":0.05,\"src\":2,\"cut\":6000,\"e2c\":0.0,\"atk\":0.001,\"dec\":2.0,\"sus\":0.0,\"rel\":1.5,\"at2\":0.001,\"de2\":2.0,\"su2\":0.0,\"re2\":1.5}" },
+    { "FM BASS", "{\"fold\":0,\"wpos\":0,\"gld\":0,\"lvl\":0.8,\"lfx\":0,\"lfw\":0,\"lfr\":5,\"lfd\":0,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":0,\"fmr\":1.0,\"fmi\":6.0,\"shape\":0,\"res\":0.15,\"src\":2,\"cut\":2500,\"e2c\":0.3,\"atk\":0.001,\"dec\":0.3,\"sus\":0.3,\"rel\":0.1,\"at2\":0.001,\"de2\":0.15,\"su2\":0.0,\"re2\":0.1}" },
+    { "ZAP", "{\"fold\":0,\"wpos\":0,\"gld\":0,\"lvl\":0.8,\"lfx\":0,\"lfw\":0,\"lfr\":5,\"lfd\":0,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":1,\"fmr\":2,\"fmi\":2,\"shape\":1.0,\"res\":0.2,\"src\":1,\"cut\":3000,\"e2c\":0.8,\"atk\":0.001,\"dec\":0.28,\"sus\":0.0,\"rel\":0.1,\"at2\":0.001,\"de2\":0.07,\"su2\":0.0,\"re2\":0.07}" },
+};
+#define KS_NBUILTIN ((int)(sizeof(KS_BUILTIN) / sizeof(KS_BUILTIN[0])))
+
 int keys_patch_save(char *id_out, size_t n)
 {
     char id[12] = "";
@@ -1127,7 +1144,10 @@ int keys_patch_save(char *id_out, size_t n)
 
 int keys_patch_load(const char *id)
 {
-    cJSON *root = preset_store_load(&KS_PS, id);
+    cJSON *root = NULL;
+    for (int b = 0; b < KS_NBUILTIN && !root; b++)
+        if (strcmp(id, KS_BUILTIN[b].name) == 0) root = cJSON_Parse(KS_BUILTIN[b].json);
+    if (!root) root = preset_store_load(&KS_PS, id);
     if (!root) return -1;
     keys_preset_load(root);
     cJSON_Delete(root);
@@ -1137,7 +1157,10 @@ int keys_patch_load(const char *id)
 
 int keys_patch_list(char ids[][12], int max)
 {
-    return preset_store_list(&KS_PS, ids, max);
+    int n = preset_store_list(&KS_PS, ids, max);
+    if (n < 0) n = 0;
+    for (int b = 0; b < KS_NBUILTIN && n < max; b++) strlcpy(ids[n++], KS_BUILTIN[b].name, 12);   // the built-in ones, after the saved
+    return n;
 }
 
 extern const machine_ui_t keys_menu_ui;
