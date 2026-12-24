@@ -2674,6 +2674,19 @@ static esp_err_t presets_get_handler(httpd_req_t *req)
     return r;
 }
 
+// DELETE /presets?m=Drums|Synth&name= -- remove a saved kit / patch file from the card. For the FILES card when that
+// machine is NOT the one running (when it is, the page posts kitdel / patdel so the machine's title follows).
+static esp_err_t presets_delete_handler(httpd_req_t *req)
+{
+    char m[16] = "", name[16] = "";
+    get_query_param(req, "m", m, sizeof(m));
+    if (!get_query_param(req, "name", name, sizeof(name))) return send_json(req, "{\"error\":\"no name\"}");
+    const preset_store_t ps = { strcmp(m, "Drums") == 0 ? "/sdcard/usr/kits" : strcmp(m, "Synth") == 0 ? "/sdcard/usr/synth" : NULL, "" };
+    if (!ps.dir) return send_json(req, "{\"error\":\"no such store\"}");
+    const int r = preset_store_delete(&ps, name);       // (checks the name: letters, digits, space . _ - only, so no path can ride in)
+    return send_json(req, r == 0 ? "{\"ok\":true}" : r == -2 ? "{\"error\":\"bad name\"}" : "{\"error\":\"no such file\"}");
+}
+
 static esp_err_t bcast_state_handler(httpd_req_t *req)
 {
     char buf[140];
@@ -3092,6 +3105,7 @@ static httpd_uri_t uris[] = {
     { .uri = "/remote/machine",.method = HTTP_POST, .handler = remote_machine_handler },
     { .uri = "/remote/params", .method = HTTP_GET,  .handler = remote_params_get_handler },
     { .uri = "/presets",       .method = HTTP_GET,  .handler = presets_get_handler },
+    { .uri = "/presets",       .method = HTTP_DELETE, .handler = presets_delete_handler },
     { .uri = "/remote/params", .method = HTTP_POST, .handler = remote_params_post_handler },
 };
 #define N_URIS (sizeof(uris)/sizeof(uris[0]))

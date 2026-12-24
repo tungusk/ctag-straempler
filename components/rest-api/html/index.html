@@ -939,6 +939,8 @@ body.nosbar .sbar{display:none}
     <div class="tabs">
       <div class="tab on" id="ft0" onclick="filesTab(0)">Samples</div>
       <div class="tab" id="ft1" onclick="filesTab(1)">Modules</div>
+      <div class="tab" id="ft2" onclick="filesTab(2)">Kits</div>
+      <div class="tab" id="ft3" onclick="filesTab(3)">Patches</div>
     </div>
     <!-- and which folder, below it with a little air -->
     <div class="tabs" id="fdirrow" style="margin:10px 0 8px">
@@ -966,6 +968,9 @@ body.nosbar .sbar{display:none}
     <!-- the modules table shares the SAME capped scroller. Outside it, the
          scroller sat empty at its min-height (120 px of nothing) while the
          modules list hung below it unscrolled (Arlo 2026-09-11). -->
+    <!-- saved Drums kits / Synth patches (12-23): files on the card like the rest, so they are listed here.
+         Naming one (Save as) stays on the MACHINE card: it saves what that machine is doing now. -->
+    <table id="ptab" style="display:none"><thead><tr><th>Name</th><th></th><th></th></tr></thead><tbody id="ptb"></tbody></table>
     <table id="mtab" style="display:none">
       <thead><tr><th>Name</th><th>Size</th><th></th></tr></thead>
       <tbody id="modtb"></tbody>
@@ -1131,15 +1136,17 @@ function tab(n){
 }
 
 // Files-page sub-tabs: 0 = Samples (usr/*.RAW), 1 = Modules (usr/TRACKER)
+var filesTabN=0;
 function filesTab(n){
-  document.getElementById('ft0').className='tab'+(n===0?' on':'');
-  document.getElementById('ft1').className='tab'+(n===1?' on':'');
+  filesTabN=n;
+  for(var i=0;i<4;i++)document.getElementById('ft'+i).className='tab'+(n===i?' on':'');
   document.getElementById('ftab').style.display=n===0?'':'none';
   document.getElementById('mtab').style.display=n===1?'':'none';
+  document.getElementById('ptab').style.display=n>=2?'':'none';
   // the folder chips only mean something for samples — hide the ROW, not just
   // the chips: emptied, it still held its own 10px/8px margins as a gap
   var fr=document.getElementById('fdirrow'); if(fr)fr.style.display=n===0?'':'none';
-  n===0?loadFiles():loadMods();
+  n===0?loadFiles():n===1?loadMods():psList();
 }
 
 // folder chips narrow the samples view (mirrors the on-device folder screen)
@@ -2793,27 +2800,40 @@ function rpSetCard(inner,asTable){
 // Read once when the machine's settings load and after each action: no timer.
 function psKind(){return curMach==='Drums'?{k:'kit',w:'KIT',cur:'kit'}:curMach==='Synth'?{k:'pat',w:'PATCH',cur:'pat'}:null;}
 var psArm=null,psArmT=0;
-function psLoad(){
+var PSK=[null,null,{m:'Drums',k:'kit',cur:'kit',w:'kit'},{m:'Synth',k:'pat',cur:'pat',w:'patch'}];
+function psLoad(){   // the MACHINE card's line: what is loaded, and a name to save it under
   var el=document.getElementById('pscard'),K=psKind();if(!el)return;
+  if(filesTabN>=2)psList();
   if(!K){el.style.display='none';el.innerHTML='';return;}
-  fetch('/presets?m='+encodeURIComponent(curMach)).then(function(r){return r.json();}).then(function(d){
-    var cur=(rpData&&rpData[K.cur])||'',h='<div class="row tight" style="align-items:center;gap:6px;flex-wrap:wrap">'
-      +'<b class="sub" style="margin:0">'+K.w+'</b><span style="color:#ddd">'+(cur?esc(cur):'<span style="color:#888">unsaved</span>')+'</span>'
-      +'<span style="flex:1"></span><input id="psname" maxlength="11" size="11" placeholder="name" style="width:9em" onkeydown="if(event.key===\'Enter\')psSave()">'
-      +'<button class="btn" onclick="psSave()">Save as</button></div><div id="psmsg" class="msg" style="display:none"></div>';
-    var ns=d.names||[];
-    if(ns.length){
-      h+='<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px">';
-      ns.forEach(function(n){
-        var on=(n===cur);
-        h+='<span style="display:inline-flex;border:1px solid '+(on?'#3c6':'#444')+';border-radius:3px;overflow:hidden">'
-          +'<button class="btn" style="border:0;border-radius:0;margin:0'+(on?';color:#6e9':'')+'" title="load" onclick="psDo(\'load\',\''+esc(n)+'\')">'+esc(n)+'</button>'
-          +'<button class="btn" style="border:0;border-left:1px solid #444;border-radius:0;margin:0;color:#c66" title="delete (click twice)" onclick="psDel(this,\''+esc(n)+'\')">&times;</button></span>';
-      });
-      h+='</div>';
-    }
-    el.innerHTML=h;el.style.display='';if(typeof balanceSoon==='function')balanceSoon();
-  }).catch(function(){});
+  var cur=(rpData&&rpData[K.cur])||'';
+  el.innerHTML='<div class="row tight" style="align-items:center;gap:6px;flex-wrap:wrap">'
+    +'<b class="sub" style="margin:0">'+K.w+'</b><span style="color:#ddd">'+(cur?esc(cur):'<span style="color:#888">unsaved</span>')+'</span>'
+    +'<span style="flex:1"></span><input id="psname" maxlength="11" size="11" placeholder="name" style="width:9em" onkeydown="if(event.key===\'Enter\')psSave()">'
+    +'<button class="btn" onclick="psSave()">Save as</button></div><div id="psmsg" class="msg" style="display:none"></div>';
+  el.style.display='';if(typeof balanceSoon==='function')balanceSoon();
+}
+// the FILES card's Kits / Patches tab. The list is files on the card, so it shows whatever machine is running;
+// LOAD needs the machine itself (it is offered when that machine is up). Synth's built-in patches are not files:
+// the machine lists them, and they load but cannot be deleted.
+function psList(){
+  var T=PSK[filesTabN],tb=document.getElementById('ptb');if(!T||!tb)return;
+  var live=(curMach===T.m),cur=live&&rpData?(rpData[T.cur]||''):'';
+  var bi=(live&&T.m==='Synth')?fetch('/synth/builtin').then(function(r){return r.json();}).catch(function(){return {};}):Promise.resolve({});
+  Promise.all([fetch('/presets?m='+T.m).then(function(r){return r.json();}),bi]).then(function(rs){
+    if(PSK[filesTabN]!==T)return;
+    var ns=rs[0].names||[],up=ns.map(function(x){return x.toUpperCase();});
+    var bn=(rs[1].names||[]).filter(function(n){return up.indexOf(n.toUpperCase())<0;}),h='';
+    var row=function(n,file){
+      var on=(n===cur);
+      h+='<tr><td'+(on?' style="color:#6e9"':'')+'>'+esc(n)+'</td><td style="color:#888;font-size:11px">'+(on?'loaded':file?'':'built in')+'</td>'
+        +'<td style="white-space:nowrap;text-align:right">'+(live?'<button class="btn" onclick="psDo(\'load\',\''+esc(n)+'\')">load</button> ':'')
+        +(file?'<button class="btn del'+(psArm===n?' armed':'')+'" onclick="psDel(\''+esc(n)+'\')">&#10005;</button>':'')+'</td></tr>';
+    };
+    ns.forEach(function(n){row(n,true);});bn.forEach(function(n){row(n,false);});
+    if(!h)h='<tr><td colspan="3" style="color:#888">no saved '+T.w+(T.w==='patch'?'es':'s')+' yet &mdash; name one with Save as on the MACHINE card</td></tr>';
+    else if(!live)h+='<tr><td colspan="3" style="color:#888;font-size:11px">switch to '+T.m+' to load one</td></tr>';
+    tb.innerHTML=h;
+  }).catch(function(){tb.innerHTML='<tr><td colspan="3" class="er">Failed to load</td></tr>';});
 }
 function psSay(t,bad){var m=document.getElementById('psmsg');if(!m)return;m.style.display='';m.className='msg '+(bad?'er':'ok');m.textContent=t;}
 function psPost(body,done){
@@ -2827,11 +2847,15 @@ function psSave(){
   if(!/^[A-Za-z0-9_-][A-Za-z0-9._ -]{0,10}$/.test(n)){psSay('a name is 1-11 letters, digits, spaces, . _ or -',true);return;}
   var b={};b[K.k+'save']=n;psPost(b);
 }
-function psDo(what,n){var K=psKind();if(!K)return;var b={};b[K.k+what]=n;psPost(b);}
-function psDel(btn,n){   // a second click within 3 s deletes: no confirm() window
+function psDo(what,n){
+  var T=PSK[filesTabN];if(!T)return;
+  if(curMach===T.m){var b={};b[T.k+what]=n;psPost(b);return;}
+  if(what==='del')fetch('/presets?m='+T.m+'&name='+encodeURIComponent(n),{method:'DELETE'}).then(function(){psList();}).catch(function(){});
+}
+function psDel(n){   // a second click within 3 s deletes: no confirm() window (the sample list's idiom)
   if(psArm===n&&Date.now()-psArmT<3000){psArm=null;psDo('del',n);return;}
-  psArm=n;psArmT=Date.now();btn.textContent='delete?';
-  setTimeout(function(){if(psArm===n){psArm=null;btn.innerHTML='&times;';}},3000);
+  psArm=n;psArmT=Date.now();psList();
+  setTimeout(function(){if(psArm===n){psArm=null;psList();}},3000);
 }
 function rpLoad(retry){
   fetch('/remote/params').then(function(r){return r.json();}).then(function(d){

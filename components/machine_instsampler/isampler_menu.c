@@ -1409,7 +1409,11 @@ static int keys_main_event(int event, void *ev_data)
 static const char *const keys_main_items[] = { "Live", "Setup", "Matrix" };
 static const int keys_main_targets[] = { M_ISMP_LIVE, M_ISMP_SETUP, M_ISMP_MATRIX };
 
+#include "esp_http_server.h"
+extern const httpd_uri_t keys_web_uris[];
 const machine_ui_t keys_menu_ui = {
+    .web_uris = keys_web_uris,
+    .n_web_uris = 1,           // /synth/builtin (instsampler.c)
     .main_items = keys_main_items,
     .main_targets = keys_main_targets,
     .n_main = 3,

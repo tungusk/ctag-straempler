@@ -4,6 +4,7 @@
 // knobs with takeover, and an 8-destination CV matrix. process() reads PSRAM
 // only — no SD/heap/blocking (a loading gate keeps it silent during a swap).
 #include <string.h>
+#include "esp_http_server.h"
 #include <strings.h>
 #include <math.h>
 #include "esp_heap_caps.h"
@@ -1199,6 +1200,21 @@ int keys_patch_list(char ids[][12], int max)
     }
     return n;
 }
+
+// GET /synth/builtin -- the names of the built-in patches, for the web page's patch list (they are not files, so
+// GET /presets cannot see them). Served only while Synth is the machine. A constant table: nothing to lock.
+static esp_err_t keys_builtin_get(httpd_req_t *req)
+{
+    char out[KS_NBUILTIN * 16 + 24];
+    int o = sprintf(out, "{\"names\":[");
+    for (int b = 0; b < KS_NBUILTIN; b++) o += sprintf(out + o, "%s\"%s\"", b ? "," : "", KS_BUILTIN[b].name);
+    sprintf(out + o, "]}");
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, out);
+}
+const httpd_uri_t keys_web_uris[] = {
+    { .uri = "/synth/builtin", .method = HTTP_GET, .handler = keys_builtin_get },
+};
 
 extern const machine_ui_t keys_menu_ui;
 
