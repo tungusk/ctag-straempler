@@ -48,6 +48,17 @@ static void sc_send(int x, int y, int w, int h, color_t *buf, int vr)
     }
 }
 
+// THE SLICE BUFFER, allocated once and kept (1920 bytes, 12-24). Every transfer of either trace is drawn in it:
+// a block asked for on every call found no memory while a recording ran, and large transfers arrive a pixel
+// late far more often than small ones (scope_draw_stand has the numbers).
+#define SC_SLICE_PX 640
+static color_t *sc_slice(void)
+{
+    static color_t *s;
+    if (!s) s = heap_caps_malloc(SC_SLICE_PX * sizeof(color_t), MALLOC_CAP_DMA);
+    return s;
+}
+
 void scope_reset(scope_view_t *v)
 {
     v->r = 0; v->col = 0; v->pk = 0; v->fresh = true;
@@ -57,7 +68,7 @@ void scope_reset(scope_view_t *v)
 bool scope_draw(scope_view_t *v, const scope_tap_t *t, int x, int y, int w, int h, color_t fg, color_t dim)
 {
     const int cols = w / SCOPE_CW, cy = h / 2;
-    if (cols < SC_MAX + SC_GAP + 1 || h < 8) return true;
+    if (cols < SC_MAX + SC_GAP + 1 || h < 8 || h > 255) return true;
     if (v->fixed) v->gain = 1;
     if (v->fresh) {
         TFT_fillRect(x, y, w, h, (color_t){0, 0, 0});
@@ -72,11 +83,10 @@ bool scope_draw(scope_view_t *v, const scope_tap_t *t, int x, int y, int w, int 
     if (v->col + (int)n > cols) n = (uint32_t)(cols - v->col);          // up to the right edge now, the rest next tick
     const int bw = ((int)n + SC_GAP) * SCOPE_CW;
     const int wpx = (v->col * SCOPE_CW + bw > w) ? w - v->col * SCOPE_CW : bw; // the gap does not wrap: it is cut at the edge
-    color_t *buf = heap_caps_malloc((size_t)wpx * h * sizeof(color_t), MALLOC_CAP_DMA);
+    color_t *buf = sc_slice();
     if (!buf) return false;
     const color_t black = {0, 0, 0};
-    for (int i = 0; i < wpx * h; i++) buf[i] = black;
-    for (int c = 0; c < wpx; c++) buf[cy * wpx + c] = dim;
+    uint8_t c0[SC_MAX], c1[SC_MAX];
     for (uint32_t k = 0; k < n; k++) {
         const uint32_t i = (v->r + k) & (SCOPE_N - 1);
         int lo = t->mn[i], hi = t->mx[i];
@@ -86,11 +96,20 @@ bool scope_draw(scope_view_t *v, const scope_tap_t *t, int x, int y, int w, int 
         if (y0 < 0) y0 = 0;
         if (y1 > h - 1) y1 = h - 1;
         if (y1 < y0) y1 = y0;
-        for (int yy = y0; yy <= y1; yy++)
-            for (int p = 0; p < SCOPE_CW; p++) buf[yy * wpx + (int)k * SCOPE_CW + p] = fg;
+        c0[k] = (uint8_t)y0; c1[k] = (uint8_t)y1;
     }
-    sc_send(x + v->col * SCOPE_CW, y, wpx, h, buf, h / 2);
-    free(buf);
+    // in slices of a few rows (12-24, as the standing trace): the one with the centre line is read back on that
+    // line, which is never black; the others on their first row
+    const int rows = SC_SLICE_PX / wpx;
+    for (int r0 = 0; r0 < h; r0 += rows) {
+        const int m = h - r0 < rows ? h - r0 : rows;
+        for (int i = 0; i < wpx * m; i++) buf[i] = black;
+        if (cy >= r0 && cy < r0 + m) for (int c = 0; c < wpx; c++) buf[(cy - r0) * wpx + c] = dim;
+        for (uint32_t k = 0; k < n; k++)
+            for (int yy = c0[k] < r0 ? r0 : c0[k]; yy <= c1[k] && yy < r0 + m; yy++)
+                for (int p = 0; p < SCOPE_CW; p++) buf[(yy - r0) * wpx + (int)k * SCOPE_CW + p] = fg;
+        sc_send(x + v->col * SCOPE_CW, y + r0, wpx, m, buf, cy >= r0 && cy < r0 + m ? cy - r0 : 0);
+    }
     v->r += n; v->col += (int)n;
     if (v->col >= cols) {
         // a sweep is done: fit the height to what it saw (a step of two at a time, between x1 and x16)
@@ -104,7 +123,7 @@ bool scope_draw(scope_view_t *v, const scope_tap_t *t, int x, int y, int w, int 
 }
 
 #define ST_BAND 10         // snapshot points a transfer
-#define ST_ROWS 32         // rows a transfer at most (1920 bytes)
+#define ST_ROWS (SC_SLICE_PX / (ST_BAND * SCOPE_CW))      // rows a transfer at most: 32, 1920 bytes
 bool scope_draw_stand(scope_view_t *v, const scope_tap_t *t, int x, int y, int w, int h, color_t fg, color_t dim)
 {
     int pts = w / SCOPE_CW; if (pts > SCOPE_CAP) pts = SCOPE_CAP;
@@ -165,9 +184,7 @@ bool scope_draw_stand(scope_view_t *v, const scope_tap_t *t, int x, int y, int w
         // THE SLICE BUFFER IS ALLOCATED ONCE AND KEPT (1920 bytes, 12-24). A block asked for on every band found
         // no memory while a recording ran, and the plain rectangles drawn in its place left single pixels behind
         // (the same late-by-a-pixel transfers, with nothing reading them back).
-        static color_t *s_slice;
-        if (!s_slice) s_slice = heap_caps_malloc((size_t)bw * ST_ROWS * sizeof(color_t), MALLOC_CAP_DMA);
-        color_t *buf = s_slice;
+        color_t *buf = sc_slice();                                          // (bw * ST_ROWS is its size)
         if (b / ST_BAND == heal && buf) { y0 = 0; y1 = h - 1; }
         else if (same) continue;
         if (buf) {
