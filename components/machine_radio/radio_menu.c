@@ -64,7 +64,7 @@ static void btn_line(bool force)
 {
     const bool run = (rd.state == RADIO_PLAYING || rd.state == RADIO_BUFFERING), rec = audio_bounce_active();
     const btnline_t l = { .a = run ? "STOP" : "PLAY", .b = "REC", .r = "",
-                          .ca = BTNLINE_PLAY, .cb = rec ? BTNLINE_REC : BTNLINE_PLAIN, .cr = BTNLINE_PLAIN, .badge_b = rec };
+                          .ca = BTNLINE_PLAY, .cb = BTNLINE_REC, .cr = BTNLINE_PLAIN, .badge_b = rec };
     btnline_draw(_height - 22, _height, &l, force);
 }
 
