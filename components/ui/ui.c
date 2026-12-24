@@ -2,6 +2,7 @@
 #include "bootscreen.h"
 #include "soc/soc.h"
 #include "soc/rtc_cntl_reg.h"
+#include "esp32/rom/rtc.h"
 #include <math.h>
 #include "storage.h"
 #include "esp_system.h"
@@ -320,10 +321,13 @@ static void displayWake(void){
         extern bool tft_fast_init;
         tft_fast_init = (REG_READ(RTC_CNTL_STORE0_REG) == 0x57A7E001u);
         REG_WRITE(RTC_CNTL_STORE0_REG, 0);
-        printf("SPI: panel %s\r\n", tft_fast_init ? "already awake (bootloader)" : "cold, full init");
+        extern bool tft_cold_boot;
+        tft_cold_boot = (rtc_get_reset_reason(0) == POWERON_RESET);
+        const bool told = tft_fast_init;
+        printf("SPI: display init...\r\n");
+        TFT_display_init();
+        printf("SPI: panel %s\r\n", tft_fast_init ? "was awake, not reset" : told ? "did not confirm it was awake, full init" : "full init");
     }
-    printf("SPI: display init...\r\n");
-    TFT_display_init();
     printf("OK\r\n");
     TFT_setRotation(LANDSCAPE_FLIP);       // (configDisplay sets it again with the rest; the hourglass needs it now)
     // ---- Detect maximum read speed ---- (before the page: its test line is painted over)

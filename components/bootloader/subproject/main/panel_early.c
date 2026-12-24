@@ -4,9 +4,9 @@
 // within the first half second, by bit-banging the SPI pins: the bootloader has no SPI driver, and all of it is
 // plain GPIO writes and ROM delays.
 //
-//   panel_early_a()  first thing, before bootloader_init: pins, software reset, sleep out (the panel's own
-//                    wake-up time then runs while the bootloader does its init)
-//   panel_early_b()  after bootloader_init (the CPU is at 80 MHz by then): the registers, a black fill, display on
+//   panel_early_a()  first thing, before bootloader_init: the magic and the pins, nothing sent
+//   panel_early_b()  after bootloader_init (the CPU is at 80 MHz by then): 120 ms for the panel's power-on, reset,
+//                    sleep out, the registers, a black fill, display on
 //
 // Only after a POWER-ON reset. On any other reset the panel is still showing what the application left (the red
 // wave of a restart) and is not touched. Either way RTC_CNTL_STORE0 is set to PANEL_MAGIC, which tells the
@@ -66,16 +66,20 @@ void panel_early_a(void)
     }
     HI(P_CS); LO(P_SCK); LO(P_MOSI); HI(P_DC);
     REG_WRITE(GPIO_ENABLE_W1TS_REG, (1u << P_CS) | (1u << P_SCK) | (1u << P_MOSI) | (1u << P_DC));
-    esp_rom_delay_us(10000);                  // the panel's own power-on reset
-    cmd(0x01, 0, 0);                          // software reset
-    esp_rom_delay_us(6000);                   // (5 ms before the next command)
-    cmd(0x11, 0, 0);                          // sleep out; its 120 ms pass during bootloader_init and the fill
-    esp_rom_delay_us(6000);
+    // Nothing is SENT yet. The first version reset the panel here, 10 ms after power-on, and on a real power-on
+    // (not a reset with the supply already up) the panel was not ready: it stayed white, and the application,
+    // told it was awake, never reset it. The panel gets its full 120 ms first (panel_early_b), and the
+    // application now reads the panel's state back before it believes the magic (tftspi.c TFT_display_init).
 }
 
 void panel_early_b(void)
 {
     if (!cold()) return;
+    esp_rom_delay_us(120000);                 // the panel's own power-on time, counted from here to be sure
+    cmd(0x01, 0, 0);                          // software reset
+    esp_rom_delay_us(10000);                  // (5 ms before the next command)
+    cmd(0x11, 0, 0);                          // sleep out; its 120 ms pass during the fill
+    esp_rom_delay_us(10000);
     // the application's own register list (tftspi.h ILI9341_init), so the black is the black it will show
     static const uint8_t init[] = {
         0xCB, 5, 0x39, 0x2C, 0x00, 0x34, 0x02,
@@ -105,5 +109,6 @@ void panel_early_b(void)
     HI(P_DC); LO(P_MOSI);
     for (uint32_t i = 0; i < 240u * 320u * 16u; i++) { HI(P_SCK); HI(P_SCK); LO(P_SCK); }
     HI(P_CS);
+    esp_rom_delay_us(20000);
     cmd(0x29, 0, 0);                          // display on: black
 }
