@@ -240,7 +240,7 @@ void ui_wait_mark(void)
 {
     TFT_resetclipwin();
     TFT_fillScreen(TFT_BLACK);
-    const color_t c = {235, 40, 40};
+    const color_t c = {255, 0, 0};                                       // (235,40,40 at first: Arlo, more saturated)
     const int x0 = (_width - WAITMARK_W) / 2, y0 = (_height - WAITMARK_H) / 2;
     for (int y = 0; y < WAITMARK_H; y++) {
         int run = -1;                                                    // start of the run of set pixels being collected
