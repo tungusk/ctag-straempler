@@ -35,17 +35,21 @@ static uint8_t s_flash_col[DR_PADS];
 
 // the selected pad lives in dr.sel_pad: the Live encoder picks it, CV6/CV7
 // perform it (the engine reads it), and the Pads editor + browser act on it
+static char s_kit_saved[12];            // the id Save Kit just wrote (its Setup row shows it)
+static bool s_kit_from_live;            // the kit list was opened from the title: it returns to Live
 static int s_load_ret = M_DRUM_PADS;   // page the sample browser returns to
 static int s_layer = 0;                // Pads page + browser: which layer they edit
 
 
 // ---- Live page: pad grid ----------------------------------------------------
 static bool s_lit[DR_PADS][DR_LAYERS];
+static bool s_sel_title;               // the encoder is on the KIT TITLE (press: the kit list), not on a pad or the box
+#define DR_BAR_H 34                    // the top bar: machine name small over the kit name, the filter box in its middle
 
 static void pad_cell_rect(int i, int *x, int *y, int *w, int *h){
     int cols = 2, rows = 2;               // 2x2, always
     int fh = TFT_getfontheight();
-    int gx = 6, gy = fh + 14;
+    int gx = 6, gy = DR_BAR_H; (void)fh;     // (fh + 14 until 12-23: the bar grew a second row for the kit name)
     int gw = _width - 12, gh = _height - gy - 2;       // (to the screen's end since 12-23: no hint line under the pads)
     *w = gw / cols - 4;
     *h = gh / rows - 4;
@@ -231,7 +235,7 @@ static void draw_pad_cell(int i, bool lit){
     // sel_pad KEEPS pointing at its pad while the encoder is on the filter box (so
     // the knobs know where to return) — so "selected" is sel_pad AND not-the-box,
     // or the pad stays outlined and two things look selected at once
-    bool sel = (i == dr.sel_pad) && !dr.sel_filter;
+    bool sel = (i == dr.sel_pad) && !dr.sel_filter && !s_sel_title;
     // wet pads wear an accent-tinted border while an FX slot is actually
     // live — the at-a-glance "which pads are in the chain" marker
     bool wet = p->fx_on && (dr.fx_slot[0] != FXK_OFF || dr.fx_slot[1] != FXK_OFF);
@@ -367,7 +371,7 @@ static void draw_filter_box(void){
     bool sel = dr.sel_filter;
     int fh = TFT_getfontheight();
     int bh = fh + 8, bw = FBOX_W;
-    int bx = _width / 2 - bw / 2, by = 2;   // dead centre of the menu bar: it sits
+    int bx = _width / 2 - bw / 2, by = (DR_BAR_H - bh) / 2;   // dead centre of the menu bar: it sits
                                             // between pads 1 and 2 in the ring too
     _bg = dr.flt_on ? PAD_IDLE : SCREEN_BG;   // filled = engaged (a pad's grammar)
     TFT_fillRect(bx, by, bw, bh, _bg);
@@ -408,11 +412,25 @@ static void filter_box_tick(void){
         draw_filter_box();
 }
 
+// THE TITLE (12-23): machine name small, the KIT big under it, as Synth's patch. It is an encoder stop.
+static unsigned s_kit_shown;
+static unsigned kit_hash(void){ unsigned h = 5381; for (const char *c = dr.kit; *c; c++) h = h * 33u + (uint8_t)*c; return h; }
+static void draw_title(void){
+    const int w = _width / 2 - FBOX_W / 2 - 2;          // up to the filter box
+    _bg = SCREEN_BG; TFT_fillRect(0, 0, w, DR_BAR_H, SCREEN_BG);
+    TFT_setFont(DEF_SMALL_FONT, NULL);
+    _fg = (color_t){150, 155, 172}; TFT_print("Drums", 6, 4);
+    TFT_setFont(DEJAVU18_FONT, NULL);
+    _fg = s_sel_title ? (color_t){160, 240, 255} : dr.kit[0] ? TFT_WHITE : (color_t){120, 124, 138};
+    TFT_print(dr.kit[0] ? dr.kit : "unsaved", 6, 14);
+    TFT_setFont(DEFAULT_FONT, NULL);
+    s_kit_shown = kit_hash();
+}
+
 static void live_full_redraw(void){
     TFT_resetclipwin();
     TFT_fillScreen(SCREEN_BG);
-    _bg = SCREEN_BG; _fg = TFT_WHITE;
-    TFT_print("Drums", 6, 4);
+    draw_title();
     for (int i = 0; i < DR_PADS; i++) draw_pad_cell(i, dr.pad[i].playing);
     s_fbox_mode = -1;                      // force the box to paint
     draw_filter_box();
@@ -450,7 +468,7 @@ static const int8_t RING[][2] = {
 // drawn in the middle of the menu bar, between pads 1 and 2, and the encoder passes
 // through it there rather than tacking it on after the last pad (Arlo).
 // slot = {pad, layer}; pad == -1 is the filter box.
-static int8_t s_slot[DR_PADS * DR_LAYERS + 1][2];
+static int8_t s_slot[DR_PADS * DR_LAYERS + 2][2];      // (+ the filter box, + the title: pad -2, last, so one step back from pad 1)
 static int s_nslot;
 
 static void build_ring(void){
@@ -466,6 +484,7 @@ static void build_ring(void){
         s_slot[s_nslot][1] = (int8_t)ly;
         s_nslot++;
     }
+    s_slot[s_nslot][0] = -2; s_slot[s_nslot][1] = 0; s_nslot++;      // the title
 }
 
 static int live_slot_of(int pad, int layer){
@@ -475,7 +494,7 @@ static int live_slot_of(int pad, int layer){
 }
 
 static int live_filter_slot(void){
-    for (int k = 0; k < s_nslot; k++) if (s_slot[k][0] < 0) return k;
+    for (int k = 0; k < s_nslot; k++) if (s_slot[k][0] == -1) return k;
     return -1;
 }
 
@@ -483,12 +502,21 @@ static void live_select(int dir){
     build_ring();                              // layering can change between turns
     if (s_nslot == 0) return;
     if (dr.sel_pad >= DR_PADS) dr.sel_pad = 0;
-    int prev = dr.sel_filter ? live_filter_slot() : live_slot_of(dr.sel_pad, s_layer);
+    int prev = s_sel_title ? s_nslot - 1 : dr.sel_filter ? live_filter_slot() : live_slot_of(dr.sel_pad, s_layer);
     if (prev < 0) prev = 0;
     int cur = (prev + dir + s_nslot) % s_nslot;
     if (cur == prev) return;
     int prev_pad = dr.sel_pad;
-    bool was_box = dr.sel_filter;
+    bool was_box = dr.sel_filter || s_sel_title;
+    const bool title_was = s_sel_title;
+    s_sel_title = (s_slot[cur][0] == -2);
+    if (s_sel_title){                          // the title: the pad and the box both let go (the knobs stay with the pad)
+        dr.sel_filter = false;
+        draw_pad_cell(prev_pad, dr.pad[prev_pad].playing);
+        draw_filter_box(); draw_title();
+        return;
+    }
+    if (title_was) draw_title();
     if (s_slot[cur][0] < 0){                   // landed on the filter box
         dr.sel_filter = true;   // the filter has its own knobs now — selecting the
                                 // box no longer changes what any knob means, so
@@ -526,6 +554,7 @@ static int drum_live_handler(int it_id, int event, void *ev_data){
         case EV_ENTERED_MENU:
             if (dr.sel_pad >= DR_PADS) dr.sel_pad = 0;
             if (!dr.flt_box) dr.sel_filter = false;
+            build_ring();
             live_full_redraw();
             pad_sig_snap();
             break;
@@ -565,10 +594,12 @@ static int drum_live_handler(int it_id, int event, void *ev_data){
             }
             wave_progress_tick();
             filter_box_tick();
+            if (kit_hash() != s_kit_shown) draw_title();        // a kit was saved or loaded behind the page
             break;
         case EV_FWD: live_select(+1); break;
         case EV_BWD: live_select(-1); break;
         case EV_SHORT_PRESS:
+            if (s_sel_title){ s_kit_from_live = true; return M_DRUM_KIT; }
             if (dr.sel_filter){                     // the box: click = engage/bypass
                 dr.flt_on = !dr.flt_on;
                 draw_filter_box();
@@ -932,7 +963,7 @@ static int drum_load_handler(int it_id, int event, void *ev_data){
 // the encoder walks straight past. The visible list (and thus the framework's
 // items/n) is rebuilt whenever the trigger mode changes; s_rows[] maps a visible
 // index back to its R_* id for the render/adjust/action callbacks.
-enum { R_PADEDIT = 0, R_TRIG, R_SENS, R_SEL1, R_SEL2, R_VEL,
+enum { R_PADEDIT = 0, R_SAVEKIT, R_LOADKIT, R_TRIG, R_SENS, R_SEL1, R_SEL2, R_VEL,
        R_KNOB, R_FILTER, R_MATRIX, R_FX1, R_FX2, R_FX3, R_RVTAP, R_COUNT };
 
 // the full kind table: Pad Setup + the three FX slots open pages (ACTION), the
@@ -943,6 +974,8 @@ enum { R_PADEDIT = 0, R_TRIG, R_SENS, R_SEL1, R_SEL2, R_VEL,
 // architecture, not a rack parameter. Per-pad sends live on the Pads page.
 static const setup_item_t dr_all_items[R_COUNT] = {
     [R_PADEDIT] = {"Pad Setup",  ST_ACTION},
+    [R_SAVEKIT] = {"Save Kit",   ST_ACTION},
+    [R_LOADKIT] = {"Load Kit",   ST_ACTION},
     [R_TRIG]    = {"Trigger",    ST_TOGGLE},
     [R_SENS]    = {"Sensi",      ST_TOGGLE},
     [R_SEL1]    = {"Sel CV TR1", ST_RANGE},
@@ -983,6 +1016,8 @@ static void sel_src_str(int src, char *v, size_t n){
 static void setup_value_str(int id, char *v, size_t n){
     switch(id){
         case R_PADEDIT: v[0] = 0; break;      // a page link: no value to show
+        case R_SAVEKIT: snprintf(v, n, "%s", s_kit_saved); break;      // the id it was just saved as
+        case R_LOADKIT: snprintf(v, n, "%s >", dr.kit[0] ? dr.kit : ""); break;
         case R_TRIG: snprintf(v, n, "%s", dr.cv_select ? "CV-select" : "Direct"); break;
         case R_SENS: snprintf(v, n, "%s", dr.sens == 0 ? "Low" : (dr.sens == 2 ? "High" : "Med")); break;
         case R_SEL1: sel_src_str(dr.sel_src[0], v, n); break;
@@ -1044,6 +1079,11 @@ static int s_setup_return = -1;  // Setup row to restore on return from the sub-
 static int dr_setup_action(int i){
     int id = s_rows[i];
     if (id == R_PADEDIT) return M_DRUM_PADS;   // per-pad editor
+    if (id == R_SAVEKIT){                      // mint + write, stay on Setup (the row shows the id)
+        if (drum_kit_save(s_kit_saved, sizeof(s_kit_saved)) != 0) snprintf(s_kit_saved, sizeof(s_kit_saved), "err");
+        return 0;
+    }
+    if (id == R_LOADKIT){ s_setup_return = i; s_kit_from_live = false; return M_DRUM_KIT; }
     if (id == R_MATRIX)  return M_DRUM_MATRIX; // the assignable CV matrix
     if (id == R_FX1){ s_setup_return = i; s_cur_slot = 0; return M_DRUM_FX; }
     if (id == R_FX2){ s_setup_return = i; s_cur_slot = 1; return M_DRUM_FX; }
@@ -1122,6 +1162,57 @@ static int drum_fx_handler(int it_id, int event, void *ev_data){
 }
 
 // ---- registration ---------------------------------------------------------
+// ---- Load Kit: the list of usr/kits/KIT_NNN.jsn, newest first (Synth's patch list, for kits) ----
+#define DR_KIT_MAX 64
+static char s_kits[DR_KIT_MAX][12];
+static int  s_nkit, s_kit_sel;
+static void kit_redraw(void){
+    TFT_resetclipwin();
+    _bg = TFT_BLACK; TFT_fillScreen(TFT_BLACK);
+    int fh = TFT_getfontheight();
+    _fg = TFT_WHITE; TFT_print("Load Kit", 6, 4);
+    if (s_nkit == 0){
+        _fg = (color_t){150, 150, 160};
+        TFT_print("(no saved kits)", 8, fh + 20);
+        TFT_print("Setup > Save Kit makes one", 8, fh + 20 + fh + 6);
+    } else {
+        int row_h = fh + 5, y0 = fh + 14;
+        int vis = (_height - fh - 6 - y0) / row_h; if (vis < 1) vis = 1;
+        int top = s_kit_sel >= vis ? s_kit_sel - vis + 1 : 0;
+        for (int r = 0; r < vis && top + r < s_nkit; r++){
+            int i = top + r, y = y0 + r * row_h;
+            _bg = (i == s_kit_sel) ? (color_t){10, 18, 56} : TFT_BLACK;
+            _fg = (i == s_kit_sel) ? TFT_CYAN : TFT_WHITE;
+            TFT_fillRect(0, y - 2, _width, fh + 4, _bg);
+            TFT_print(s_kits[i], 8, y);
+        }
+    }
+    _bg = TFT_BLACK; _fg = (color_t){90, 90, 90};
+    TFT_setFont(DEF_SMALL_FONT, NULL);
+    TFT_print("turn: pick   press: load   hold: back", 8, _height - TFT_getfontheight() - 1);
+    TFT_setFont(DEFAULT_FONT, NULL);
+}
+static int drum_kit_handler(int it_id, int event, void *ev_data){
+    (void)it_id; (void)ev_data;
+    const int back = s_kit_from_live ? M_DRUM_LIVE : M_DRUM_SETUP;
+    switch (event){
+        case EV_ENTERED_MENU:
+            s_nkit = drum_kit_list(s_kits, DR_KIT_MAX);
+            s_kit_sel = 0;
+            for (int i = 0; i < s_nkit; i++) if (strcmp(s_kits[i], dr.kit) == 0) s_kit_sel = i;   // open on the current one
+            kit_redraw();
+            break;
+        case EV_FWD: if (s_nkit){ s_kit_sel = (s_kit_sel + 1) % s_nkit; kit_redraw(); } break;
+        case EV_BWD: if (s_nkit){ s_kit_sel = (s_kit_sel + s_nkit - 1) % s_nkit; kit_redraw(); } break;
+        case EV_SHORT_PRESS:
+            if (s_nkit) drum_kit_load(s_kits[s_kit_sel]);
+            return back;
+        case EV_LONG_PRESS: return back;
+        default: break;
+    }
+    return 0;
+}
+
 static void drum_register_pages(void *menusys){
     menusys_t *_ms = (menusys_t *)menusys;
     menusys_new_item(_ms, M_DRUM_LIVE);  menusys_item_set_default_cb(_ms, M_DRUM_LIVE, drum_live_handler);
@@ -1131,6 +1222,7 @@ static void drum_register_pages(void *menusys){
     menusys_item_set_default_cb(_ms, M_DRUM_MATRIX, drum_matrix_handler);
     menusys_new_item(_ms, M_DRUM_SETUP); menusys_item_set_default_cb(_ms, M_DRUM_SETUP, drum_setup_handler);
     menusys_new_item(_ms, M_DRUM_FX);    menusys_item_set_default_cb(_ms, M_DRUM_FX, drum_fx_handler);
+    menusys_new_item(_ms, M_DRUM_KIT);   menusys_item_set_default_cb(_ms, M_DRUM_KIT, drum_kit_handler);
 }
 
 static int drum_main_event(int event, void *ev_data){

@@ -11,6 +11,7 @@
 #include "cvsmooth.h"
 #include "audio.h"
 #include "sample_ram.h"
+#include "preset_store.h"
 #include "drum_priv.h"
 
 dr_state_t dr;
@@ -749,6 +750,7 @@ static cJSON *drum_preset_save(void)
     cvmtx_save(&dr.mtx, o);           // "mxs"/"mxa"/"mxm"// positions (knob pickup
                                                       // holds them until moved)
     cJSON_AddNumberToObject(o, "sens", dr.sens);
+    cJSON_AddStringToObject(o, "kit", dr.kit);
     cJSON_AddNumberToObject(o, "sel0", dr.sel_src[0]);
     cJSON_AddNumberToObject(o, "sel1", dr.sel_src[1]);
     cJSON *pads = cJSON_AddArrayToObject(o, "pad");
@@ -783,6 +785,7 @@ static void drum_preset_load(const cJSON *node)
 {
     if (!node) return;
     cJSON *j;
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "kit")) && cJSON_IsString(j)) strlcpy(dr.kit, j->valuestring, sizeof(dr.kit));
     // "pads" (4-vs-8) is gone; an old preset carrying it is simply ignored
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "cvsel"))) dr.cv_select = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "vel")))   dr.velocity = cJSON_IsTrue(j);
@@ -946,6 +949,27 @@ static int dr_inputs(machine_input_t *o, int max)
     // pad level / decay and the master filter are CV MATRIX rows now
     return n;
 }
+
+// ---- kit files: usr/kits/KIT_NNN.jsn (the shared preset_store, as Synth's patches) ----
+static const preset_store_t DR_PS = { "/sdcard/usr/kits", "KIT_" };
+int drum_kit_save(char *id_out, size_t n)
+{
+    char id[12] = "";
+    const int r = preset_store_save(&DR_PS, drum_preset_save(), id, sizeof(id));
+    if (r == 0) strlcpy(dr.kit, id, sizeof(dr.kit));
+    if (id_out && n) strlcpy(id_out, id, n);
+    return r;
+}
+int drum_kit_load(const char *id)
+{
+    cJSON *root = preset_store_load(&DR_PS, id);
+    if (!root) return -1;
+    drum_preset_load(root);
+    cJSON_Delete(root);
+    strlcpy(dr.kit, id, sizeof(dr.kit));        // (the file holds the name it had BEFORE that save)
+    return 0;
+}
+int drum_kit_list(char ids[][12], int max) { const int n = preset_store_list(&DR_PS, ids, max); return n < 0 ? 0 : n; }
 
 const machine_t machine_drumsampler = {
     .name = "Drums",

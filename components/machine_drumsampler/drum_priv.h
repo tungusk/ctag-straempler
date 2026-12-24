@@ -198,6 +198,7 @@ extern const char *const dr_mtx_labels[DRM_N];
 typedef struct {
     dr_pad_t pad[DR_PADS];
     volatile int sel_pad;         // pad the encoder/CV6/CV7 are aimed at
+    char kit[12];                 // the KIT this state was saved as or loaded from ("" = unsaved); shown as the page's title
     volatile bool sel_filter;     // ...unless the encoder is on the FILTER box.
                                   // A separate flag, NOT a sel_pad sentinel:
                                   // dr.pad[dr.sel_pad] is indexed all over, and
@@ -261,5 +262,9 @@ extern fxrack_t dr_rk;            // pointer-view over dr's FX instances (drum.c
 // UI-side helpers (drum.c); do SD I/O — call from the UI task only
 int  drum_load_layer(int pad, int ly, const char *name);
 void drum_clear_layer(int pad, int ly);
+// KIT FILES (12-23): the whole machine state (pads and their samples, routing, FX) as usr/kits/KIT_NNN.jsn
+int  drum_kit_save(char *id_out, size_t n);
+int  drum_kit_load(const char *id);
+int  drum_kit_list(char ids[][12], int max);
 int  drum_load_pad(int pad, const char *name);   // = layer A
 void drum_clear_pad(int pad);

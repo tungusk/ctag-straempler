@@ -75,10 +75,10 @@ static void note_name_midi(int midi, char *buf, size_t n)
 }
 
 // ---- Live geometry ---------------------------------------------------------
-static int L_wy(void) { return 38; }       // under the two-row header (small line + the 24 px patch name)
+static int L_wy(void) { return 41; }       // under the two-row header (small line + the 24 px patch name)
 #define L_WX 8
 #define L_WW (_width - 16)
-#define L_WH   68      // (46 until 12-23: the hint line's rows)
+#define L_WH   65      // (46 until 12-23: the hint line's rows)
 
 static int loop_x(uint32_t frame)
 {
@@ -171,7 +171,7 @@ static void draw_note(void)
 static void draw_tag(bool clear)
 {
     _bg = TFT_BLACK;
-    if (clear) CLEAR_RECT(46, 0, _width - NOTE_FIELD_W - 46, 11);     // the small top row only: the patch name is under it
+    if (clear) CLEAR_RECT(46, 0, _width - NOTE_FIELD_W - 46, 14);     // the small top row only: the patch name is under it
     int hf = klive_focus(0);   // Sample element focus highlights the file name
     _fg = hf == 2 ? (color_t){130, 255, 150} : hf == 1 ? (color_t){210, 190, 120} : (color_t){130, 130, 140};
     TFT_setFont(DEF_SMALL_FONT, NULL);
@@ -209,7 +209,7 @@ static void draw_tag(bool clear)
         else snprintf(tag, sizeof(tag), "%s", inst.source == SRC_FM ? "FM" : "VA");
         _fg = hf == 2 ? (color_t){130, 255, 150} : hf == 1 ? (color_t){210, 190, 120} : (color_t){130, 130, 140};
     }
-    TFT_print(tag, 46, 2);
+    TFT_print(tag, 46, 5);
     TFT_setFont(DEFAULT_FONT, NULL);
 }
 
@@ -218,12 +218,12 @@ static unsigned patch_hash(void) { unsigned h = 2166136261u; for (const char *q 
 static void draw_header(void)
 {
     // Two rows since 12-23, as on Synth and Tape: machine and sample small on top, the PATCH big under it.
-    _bg = TFT_BLACK; CLEAR_RECT(0, 0, _width - NOTE_FIELD_W, 37);
+    _bg = TFT_BLACK; CLEAR_RECT(0, 0, _width - NOTE_FIELD_W, 40);
     TFT_setFont(DEF_SMALL_FONT, NULL);
-    _fg = (color_t){150, 155, 172}; TFT_print("Synth", 6, 2);
+    _fg = (color_t){150, 155, 172}; TFT_print("Synth", 6, 5);
     TFT_setFont(DEJAVU24_FONT, NULL);          // (18 px until 12-23: Arlo, a little bigger; Tape's title size)
     _fg = s_live_sel == kl_title() ? (color_t){160, 240, 255} : inst.patch[0] ? TFT_WHITE : (color_t){120, 124, 138};
-    TFT_print(inst.patch[0] ? inst.patch : "unsaved", 6, 12);
+    TFT_print(inst.patch[0] ? inst.patch : "unsaved", 6, 15);
     TFT_setFont(DEFAULT_FONT, NULL);
     s_patch_shown = patch_hash();
     draw_tag(false);

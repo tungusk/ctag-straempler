@@ -40,6 +40,7 @@ typedef enum{
     M_DRUM_MATRIX,
     M_DRUM_SETUP,
     M_DRUM_FX,
+    M_DRUM_KIT,          // the kit list (12-23)
     M_FS_LIVE,
     M_FS_ENTRY,        // Freesound: encoder text entry for a new query
     M_FS_RESULTS,      // Freesound: the search result list
