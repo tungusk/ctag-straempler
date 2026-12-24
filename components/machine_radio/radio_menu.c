@@ -121,7 +121,7 @@ static void info_block(void)
     else if (rd.state == RADIO_PLAYING) snprintf(t, sizeof(t), "%d kbps  %d Hz", rd.bitrate, rd.samprate);
     else if (rd.state == RADIO_BUFFERING) snprintf(t, sizeof(t), "buffering  %d%%",
              (int)((uint64_t)(rd.wpos - rd.rpos) * 100 / RADIO_LOW_WATER));
-    else                              snprintf(t, sizeof(t), "press to play");
+    else                              t[0] = 0;                          // (stopped: nothing; PLAY on the button line says it)
 
     if (strcmp(s, s_info_s) == 0 && strcmp(t, s_info_t) == 0) return;   // unchanged -> no repaint
     strlcpy(s_info_s, s, sizeof(s_info_s));

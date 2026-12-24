@@ -3036,7 +3036,7 @@ function rdState(){
         var on=(i===d.sel);
         h+='<tr><td style="cursor:pointer'+(on?(act?';color:#3d6':';color:#48f'):'')+'" onclick="rdPlayStation('+i+')">'+esc(s.name||s)+'</td>'
           +'<td style="color:#888;font-size:11px">'+(on&&act?'playing':on?'selected':'')+'</td>'
-          +'<td style="white-space:nowrap;text-align:right"><button class="btn" onclick="rdPlayStation('+i+')">play</button>'
+          +'<td style="white-space:nowrap;text-align:right"><button class="btn" style="color:#3d6;border-color:#3d6" onclick="rdPlayStation('+i+')">play</button>'
           +(s.saved?' <button class="btn del'+(rdArm===i?' armed':'')+'" onclick="rdDelStation('+i+')">&#10005;</button>':'')+'</td></tr>';
       });
       box.innerHTML=h;
