@@ -118,7 +118,7 @@ static void live_full_redraw(void)
     info_block();
     _fg = (color_t){90, 90, 90};
     TFT_setFont(DEF_SMALL_FONT, NULL);
-    TFT_print("turn:station  press:play/stop  hold:setup", 6, _height - TFT_getfontheight() - 1);
+    TFT_print("turn:station  press:play/stop  hold:machines", 6, _height - TFT_getfontheight() - 1);
     TFT_setFont(DEFAULT_FONT, NULL);
 }
 
@@ -152,7 +152,7 @@ static int radio_live_handler(int it_id, int event, void *ev_data)
             else radio_play_station(rd.sel);
             state_block(); info_block();
             break;
-        case EV_LONG_PRESS: return M_RADIO_SETUP;
+        case EV_LONG_PRESS: return M_MORE;   // (12-23, Arlo) straight to the machine list; the stream plays on until another is picked
         default: break;
     }
     return 0;
