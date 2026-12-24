@@ -31,7 +31,8 @@ extern const machine_t machine_stub;   // main/machine_stub.c
 
 const machine_t *const machine_registry[] = {
     &machine_sampler3,       // "Sampler" — the deck-architecture rebuild
-    &machine_looper,
+    // Looper is HIDDEN (12-23, Arlo: "we can return to it later"). The component still compiles; to bring it
+    // back add `&machine_looper,` here.
     &machine_slicer,
     // Granular and Glitch left the roster 2026-12-23 (Arlo: Tape's work overlaps them; "keep them in the repo
     // but remove them from prod for now"). Their components still compile; to bring one back, add

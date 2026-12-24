@@ -21,7 +21,7 @@ ev() { curl -s -m 5 -X POST "http://$IP/remote/event?ev=$1" >/dev/null; }
 
 curl -s -m 5 "http://$IP/status" >/dev/null || { echo "device not answering"; exit 1; }
 
-for M in Sampler Looper Slicer Drums Deck DoubleDecker \
+for M in Sampler Slicer Drums Deck DoubleDecker \
          Tracker Freesound Synth Tape Editor; do
   echo "$M..."
   sw "$M"
