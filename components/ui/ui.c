@@ -1,5 +1,7 @@
 #include <stdio.h>
 #include "bootscreen.h"
+#include "soc/soc.h"
+#include "soc/rtc_cntl_reg.h"
 #include <math.h>
 #include "storage.h"
 #include "esp_system.h"
@@ -314,6 +316,12 @@ static void displayWake(void){
 	printf("SPI: attached display device, speed=%u\r\n", spi_lobo_get_speed(spi));
     printf("SPI: bus uses native pins: %s\r\n", spi_lobo_uses_native_pins(spi) ? "true" : "false");
     
+    {   // set by our bootloader (components/bootloader panel_early.c): the panel is awake, do not reset it
+        extern bool tft_fast_init;
+        tft_fast_init = (REG_READ(RTC_CNTL_STORE0_REG) == 0x57A7E001u);
+        REG_WRITE(RTC_CNTL_STORE0_REG, 0);
+        printf("SPI: panel %s\r\n", tft_fast_init ? "already awake (bootloader)" : "cold, full init");
+    }
     printf("SPI: display init...\r\n");
     TFT_display_init();
     printf("OK\r\n");

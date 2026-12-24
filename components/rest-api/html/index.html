@@ -527,13 +527,14 @@ body.nosbar .sbar{display:none}
 .ren{cursor:pointer;border-bottom:1px dotted #555}
 /* a long name is cut with an ellipsis so the row's buttons (load, download, delete) stay inside the card; the full name is the hover */
 #ftab canvas.wf{width:64px}
+#ftab td:not(.nm){white-space:nowrap;width:1px;padding-left:3px;padding-right:3px}   /* every column but the name is only as wide as what is in it: they close up to the right */
 #ftab tr.gone td:not(:last-child){text-decoration:line-through;opacity:.45}
 /* the row's own controls, slim (12-23): bare glyphs for download and delete, the folder as plain text you can pick from */
 .ico{display:inline-block;min-width:22px;text-align:center;background:none;border:0;padding:2px 3px;cursor:pointer;color:#9ab;font-size:13px;font-family:monospace;text-decoration:none;border-radius:2px}
 .ico:hover{color:#fff}
-.ico.del{color:#f66;margin-left:14px}   /* well clear of download: a slip must not delete */
+.ico.del{color:#f66;margin-left:7px}   /* well clear of download: a slip must not delete */
 .ico.del.armed{background:#f22;color:#000}
-#ftab select.fdir{-webkit-appearance:none;appearance:none;border:0;background:transparent;color:#888;font-size:10px;padding:0 2px;width:auto;cursor:pointer;font-family:monospace}
+#ftab select.fdir{text-align:right;text-align-last:right;-webkit-appearance:none;appearance:none;border:0;background:transparent;color:#888;font-size:10px;padding:0 2px;width:auto;cursor:pointer;font-family:monospace}
 #ftab select.fdir:hover{color:#ccc}
 /* the name column takes whatever width the others leave (width 100% with max-width 0), so the slimmer controls
    give their room to the name and sit at the right edge */
