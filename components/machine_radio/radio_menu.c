@@ -63,8 +63,14 @@ static void radio_ambient(void) { radio_serve_trigs(); }
 static void btn_line(bool force)
 {
     const bool run = (rd.state == RADIO_PLAYING || rd.state == RADIO_BUFFERING), rec = audio_bounce_active();
-    const btnline_t l = { .a = run ? "STOP" : "PLAY", .b = "REC", .r = "",
-                          .ca = BTNLINE_PLAY, .cb = BTNLINE_REC, .cr = BTNLINE_PLAIN, .badge_b = rec };
+    // the length of the take so far, small and red at the right end (counted here, from when the take was seen to start)
+    static TickType_t t0; static bool was;
+    if (rec && !was) t0 = xTaskGetTickCount();
+    was = rec;
+    char len[12] = "";
+    if (rec) { const unsigned sec = (unsigned)((xTaskGetTickCount() - t0) / configTICK_RATE_HZ); snprintf(len, sizeof(len), "%u:%02u", sec / 60, sec % 60); }
+    const btnline_t l = { .a = run ? "STOP" : "PLAY", .b = "REC", .r = len,
+                          .ca = BTNLINE_PLAY, .cb = BTNLINE_REC, .cr = BTNLINE_REC, .badge_b = rec };
     btnline_draw(_height - 22, _height, &l, force);
 }
 
@@ -165,8 +171,12 @@ static int radio_live_handler(int it_id, int event, void *ev_data)
             if (rd.state == RADIO_PLAYING) {
                 static uint8_t div;
                 ui_fast_tick_request(40);           // 25 ticks a second while it plays; the trace every other one, as on Tape
+                // the trace is red while a take is being written (red = recording), green otherwise
+                static int8_t rec_was = -1;
+                const int8_t rec = audio_bounce_active() ? 1 : 0;
+                if (rec != rec_was) { rec_was = rec; scope_recolor(&s_scope); }
                 if (++div & 1) scope_draw_stand(&s_scope, &rd_scope, 10, TFT_getfontheight() + 18, _width - 20, RD_BH,
-                                                COL_PLAY, (color_t){16, 60, 30});
+                                                rec ? BTNLINE_REC : COL_PLAY, rec ? (color_t){70, 18, 14} : (color_t){16, 60, 30});
             }
             break;
         // browse in STOPPED *and* ERROR — a failed connect must not freeze the

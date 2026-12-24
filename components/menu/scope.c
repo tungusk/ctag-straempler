@@ -11,10 +11,10 @@
 // sent. About one DMA transfer in a hundred reaches this panel with stale bytes ahead of it (12-15, cause not
 // found), which shifts the block and rotates its colours: a blue trace shows as a yellow square (Arlo 12-22).
 // The centre line is the row checked because it is never black, so a shifted block cannot pass for a good one.
-static void sc_send(int x, int y, int w, int h, color_t *buf)
+// vr is the row of the block that is read back: one that is not all black (the centre line, or a row of the trace).
+static void sc_send(int x, int y, int w, int h, color_t *buf, int vr)
 {
     static int8_t s_rb = -1;              // -1 untried, 1 this panel reads back, 0 it does not
-    const int vr = h / 2;
     for (int attempt = 0; attempt < 3; attempt++) {
         if (disp_select() != ESP_OK) return;
         send_data(x, y, x + w - 1, y + h - 1, (uint32_t)(w * h), buf);
@@ -80,7 +80,7 @@ bool scope_draw(scope_view_t *v, const scope_tap_t *t, int x, int y, int w, int 
         for (int yy = y0; yy <= y1; yy++)
             for (int p = 0; p < SCOPE_CW; p++) buf[yy * wpx + (int)k * SCOPE_CW + p] = fg;
     }
-    sc_send(x + v->col * SCOPE_CW, y, wpx, h, buf);
+    sc_send(x + v->col * SCOPE_CW, y, wpx, h, buf, h / 2);
     free(buf);
     v->r += n; v->col += (int)n;
     if (v->col >= cols) {
@@ -122,29 +122,47 @@ bool scope_draw_stand(scope_view_t *v, const scope_tap_t *t, int x, int y, int w
         int p = cy - (int)c[i] * v->sgain * cy / 32768;               // (up is positive)
         yy[i] = (uint8_t)(p < 0 ? 0 : p > h - 1 ? h - 1 : p);
     }
-    color_t *buf = NULL;
     const int bw = ST_BAND * SCOPE_CW;
     const color_t black = {0, 0, 0};
+    // ONLY THE ROWS THAT CHANGE ARE SENT (12-23): a band's transfer runs from the top of the old and new trace to
+    // their bottom, not the whole height. The whole height of a tall view (Radio's, 130 rows) was a 7.8 KB DMA
+    // block a band, and with a recording running there was no such block left: nothing was drawn and the scope
+    // stood still. If even the small block is refused, the columns are drawn as plain rectangles instead.
     for (int b = 0; b + ST_BAND <= pts; b += ST_BAND) {
         uint8_t lo[ST_BAND], hi[ST_BAND];
         bool same = true;
+        int y0 = h, y1 = -1;
         for (int k = 0; k < ST_BAND; k++) {
             const int i = b + k, a = yy[i], n = yy[i + 1 < pts ? i + 1 : i];       // a column runs to its neighbour: one line
             lo[k] = (uint8_t)(a < n ? a : n); hi[k] = (uint8_t)(a < n ? n : a);
             if (hi[k] == lo[k]) { if (hi[k] < h - 1) hi[k]++; else lo[k]--; }      // two pixels thick at least
             if (lo[k] != v->ylo[i] || hi[k] != v->yhi[i]) same = false;
+            if (lo[k] < y0) y0 = lo[k];
+            if (hi[k] > y1) y1 = hi[k];
+            if (v->ylo[i] == 255) { y0 = 0; y1 = h - 1; }                          // (unknown: first draw, or a new colour)
+            else { if (v->ylo[i] < y0) y0 = v->ylo[i]; if (v->yhi[i] > y1) y1 = v->yhi[i]; }
         }
         if (same) continue;
-        if (!buf && !(buf = heap_caps_malloc((size_t)bw * h * sizeof(color_t), MALLOC_CAP_DMA))) return false;
-        for (int i = 0; i < bw * h; i++) buf[i] = black;
-        for (int p = 0; p < bw; p++) buf[cy * bw + p] = dim;
-        for (int k = 0; k < ST_BAND; k++) {
-            for (int q = lo[k]; q <= hi[k]; q++)
-                for (int p = 0; p < SCOPE_CW; p++) buf[q * bw + k * SCOPE_CW + p] = fg;
-            v->ylo[b + k] = lo[k]; v->yhi[b + k] = hi[k];
+        const int hb = y1 - y0 + 1;
+        color_t *buf = heap_caps_malloc((size_t)bw * hb * sizeof(color_t), MALLOC_CAP_DMA);
+        if (buf) {
+            for (int i = 0; i < bw * hb; i++) buf[i] = black;
+            if (cy >= y0 && cy <= y1) for (int p = 0; p < bw; p++) buf[(cy - y0) * bw + p] = dim;
+            for (int k = 0; k < ST_BAND; k++)
+                for (int q = lo[k]; q <= hi[k]; q++)
+                    for (int p = 0; p < SCOPE_CW; p++) buf[(q - y0) * bw + k * SCOPE_CW + p] = fg;
+            sc_send(x + b * SCOPE_CW, y + y0, bw, hb, buf, lo[0] - y0);      // (the first column's trace is on that row)
+            free(buf);
+        } else {
+            for (int k = 0; k < ST_BAND; k++) {
+                const int i = b + k, xk = x + i * SCOPE_CW;
+                if (v->ylo[i] == 255) TFT_fillRect(xk, y, SCOPE_CW, h, black);
+                else TFT_fillRect(xk, y + v->ylo[i], SCOPE_CW, v->yhi[i] - v->ylo[i] + 1, black);
+                TFT_fillRect(xk, y + cy, SCOPE_CW, 1, dim);
+                TFT_fillRect(xk, y + lo[k], SCOPE_CW, hi[k] - lo[k] + 1, fg);
+            }
         }
-        sc_send(x + b * SCOPE_CW, y, bw, h, buf);
+        for (int k = 0; k < ST_BAND; k++) { v->ylo[b + k] = lo[k]; v->yhi[b + k] = hi[k]; }
     }
-    if (buf) free(buf);
     return true;
 }
