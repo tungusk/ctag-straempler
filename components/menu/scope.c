@@ -4,6 +4,16 @@
 #include "scope.h"
 #include "disp_lock.h"
 
+// TWO GUARDS THAT ARE SWITCHED OFF (12-24). Both were added while a pixel stood in the scope, before the cause was
+// found and fixed in the display library (tftspi.c: one DMA descriptor a transfer, a settle before each). With
+// that fix the scope made 100,000 transfers without one resend, and the guards only cost drawing time (a frame
+// of Radio's scope took about 9 ms with them, 5 before). Set to 1 to have them back if pixels are left behind again:
+//   SC_GUARD_ROW0   read back each block's first row as well as its trace row (a stale first pixel passes otherwise)
+//   SC_GUARD_HEAL   the standing trace sends one whole band a frame, in turn, so nothing can stay over a second
+// The read-back of the trace row itself stays on: it is cheap, and its counter (/sysinfo tft.vfy) is the gauge.
+#define SC_GUARD_ROW0 0
+#define SC_GUARD_HEAL 0
+
 #define SC_MAX 12          // columns a call at most (more have arrived: the oldest are skipped)
 #define SC_GAP 3           // blank columns ahead of the sweep
 
@@ -27,7 +37,7 @@ static void sc_send(int x, int y, int w, int h, color_t *buf, int vr)
         // whole pixel late can pass on the trace row (its columns are alike there) and still leave the stale
         // pixel at its first position: that was the pixel Arlo saw stand in the scope.
         bool same = true, lit = false;
-        for (int pass = 0; pass < (vr ? 2 : 1) && same; pass++) {
+        for (int pass = 0; pass < (SC_GUARD_ROW0 && vr ? 2 : 1) && same; pass++) {
             const int row = pass ? 0 : vr;
             if (read_data(x, y + row, x + VN - 1, y + row, VN, rd, 1) != ESP_OK) { s_rb = 0; return; }
             const color_t *b = buf + row * w;
@@ -166,7 +176,7 @@ bool scope_draw_stand(scope_view_t *v, const scope_tap_t *t, int x, int y, int w
     // transfers before them had none. So a block goes out in slices, each read back on its own.
     static uint8_t s_heal;
     const int nb = pts / ST_BAND;
-    const int heal = nb > 0 ? (s_heal = (uint8_t)((s_heal + 1) % nb)) : -1;
+    const int heal = SC_GUARD_HEAL && nb > 0 ? (s_heal = (uint8_t)((s_heal + 1) % nb)) : -1;
     for (int b = 0; b + ST_BAND <= pts; b += ST_BAND) {
         uint8_t lo[ST_BAND], hi[ST_BAND];
         bool same = true;
