@@ -13,6 +13,7 @@
 #include "machine.h"
 #include "radio_priv.h"
 #include "ui_call.h"      // ui_fast_tick_request
+#include "btnline.h"
 #include "audio.h"        // the bounce: TR2 records the output to the card
 
 static const color_t COL_STOP = {35, 120, 255};    // blue = stopped, as on Tape (the word on black, no box)
@@ -57,19 +58,14 @@ static bool radio_serve_trigs(void)
 }
 static void radio_ambient(void) { radio_serve_trigs(); }
 
-// the record mark, top right: red while a take is being written (red is recording, nothing else)
-static int s_rec_drawn = -1;
-static void rec_mark(void)
+// THE BUTTON LINE (12-23, Arlo: the big TR1 / TR2 words the other machines have, not the tiny hint line): TR1 is
+// PLAY in green, or STOP (blue) while the stream runs; TR2 is REC, black on red while a take is being written.
+static void btn_line(bool force)
 {
-    int on = audio_bounce_active() ? 1 : 0;
-    if (on == s_rec_drawn) return;
-    s_rec_drawn = on;
-    int fh = TFT_getfontheight(), w = TFT_getStringWidth("REC") + 16;
-    _bg = TFT_BLACK; TFT_fillRect(_width - w - 6, 2, w + 6, fh + 4, _bg);
-    if (!on) return;
-    _fg = (color_t){240, 40, 30};
-    TFT_fillCircle(_width - w - 1 + 5, 4 + fh / 2, 4, _fg);
-    TFT_print("REC", _width - w - 1 + 14, 4);
+    const bool run = (rd.state == RADIO_PLAYING || rd.state == RADIO_BUFFERING), rec = audio_bounce_active();
+    const btnline_t l = { .a = run ? "STOP" : "PLAY", .b = "REC", .r = "",
+                          .ca = BTNLINE_PLAY, .cb = rec ? BTNLINE_REC : BTNLINE_PLAIN, .cr = BTNLINE_PLAIN, .badge_b = rec };
+    btnline_draw(_height - 22, _height, &l, force);
 }
 
 // WHILE IT PLAYS THE BLOCK IS A SCOPE (12-23, Arlo: the standing wave from Tape, here): the stream itself in the
@@ -152,11 +148,7 @@ static void live_full_redraw(void)
     s_info_s[0] = 0; s_info_t[0] = 0;   // force info_block to repaint after the screen clear
     state_block();
     info_block();
-    s_rec_drawn = -1; rec_mark();
-    _fg = (color_t){90, 90, 90};
-    TFT_setFont(DEF_SMALL_FONT, NULL);
-    TFT_print("press/TR1:play  TR2:rec  hold:machines", 6, _height - TFT_getfontheight() - 1);
-    TFT_setFont(DEFAULT_FONT, NULL);
+    btn_line(true);
 }
 
 static int radio_live_handler(int it_id, int event, void *ev_data)
@@ -169,7 +161,7 @@ static int radio_live_handler(int it_id, int event, void *ev_data)
             radio_serve_trigs();
             if (rd.state != s_last_state) state_block();
             info_block();
-            rec_mark();
+            btn_line(false);
             if (rd.state == RADIO_PLAYING) {
                 static uint8_t div;
                 ui_fast_tick_request(40);           // 25 ticks a second while it plays; the trace every other one, as on Tape
@@ -189,7 +181,7 @@ static int radio_live_handler(int it_id, int event, void *ev_data)
             // press toggles: playing/buffering -> stop; otherwise play the selection
             if (rd.state == RADIO_PLAYING || rd.state == RADIO_BUFFERING) radio_stop_stream();
             else radio_play_station(rd.sel);
-            state_block(); info_block();
+            state_block(); info_block(); btn_line(false);
             break;
         case EV_LONG_PRESS: return M_MORE;   // (12-23, Arlo) straight to the machine list; the stream plays on until another is picked
         default: break;
