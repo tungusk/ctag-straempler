@@ -527,7 +527,15 @@ body.nosbar .sbar{display:none}
 .ren{cursor:pointer;border-bottom:1px dotted #555}
 /* a long name is cut with an ellipsis so the row's buttons (load, download, delete) stay inside the card; the full name is the hover */
 #ftab canvas.wf{width:64px}
-#ftab td.nm{max-width:92px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#ftab tr.gone td:not(:last-child){text-decoration:line-through;opacity:.45}
+/* the row's own controls, slim (12-23): bare glyphs for download and delete, the folder as plain text you can pick from */
+.ico{background:none;border:0;padding:1px 3px;cursor:pointer;color:#9ab;font-size:13px;font-family:monospace;text-decoration:none;border-radius:2px}
+.ico:hover{color:#fff}
+.ico.del{color:#f66}
+.ico.del.armed{background:#f22;color:#000}
+#ftab select.fdir{-webkit-appearance:none;appearance:none;border:0;background:transparent;color:#888;font-size:10px;padding:0 2px;width:auto;cursor:pointer;font-family:monospace}
+#ftab select.fdir:hover{color:#ccc}
+#ftab td.nm{max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* KEYBOARD card (ids stay midi*: it is the MIDI stack underneath): octave
    arrows, transport dot, view-shift buttons, full-width mode */
 /* .row.tight>* forces padding:3px 14px on every child — these need their own */
@@ -963,7 +971,6 @@ body.nosbar .sbar{display:none}
         <th id="th-name" style="cursor:pointer" onclick="setSort('name',1)">Name</th>
         <th id="th-bpm" style="cursor:pointer" onclick="setSort('bpm',1)">BPM</th>
         <th id="th-dur" style="cursor:pointer" onclick="setSort('dur',1)">Length</th>
-        <th id="th-size" style="cursor:pointer" onclick="setSort('size',1)">Size</th>
         <th>Wave</th>
         <th></th></tr></thead>
       <tbody id="ftb"></tbody>
@@ -1207,7 +1214,7 @@ function setSort(by,fromHeader){
     if(libDir===1)libDir=-1;
     else{libSort='new';libDir=1;}               // third click: newest again
   }else{libSort=by;libDir=1;}
-  ['name','bpm','dur','size'].forEach(function(k){
+  ['name','bpm','dur'].forEach(function(k){
     var th=document.getElementById('th-'+k);
     // arrow shows the EFFECTIVE order: name natural-ascends, numerics descend
     var up=(k==='name')===(libDir>0);
@@ -1243,28 +1250,25 @@ function renderFiles(){
     }
     // the folder pull-down rides in the actions cell: it shows where the file
     // lives; picking another folder moves it (audio+sidecar+slices together)
-    var dirSel='<select style="width:auto;font-size:10px;padding:1px 2px;color:#aaa" '
+    var dirSel='<select class="fdir" title="folder: pick another to move the file" '
       +'onchange="moveFile(\''+jsq(f.name)+'\',this.value)">';
     ['pool','REC','LOOPS','SLICES','DRUMS','KEYS','TAPE'].forEach(function(dd){
       dirSel+='<option value="'+dd+'"'+((f.dir||'pool')===dd?' selected':'')+'>'+dd.toUpperCase()+'</option>';
     });
     dirSel+='</select>';
-    // two-click delete: first click ARMS (bright red, black X), second click
-    // within 3 s in the same place deletes — no confirm() window
-    var armed=(delArm===f.name);
-    var pend=(delPend===f.name);   // strike-through while the DELETE is in flight
-    h+='<tr'+(pend?' style="text-decoration:line-through;opacity:.45"':'')+'><td class="nm">'+nameCell+'</td>'
+    var pend=!!delQ[f.name];   // struck through while it waits out its undo time
+    h+='<tr'+(pend?' class="gone"':'')+'><td class="nm">'+nameCell+'</td>'
       +'<td>'+bpm+'</td>'
       +'<td style="color:#9ab">'+mmss(f.dur)+'</td>'
-      +'<td>'+(f.size?(Math.round(f.size/1024))+'KB':'')+'</td>'
       +'<td><canvas class="wf" width="78" height="24" data-name="'+esc(f.name)+'" title="play on this computer (click again to stop)" onclick="wfPlay(\''+jsq(f.name)+'\')" style="vertical-align:middle;background:#000;border-radius:2px;cursor:pointer'+(wfPlaying===f.name?';outline:1px solid #3d6':'')+'"></canvas></td>'
       +'<td style="white-space:nowrap">'
       +dirSel+' '
       +ldCtl(f.name)
-      +'<a class="btn" style="text-decoration:none" href="/files/raw?name='+encodeURIComponent(f.name)+'" download>&#11015;</a> '
-      +'<button class="btn del'+(armed?' armed':'')+'" onclick="del(\''+jsq(f.name)+'\')">&#10005;</button></td></tr>';
+      +'<a class="ico" title="download'+(f.size?' ('+Math.round(f.size/1024)+' KB)':'')+'" href="/files/raw?name='+encodeURIComponent(f.name)+'" download>&#11015;</a>'
+      +(pend?'<button class="ico" style="font-size:11px;color:#3d6;text-decoration:none;display:inline-block" title="keep this file" onclick="delUndo(\''+jsq(f.name)+'\')">undo</button>'
+              :'<button class="ico del" title="delete (a few seconds to undo)" onclick="del(\''+jsq(f.name)+'\')">&#10005;</button>')+'</td></tr>';
   });
-  tb.innerHTML=h||'<tr><td colspan="6" style="color:#555;padding:12px">No files yet</td></tr>';
+  tb.innerHTML=h||'<tr><td colspan="5" style="color:#555;padding:12px">No files yet</td></tr>';
   if(libEdit!==null){var el=document.getElementById('lrn');if(el){el.focus();el.select();}}
   wfLazy();
 }
@@ -1462,23 +1466,24 @@ function jsq(s){return esc(String(s).replace(/\\/g,'\\\\').replace(/'/g,"\\'"));
 // The row strikes through while the DELETE is in flight, then vanishes from
 // the LOCAL list — a full /files refetch streams every sidecar (~10 s on a
 // big card), so the table never waits on one to reflect what just happened.
-var delArm=null,delArmT=null,delPend=null;
+// ONE CLICK, THEN A FEW SECONDS TO TAKE IT BACK (12-23, Arlo: keep the cross-out, add an undo before it really
+// goes). The row is struck through with "undo" where the X was; nothing is sent to the module until the time
+// is up, so an undo (or closing the page) leaves the file alone. Several rows can be waiting at once.
+var delArm=null,delQ={},DEL_WAIT=6000;
 function del(name){
-  if(delArm===name){
-    delArm=null;clearTimeout(delArmT);
-    delPend=name;renderFiles();
+  if(delQ[name])return;
+  delQ[name]=setTimeout(function(){
     fetch('/files?name='+encodeURIComponent(name),{method:'DELETE'}).then(function(r){
-      delPend=null;
+      delete delQ[name];
       if(r.ok){delete wfCache[name];libFiles=libFiles.filter(function(f){return f.name!==name;});}
       else alert('Delete failed');
       renderFiles();
-    }).catch(function(){delPend=null;alert('Delete failed');renderFiles();});
-    return;
-  }
-  delArm=name;renderFiles();
-  clearTimeout(delArmT);
-  delArmT=setTimeout(function(){delArm=null;renderFiles();},3000);
+    }).catch(function(){delete delQ[name];alert('Delete failed');renderFiles();});
+  },DEL_WAIT);
+  if(wfPlaying===name)wfStop();
+  renderFiles();
 }
+function delUndo(name){if(delQ[name]){clearTimeout(delQ[name]);delete delQ[name];renderFiles();}}
 
 var MOD_EXTS=['mod','xm','it','s3m','669','mtm','okt','ult','far','med','dbm','amf','ptm','stm','dmf','gdm','imf','liq','mdl','pt3','oxm','digi','emod'];
 // formats the DEVICE converts on import (helix MP3 + PCM WAV/AIFF at any depth/
