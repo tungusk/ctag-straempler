@@ -14,7 +14,7 @@
 #include "radio_priv.h"
 #include "ui_call.h"      // ui_fast_tick_request
 
-static const color_t COL_STOP = {110, 110, 120};
+static const color_t COL_STOP = {235, 40, 30};     // (12-23, Arlo: STOPPED in red here, on black, no box)
 static const color_t COL_BUF  = {230, 170, 0};
 static const color_t COL_PLAY = {40, 200, 90};
 static const color_t COL_ERR  = {220, 60, 40};
@@ -51,9 +51,9 @@ static void state_block(void)
         s_last_state = rd.state;
         return;
     }
-    _bg = (color_t){ (uint8_t)(c.r / 6), (uint8_t)(c.g / 6), (uint8_t)(c.b / 6) };
-    TFT_fillRect(10, by, _width - 20, bh, _bg);
-    _fg = c; TFT_drawRect(10, by, _width - 20, bh, _fg);
+    _bg = TFT_BLACK;
+    TFT_fillRect(10, by, _width - 20, bh, _bg);     // just the word on black; the scope has this area while it plays
+    _fg = c;
     Font f = cfont; TFT_setFont(DEJAVU24_FONT, NULL);
     const char *w = state_word();
     TFT_print((char *)w, _width / 2 - TFT_getStringWidth((char *)w) / 2, by + bh / 2 - TFT_getfontheight() / 2);
@@ -78,7 +78,7 @@ static void info_block(void)
                      ? rd_stations[rd.sel % rd_n_stations].name
                      : (rd.station[0] ? rd.station : "—");
     char s[48];
-    if (browsing) snprintf(s, sizeof(s), "[ %s ]", nm);   // house style: [ ] marks a selection
+    if (browsing) snprintf(s, sizeof(s), "< %s >", nm);   // (12-23, Arlo: < > here, turning steps through the stations)
     else          snprintf(s, sizeof(s), "%s", nm);
 
     char t[84];
@@ -103,7 +103,7 @@ static void info_block(void)
     _fg = TFT_WHITE;
     TFT_print(s, _width / 2 - TFT_getStringWidth(s) / 2, y);
     cfont = f0;
-    _fg = (rd.state == RADIO_ERROR) ? COL_ERR : TFT_LIGHTGREY;
+    _fg = (rd.state == RADIO_ERROR) ? COL_ERR : (rd.state == RADIO_STOPPED) ? COL_PLAY : TFT_LIGHTGREY;
     TFT_print(t, _width / 2 - TFT_getStringWidth(t) / 2, y + nh + 4);
 }
 
