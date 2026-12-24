@@ -23,12 +23,21 @@ static void sc_send(int x, int y, int w, int h, color_t *buf, int vr)
         enum { VN = 8 };
         uint8_t rd[VN * 3 + 1];
         if (w < VN) return;
-        if (read_data(x, y + vr, x + VN - 1, y + vr, VN, rd, 1) != ESP_OK) { s_rb = 0; return; }
-        const color_t *b = buf + vr * w;
-        bool same = true;
-        for (int i = 0; i < VN && same; i++)
-            same = !(((rd[1 + i * 3] ^ b[i].r) | (rd[2 + i * 3] ^ b[i].g) | (rd[3 + i * 3] ^ b[i].b)) & 0xFC);
+        // TWO ROWS ARE READ (12-24): the row with the trace, and the block's FIRST row. A block that arrives one
+        // whole pixel late can pass on the trace row (its columns are alike there) and still leave the stale
+        // pixel at its first position: that was the pixel Arlo saw stand in the scope.
+        bool same = true, lit = false;
+        for (int pass = 0; pass < (vr ? 2 : 1) && same; pass++) {
+            const int row = pass ? 0 : vr;
+            if (read_data(x, y + row, x + VN - 1, y + row, VN, rd, 1) != ESP_OK) { s_rb = 0; return; }
+            const color_t *b = buf + row * w;
+            for (int i = 0; i < VN && same; i++) {
+                same = !(((rd[1 + i * 3] ^ b[i].r) | (rd[2 + i * 3] ^ b[i].g) | (rd[3 + i * 3] ^ b[i].b)) & 0xFC);
+                if (!pass && (b[i].r | b[i].g | b[i].b)) lit = true;
+            }
+        }
         if (s_rb < 0) {
+            if (!lit) return;                  // (a black row proves nothing about a panel that may not answer)
             if (same) { s_rb = 1; return; }
             if (attempt == 2) s_rb = 0;
             continue;
@@ -95,6 +104,7 @@ bool scope_draw(scope_view_t *v, const scope_tap_t *t, int x, int y, int w, int 
 }
 
 #define ST_BAND 10         // snapshot points a transfer
+#define ST_ROWS 32         // rows a transfer at most (1920 bytes)
 bool scope_draw_stand(scope_view_t *v, const scope_tap_t *t, int x, int y, int w, int h, color_t fg, color_t dim)
 {
     int pts = w / SCOPE_CW; if (pts > SCOPE_CAP) pts = SCOPE_CAP;
@@ -128,6 +138,16 @@ bool scope_draw_stand(scope_view_t *v, const scope_tap_t *t, int x, int y, int w
     // their bottom, not the whole height. The whole height of a tall view (Radio's, 130 rows) was a 7.8 KB DMA
     // block a band, and with a recording running there was no such block left: nothing was drawn and the scope
     // stood still. If even the small block is refused, the columns are drawn as plain rectangles instead.
+    // ONE BAND A CALL IS SENT WHOLE, in turn (12-24). A pixel that lands outside the rows a band is known to hold
+    // was wiped by the next frame when every band was sent whole; with changed rows only it would stay until the
+    // trace passed over it. This bounds it to one turn round the bands, about a second. When the whole band's
+    // block cannot be had, that turn is skipped.
+    // AND NO TRANSFER IS MORE THAN ST_ROWS ROWS (measured on Radio, 12-24): of the whole-band transfers, 7.8 KB
+    // each, about one in five arrived shifted and was sent again (163 of some 870), while 16814 changed-rows
+    // transfers before them had none. So a block goes out in slices, each read back on its own.
+    static uint8_t s_heal;
+    const int nb = pts / ST_BAND;
+    const int heal = nb > 0 ? (s_heal = (uint8_t)((s_heal + 1) % nb)) : -1;
     for (int b = 0; b + ST_BAND <= pts; b += ST_BAND) {
         uint8_t lo[ST_BAND], hi[ST_BAND];
         bool same = true;
@@ -142,17 +162,25 @@ bool scope_draw_stand(scope_view_t *v, const scope_tap_t *t, int x, int y, int w
             if (v->ylo[i] == 255) { y0 = 0; y1 = h - 1; }                          // (unknown: first draw, or a new colour)
             else { if (v->ylo[i] < y0) y0 = v->ylo[i]; if (v->yhi[i] > y1) y1 = v->yhi[i]; }
         }
-        if (same) continue;
-        const int hb = y1 - y0 + 1;
-        color_t *buf = heap_caps_malloc((size_t)bw * hb * sizeof(color_t), MALLOC_CAP_DMA);
+        // THE SLICE BUFFER IS ALLOCATED ONCE AND KEPT (1920 bytes, 12-24). A block asked for on every band found
+        // no memory while a recording ran, and the plain rectangles drawn in its place left single pixels behind
+        // (the same late-by-a-pixel transfers, with nothing reading them back).
+        static color_t *s_slice;
+        if (!s_slice) s_slice = heap_caps_malloc((size_t)bw * ST_ROWS * sizeof(color_t), MALLOC_CAP_DMA);
+        color_t *buf = s_slice;
+        if (b / ST_BAND == heal && buf) { y0 = 0; y1 = h - 1; }
+        else if (same) continue;
         if (buf) {
-            for (int i = 0; i < bw * hb; i++) buf[i] = black;
-            if (cy >= y0 && cy <= y1) for (int p = 0; p < bw; p++) buf[(cy - y0) * bw + p] = dim;
-            for (int k = 0; k < ST_BAND; k++)
-                for (int q = lo[k]; q <= hi[k]; q++)
-                    for (int p = 0; p < SCOPE_CW; p++) buf[(q - y0) * bw + k * SCOPE_CW + p] = fg;
-            sc_send(x + b * SCOPE_CW, y + y0, bw, hb, buf, lo[0] - y0);      // (the first column's trace is on that row)
-            free(buf);
+            const int vr = lo[0];                                           // (the first column's trace is on that row)
+            for (int r0 = y0; r0 <= y1; r0 += ST_ROWS) {
+                const int n = y1 + 1 - r0 < ST_ROWS ? y1 + 1 - r0 : ST_ROWS;
+                for (int i = 0; i < bw * n; i++) buf[i] = black;
+                if (cy >= r0 && cy < r0 + n) for (int p = 0; p < bw; p++) buf[(cy - r0) * bw + p] = dim;
+                for (int k = 0; k < ST_BAND; k++)
+                    for (int q = lo[k] < r0 ? r0 : lo[k]; q <= hi[k] && q < r0 + n; q++)
+                        for (int p = 0; p < SCOPE_CW; p++) buf[(q - r0) * bw + k * SCOPE_CW + p] = fg;
+                sc_send(x + b * SCOPE_CW, y + r0, bw, n, buf, vr >= r0 && vr < r0 + n ? vr - r0 : 0);
+            }
         } else {
             for (int k = 0; k < ST_BAND; k++) {
                 const int i = b + k, xk = x + i * SCOPE_CW;
