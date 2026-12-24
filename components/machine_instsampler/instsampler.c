@@ -926,6 +926,7 @@ static cJSON *keys_preset_save(void)
     return o;
 }
 
+int keys_patch_save_as(const char *name);
 static void keys_preset_load(const cJSON *node)
 {
     { const cJSON *pj = cJSON_GetObjectItemCaseSensitive(node, "pat"); if (pj && cJSON_IsString(pj)) strlcpy(inst.patch, pj->valuestring, sizeof(inst.patch)); }
@@ -1108,6 +1109,8 @@ static void keys_preset_load(const cJSON *node)
             cvmtx_rearm(&inst.mtx);   // re-arm knob takeover against the loaded values
         }
     }
+    // "patsave": save the state as it now stands as a NAMED patch (last, so the rest of the message is in it)
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "patsave")) && cJSON_IsString(j)) keys_patch_save_as(j->valuestring);
 }
 
 // ---- named patch files: usr/keys/PAT_NNN.jsn (shared preset_store) ---------
@@ -1142,6 +1145,13 @@ int keys_patch_save(char *id_out, size_t n)
     return r;
 }
 
+// a NAMED patch (the web's way to name one: POST /remote/params {"patsave":"MY BASS"})
+int keys_patch_save_as(const char *name)
+{
+    if (!preset_store_name_ok(name)) return -2;
+    strlcpy(inst.patch, name, sizeof(inst.patch));
+    return preset_store_save_as(&KS_PS, keys_preset_save(), name);
+}
 int keys_patch_load(const char *id)
 {
     cJSON *root = NULL;

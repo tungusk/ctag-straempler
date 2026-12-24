@@ -786,6 +786,8 @@ static cJSON *drum_preset_save(void)
     return o;
 }
 
+static cJSON *drum_preset_save(void);
+int drum_kit_save_as(const char *name);
 static void drum_preset_load(const cJSON *node)
 {
     if (!node) return;
@@ -927,6 +929,9 @@ static void drum_preset_load(const cJSON *node)
             i++;
         }
     }
+    // "kitsave": save the state as it now stands as a NAMED kit (the web's way to name one: POST /remote/params
+    // {"kitsave":"808.01"}). Last, so anything else in the same message is in the kit.
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "kitsave")) && cJSON_IsString(j)) drum_kit_save_as(j->valuestring);
 }
 
 extern const machine_ui_t drum_menu_ui;
@@ -962,6 +967,12 @@ int drum_kit_save(char *id_out, size_t n)
     if (r == 0) strlcpy(dr.kit, id, sizeof(dr.kit));
     if (id_out && n) strlcpy(id_out, id, n);
     return r;
+}
+int drum_kit_save_as(const char *name)
+{
+    if (!preset_store_name_ok(name)) return -2;
+    strlcpy(dr.kit, name, sizeof(dr.kit));          // before the save, so the file carries its own name
+    return preset_store_save_as(&DR_PS, drum_preset_save(), name);
 }
 int drum_kit_load(const char *id)
 {

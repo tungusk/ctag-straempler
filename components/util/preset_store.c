@@ -31,6 +31,43 @@ static bool ps_id(const preset_store_t *ps, const char *fname, char *out, size_t
     return true;
 }
 
+// any preset file in the directory, numbered or NAMED (12-23) -> its stem; a stem too long for an id is skipped
+static bool ps_any(const char *fname, char *out, size_t n)
+{
+    int L = (int)strlen(fname), el = (int)strlen(PS_EXT);
+    if (L <= el || strcasecmp(fname + L - el, PS_EXT) != 0) return false;
+    if (fname[0] == '.' || L - el >= (int)n) return false;        // (a Mac's ._ sidecars; names over 11 characters)
+    memcpy(out, fname, L - el); out[L - el] = 0;
+    return true;
+}
+
+bool preset_store_name_ok(const char *name)
+{
+    if (!name || !name[0] || name[0] == '.' || strlen(name) > 11) return false;
+    for (const char *c = name; *c; c++) {
+        const bool ok = (*c >= 'A' && *c <= 'Z') || (*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9')
+                     || *c == '.' || *c == '_' || *c == '-' || *c == ' ';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+int preset_store_save_as(const preset_store_t *ps, cJSON *state, const char *name)
+{
+    char *txt = state ? cJSON_Print(state) : NULL;
+    if (state) cJSON_Delete(state);
+    if (!txt) return -1;
+    if (!preset_store_name_ok(name)) { free(txt); return -2; }
+    struct stat st;
+    sd_lock_take();
+    if (stat(ps->dir, &st) != 0) mkdir(ps->dir, 0777);
+    sd_lock_give();
+    char path[64]; ps_path(ps, name, path, sizeof(path));
+    const int wr = writeJSONFile(path, txt);
+    free(txt);
+    return wr != 0 ? -1 : 0;
+}
+
 int preset_store_save(const preset_store_t *ps, cJSON *state, char *id_out, size_t n)
 {
     char *txt = state ? cJSON_Print(state) : NULL;
@@ -84,7 +121,7 @@ int preset_store_list(const preset_store_t *ps, char ids[][12], int max)
     if (d) {
         struct dirent *e;
         while (n < max && (e = readdir(d)) != NULL)
-            if (ps_id(ps, e->d_name, ids[n], 12)) n++;
+            if (ps_any(e->d_name, ids[n], 12)) n++;
         closedir(d);
     }
     sd_lock_give();
