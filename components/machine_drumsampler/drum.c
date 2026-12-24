@@ -367,7 +367,9 @@ static void drum_process(int32_t out[MACHINE_BLOCK],
         int sens = dr.sens;
         if (sens < 0) sens = 0;
         if (sens > 2) sens = 2;
-        const uint8_t tr_edge = dr.prev_trig & (~io->trig_level) & 0x03;    // TR1/TR2 pressed this block (active low)
+        // TR1/TR2 pressed since the last block: the core's validated edge latch (it catches a gate shorter than a
+        // block and the web's soft presses; deriving it from trig_level missed those -- review 12-23)
+        const uint8_t tr_edge = io->trig_rising & 0x03;
         for (int ch = 0; ch < DR_PADS; ch++) {
             dr_pad_t *p = &dr.pad[ch];
             int nly = p->layered ? DR_LAYERS : 1;
@@ -971,13 +973,25 @@ int drum_kit_save(char *id_out, size_t n)
 int drum_kit_save_as(const char *name)
 {
     if (!preset_store_name_ok(name)) return -2;
+    char was[sizeof(dr.kit)]; strlcpy(was, dr.kit, sizeof(was));
     strlcpy(dr.kit, name, sizeof(dr.kit));          // before the save, so the file carries its own name
-    return preset_store_save_as(&DR_PS, drum_preset_save(), name);
+    const int r = preset_store_save_as(&DR_PS, drum_preset_save(), name);
+    if (r != 0) strlcpy(dr.kit, was, sizeof(dr.kit));   // not written: the title must not claim a kit that has no file
+    return r;
 }
 int drum_kit_load(const char *id)
 {
     cJSON *root = preset_store_load(&DR_PS, id);
     if (!root) return -1;
+    // A KIT REPLACES THE PADS: a layer the kit leaves empty is cleared first. (preset_load alone skips an empty
+    // name, which is right for the web posting names back but left the last kit's sample on that pad -- review 12-23)
+    const cJSON *pads = cJSON_GetObjectItemCaseSensitive(root, "pad");
+    for (int i = 0; i < DR_PADS; i++) {
+        const cJSON *p = cJSON_IsArray(pads) ? cJSON_GetArrayItem(pads, i) : NULL;
+        const cJSON *a = p ? cJSON_GetObjectItemCaseSensitive(p, "s") : NULL, *b = p ? cJSON_GetObjectItemCaseSensitive(p, "s2") : NULL;
+        if (!cJSON_IsString(a) || !a->valuestring[0]) drum_clear_layer(i, 0);
+        if (!cJSON_IsString(b) || !b->valuestring[0]) drum_clear_layer(i, 1);
+    }
     drum_preset_load(root);
     cJSON_Delete(root);
     strlcpy(dr.kit, id, sizeof(dr.kit));        // (the file holds the name it had BEFORE that save)

@@ -39,6 +39,8 @@ typedef struct {
 } radio_state_t;
 
 extern radio_state_t rd;
+#include "scope.h"
+extern scope_tap_t rd_scope;            // the screen's scope (menu/scope.h), fed from process() with what is being played
 extern radio_station_t rd_stations[];   // [0..RADIO_N_DEFAULT) built-in, then SD-saved
 extern int rd_n_stations;
 #define RADIO_N_DEFAULT 6               // the first N are built-in (not deletable)

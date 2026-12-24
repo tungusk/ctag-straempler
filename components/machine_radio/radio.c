@@ -482,6 +482,8 @@ static void radio_stop(void)
     s_rs.ext = NULL;
 }
 
+scope_tap_t rd_scope;
+
 static void radio_process(int32_t out[MACHINE_BLOCK],
                           const int32_t in[MACHINE_BLOCK],
                           const machine_io_t *io)
@@ -497,6 +499,7 @@ static void radio_process(int32_t out[MACHINE_BLOCK],
             uint32_t idx = (rd.rpos % RADIO_RING_FRAMES) * 2;
             out[f * 2]     = ((int32_t)rd.ring[idx]) << 16;
             out[f * 2 + 1] = ((int32_t)rd.ring[idx + 1]) << 16;
+            scope_put(&rd_scope, (int16_t)(((int32_t)rd.ring[idx] + (int32_t)rd.ring[idx + 1]) >> 1));
             rd.rpos++;
         } else {
             out[f * 2] = out[f * 2 + 1] = 0;   // underrun: silence + re-buffer

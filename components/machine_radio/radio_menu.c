@@ -12,6 +12,7 @@
 #include <esp_http_server.h>
 #include "machine.h"
 #include "radio_priv.h"
+#include "ui_call.h"      // ui_fast_tick_request
 
 static const color_t COL_STOP = {110, 110, 120};
 static const color_t COL_BUF  = {230, 170, 0};
@@ -35,11 +36,20 @@ static color_t state_col(void)
 
 static int s_last_state = -1;
 
+// WHILE IT PLAYS THE BLOCK IS A SCOPE (12-23, Arlo: the standing wave from Tape, here): the stream itself in the
+// playing green, in the rectangle the state word has when it is not playing. The word comes back for buffering,
+// stopped and errors.
+static scope_view_t s_scope;            // (fitted height: a quiet stream at fixed full scale was a nearly flat line)
 static void state_block(void)
 {
     color_t c = state_col();
     int fh = TFT_getfontheight();
     int by = fh + 18, bh = 62;
+    if (rd.state == RADIO_PLAYING) {
+        scope_reset(&s_scope);                      // (its first draw paints the rectangle)
+        s_last_state = rd.state;
+        return;
+    }
     _bg = (color_t){ (uint8_t)(c.r / 6), (uint8_t)(c.g / 6), (uint8_t)(c.b / 6) };
     TFT_fillRect(10, by, _width - 20, bh, _bg);
     _fg = c; TFT_drawRect(10, by, _width - 20, bh, _fg);
@@ -120,6 +130,12 @@ static int radio_live_handler(int it_id, int event, void *ev_data)
         case EV_TIMER_REPEATING_FAST:
             if (rd.state != s_last_state) state_block();
             info_block();
+            if (rd.state == RADIO_PLAYING) {
+                static uint8_t div;
+                ui_fast_tick_request(40);           // 25 ticks a second while it plays; the trace every other one, as on Tape
+                if (++div & 1) scope_draw_stand(&s_scope, &rd_scope, 10, TFT_getfontheight() + 18, _width - 20, 62,
+                                                COL_PLAY, (color_t){16, 60, 30});
+            }
             break;
         // browse in STOPPED *and* ERROR — a failed connect must not freeze the
         // picker (press then retries the newly-selected station)

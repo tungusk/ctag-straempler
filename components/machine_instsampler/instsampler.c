@@ -1149,8 +1149,11 @@ int keys_patch_save(char *id_out, size_t n)
 int keys_patch_save_as(const char *name)
 {
     if (!preset_store_name_ok(name)) return -2;
+    char was[sizeof(inst.patch)]; strlcpy(was, inst.patch, sizeof(was));
     strlcpy(inst.patch, name, sizeof(inst.patch));
-    return preset_store_save_as(&KS_PS, keys_preset_save(), name);
+    const int r = preset_store_save_as(&KS_PS, keys_preset_save(), name);
+    if (r != 0) strlcpy(inst.patch, was, sizeof(inst.patch));
+    return r;
 }
 int keys_patch_load(const char *id)
 {
