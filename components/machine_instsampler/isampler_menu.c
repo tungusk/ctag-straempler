@@ -22,6 +22,7 @@
 #include "audio.h"                 // audio_proc_us() for the FX cost-guard
 #include "clock.h"                 // LFO view prints the core clock's tempo
 #include "instsampler_priv.h"
+#include "ui_call.h"      // ui_fast_tick_request
 
 static const color_t GATE_ON = {40, 200, 90};    // note stays green (gate flips too fast to read)
 static const color_t WF_DIM  = {85, 88, 100};    // waveform when NOT the focus (dimmer)
@@ -313,8 +314,14 @@ static bool kwave_blit(void)
 
 // An oscillator source has no sample to show: two cycles of its shape instead (from the Synth page). VA is the
 // saw / square morph, FM the ratio / index modulated sine, WT a sine standing in for the table.
+// WHILE AN OSCILLATOR NOTE SOUNDS THE WAVE AREA IS A SCOPE (12-23, Arlo: the standing wave from Tape, on Synth):
+// what the patch is putting out, filter, envelopes and FX included. The drawn shape comes back when the note ends.
+// (Not for a sample patch: its waveform carries the playhead and the loop, and its audio comes out of PSRAM.)
+static scope_view_t s_scope;
+static bool s_scope_up;
 static void draw_osc(void)
 {
+    if (s_scope_up) { scope_reset(&s_scope); return; }     // the scope has the rectangle: it repaints itself
     const int wy = L_wy(), cy = wy + L_WH / 2, amp = L_WH / 2 - 3, cycles = 2;
     _bg = TFT_BLACK; CLEAR_RECT(L_WX, wy, L_WW, L_WH);
     const int hf = klive_focus(0);
@@ -797,7 +804,7 @@ static int keys_live_handler(int it_id, int event, void *ev_data)
 {
     (void)it_id; (void)ev_data;
     switch (event) {
-        case EV_ENTERED_MENU: live_full_redraw(); break;
+        case EV_ENTERED_MENU: s_scope_up = false; live_full_redraw(); break;
         case EV_TIMER_REPEATING_FAST: {
             // cheap + frequent: playhead + note readout ONLY. The heavy element
             // redraws (dials/wave/adsr) are gated to the SLOW tick below — knob/
@@ -809,6 +816,21 @@ static int keys_live_handler(int it_id, int event, void *ev_data)
             if (hs != s_sig_hdr) { draw_tag(true); s_sig_hdr = hs; }       // zone / gate colour
             kl_sync_peaks();
             draw_playhead();
+            if (inst.source != SRC_SAMPLE) {
+                static uint8_t div;
+                ui_fast_tick_request(40);                   // quick ticks on an oscillator patch: a note is seen as it starts
+                const bool want = inst.voice[0].active;
+                if (want != s_scope_up) {
+                    s_scope_up = want;
+                    if (want) scope_reset(&s_scope); else { draw_wave(); s_sig_wave = wave_sig(); }
+                }
+                if (s_scope_up && (++div & 1)) {            // the trace every other tick, as on Tape
+                    const int hf = klive_focus(0);
+                    scope_draw_stand(&s_scope, &inst_scope, L_WX, L_wy(), L_WW, L_WH,
+                                     hf == 2 ? (color_t){130, 255, 150} : hf == 1 ? (color_t){180, 225, 255} : (color_t){120, 190, 235},
+                                     (color_t){24, 40, 52});
+                }
+            } else if (s_scope_up) { s_scope_up = false; draw_wave(); s_sig_wave = wave_sig(); }
             break;
         }
         case EV_TIMER_REPEATING_SLOW: {

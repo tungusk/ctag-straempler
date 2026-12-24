@@ -226,6 +226,8 @@ int keys_load_zone(const char *name);
 
 // load a pool sample as the WAVETABLE (mono, up to IS_WT_MAX). Does not change the source. 0 ok, <0 fail.
 int keys_load_wave(const char *name);
+#include "scope.h"
+extern scope_tap_t inst_scope;          // the Live page's scope (menu/scope.h): fed by an oscillator patch's output
 
 // MULTISAMPLE. keys_load_zone_at(-1, name) APPENDS a zone; a zi inside the
 // existing set only works for the LAST zone (an arena cannot free its middle),

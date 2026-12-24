@@ -103,6 +103,16 @@ int preset_store_save(const preset_store_t *ps, cJSON *state, char *id_out, size
     return 0;
 }
 
+int preset_store_delete(const preset_store_t *ps, const char *id)
+{
+    if (!preset_store_name_ok(id)) return -2;
+    char path[64]; ps_path(ps, id, path, sizeof(path));
+    sd_lock_take();
+    const int r = remove(path);
+    sd_lock_give();
+    return r == 0 ? 0 : -1;
+}
+
 cJSON *preset_store_load(const preset_store_t *ps, const char *id)
 {
     if (!id || !id[0]) return NULL;

@@ -453,6 +453,8 @@ int keys_load_wave(const char *name)
 
 // One block of an oscillator source. Deliberately NOT in the hot (IRAM) section: Synth ran this from flash
 // within budget, and the sample path's IRAM footprint stays what it was.
+scope_tap_t inst_scope;
+
 static __attribute__((noinline)) void keys_osc_block(int32_t *out, is_voice_t *v, float dt, float tmb, float fcoef, float fcoef_inc,
                                                      float q, float atk_inc, float dec_inc, float rel_inc, float lvl_eff)
 {
@@ -768,6 +770,8 @@ MACHINE_HOT static void keys_process(int32_t out[MACHINE_BLOCK],
         const float dt = 440.0f * exp2f((pnote - 69.0f) / 12.0f) / (float)IS_RATE;
         keys_osc_block(out, v, dt, m_start, fcoef, fcoef_inc, q, atk_inc, dec_inc, rel_inc, lvl_eff);
         fxrack_process_i32(&inst_rk, out, frames);
+        for (int f = 0; f < frames; f++)                    // the page's scope: what the oscillator patch puts out
+            scope_put(&inst_scope, (int16_t)(((out[f * 2] >> 16) + (out[f * 2 + 1] >> 16)) >> 1));
         return;
     }
     const uint32_t loop_len = (uint32_t)(le - ls);
@@ -929,6 +933,7 @@ static cJSON *keys_preset_save(void)
 }
 
 int keys_patch_save_as(const char *name);
+int keys_patch_delete(const char *name);
 static void keys_preset_load(const cJSON *node)
 {
     { const cJSON *pj = cJSON_GetObjectItemCaseSensitive(node, "pat"); if (pj && cJSON_IsString(pj)) strlcpy(inst.patch, pj->valuestring, sizeof(inst.patch)); }
@@ -1117,6 +1122,9 @@ static void keys_preset_load(const cJSON *node)
     }
     // "patsave": save the state as it now stands as a NAMED patch (last, so the rest of the message is in it)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "patsave")) && cJSON_IsString(j)) keys_patch_save_as(j->valuestring);
+    // (the web page's patch list: load one, delete one. A patch file holds none of these keys, so nothing recurses.)
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "patload")) && cJSON_IsString(j)) keys_patch_load(j->valuestring);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "patdel")) && cJSON_IsString(j)) keys_patch_delete(j->valuestring);
 }
 
 // ---- named patch files: usr/keys/PAT_NNN.jsn (shared preset_store) ---------
@@ -1159,6 +1167,12 @@ int keys_patch_save_as(const char *name)
     strlcpy(inst.patch, name, sizeof(inst.patch));
     const int r = preset_store_save_as(&KS_PS, keys_preset_save(), name);
     if (r != 0) strlcpy(inst.patch, was, sizeof(inst.patch));
+    return r;
+}
+int keys_patch_delete(const char *name)
+{
+    const int r = preset_store_delete(&KS_PS, name);
+    if (r == 0 && strcmp(inst.patch, name) == 0) inst.patch[0] = 0;
     return r;
 }
 int keys_patch_load(const char *id)

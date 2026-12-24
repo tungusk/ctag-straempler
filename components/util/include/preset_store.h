@@ -28,6 +28,7 @@ int preset_store_save(const preset_store_t *ps, cJSON *state, char *id_out, size
 #include <stdbool.h>
 bool preset_store_name_ok(const char *name);
 int preset_store_save_as(const preset_store_t *ps, cJSON *state, const char *name);
+int preset_store_delete(const preset_store_t *ps, const char *id);      // 0 ok, -2 a bad name, -1 no such file
 
 // Read a preset by id. Returns a cJSON the CALLER applies (its preset_load)
 // and deletes, or NULL.

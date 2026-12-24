@@ -775,6 +775,8 @@ body.nosbar .sbar{display:none}
   <div class="rcol">
   <div class="card pnl" id="machcard"><div class="row tight" style="align-items:center;margin-top:0"><b class="ph" style="flex:1;padding:0;margin:0">MACHINE</b><span id="rmnote" style="color:#aaa;font-size:11px"></span></div>
     <div id="rmach"></div>
+    <!-- saved kits (Drums) / patches (Synth): name one, load one, delete one. psLoad() fills it. -->
+    <div id="pscard" style="display:none;margin-top:8px"></div>
   </div>
   <!-- machine-specific cards: these were top-level tabs, each opening on a
        "requires the X machine to be active" nag. Their endpoints are
@@ -2786,10 +2788,56 @@ function rpSetCard(inner,asTable){
   foldAll();                     // the matrix / FX cards were just rebuilt
   return '';                     // #rparams is only an error slot now
 }
+// ---- KITS / PATCHES (12-23): the panel has no text entry, so NAMING a kit or a patch happens here. The list is
+// GET /presets?m=<machine> (files on the card); save / load / delete are one key each in a /remote/params post.
+// Read once when the machine's settings load and after each action: no timer.
+function psKind(){return curMach==='Drums'?{k:'kit',w:'KIT',cur:'kit'}:curMach==='Synth'?{k:'pat',w:'PATCH',cur:'pat'}:null;}
+var psArm=null,psArmT=0;
+function psLoad(){
+  var el=document.getElementById('pscard'),K=psKind();if(!el)return;
+  if(!K){el.style.display='none';el.innerHTML='';return;}
+  fetch('/presets?m='+encodeURIComponent(curMach)).then(function(r){return r.json();}).then(function(d){
+    var cur=(rpData&&rpData[K.cur])||'',h='<div class="row tight" style="align-items:center;gap:6px;flex-wrap:wrap">'
+      +'<b class="sub" style="margin:0">'+K.w+'</b><span style="color:#ddd">'+(cur?esc(cur):'<span style="color:#888">unsaved</span>')+'</span>'
+      +'<span style="flex:1"></span><input id="psname" maxlength="11" size="11" placeholder="name" style="width:9em" onkeydown="if(event.key===\'Enter\')psSave()">'
+      +'<button class="btn" onclick="psSave()">Save as</button></div><div id="psmsg" class="msg" style="display:none"></div>';
+    var ns=d.names||[];
+    if(ns.length){
+      h+='<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px">';
+      ns.forEach(function(n){
+        var on=(n===cur);
+        h+='<span style="display:inline-flex;border:1px solid '+(on?'#3c6':'#444')+';border-radius:3px;overflow:hidden">'
+          +'<button class="btn" style="border:0;border-radius:0;margin:0'+(on?';color:#6e9':'')+'" title="load" onclick="psDo(\'load\',\''+esc(n)+'\')">'+esc(n)+'</button>'
+          +'<button class="btn" style="border:0;border-left:1px solid #444;border-radius:0;margin:0;color:#c66" title="delete (click twice)" onclick="psDel(this,\''+esc(n)+'\')">&times;</button></span>';
+      });
+      h+='</div>';
+    }
+    el.innerHTML=h;el.style.display='';if(typeof balanceSoon==='function')balanceSoon();
+  }).catch(function(){});
+}
+function psSay(t,bad){var m=document.getElementById('psmsg');if(!m)return;m.style.display='';m.className='msg '+(bad?'er':'ok');m.textContent=t;}
+function psPost(body,done){
+  fetch('/remote/params',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+    .then(function(r){return r.json();}).then(function(res){if(res.error){psSay(res.error,true);return;}setTimeout(rpLoad,700);if(done)done();})
+    .catch(function(){psSay('no answer from the unit',true);});
+}
+function psSave(){
+  var K=psKind(),i=document.getElementById('psname');if(!K||!i)return;
+  var n=i.value.trim();
+  if(!/^[A-Za-z0-9_-][A-Za-z0-9._ -]{0,10}$/.test(n)){psSay('a name is 1-11 letters, digits, spaces, . _ or -',true);return;}
+  var b={};b[K.k+'save']=n;psPost(b);
+}
+function psDo(what,n){var K=psKind();if(!K)return;var b={};b[K.k+what]=n;psPost(b);}
+function psDel(btn,n){   // a second click within 3 s deletes: no confirm() window
+  if(psArm===n&&Date.now()-psArmT<3000){psArm=null;psDo('del',n);return;}
+  psArm=n;psArmT=Date.now();btn.textContent='delete?';
+  setTimeout(function(){if(psArm===n){psArm=null;btn.innerHTML='&times;';}},3000);
+}
 function rpLoad(retry){
   fetch('/remote/params').then(function(r){return r.json();}).then(function(d){
     if(d.error){document.getElementById('rmatrix').innerHTML='';document.getElementById('rparams').innerHTML='<div class="msg er">'+esc(d.error)+'</div>';return;}
     rpData=d;rpBase=JSON.parse(JSON.stringify(d));rpMach=curMach;   // rpData gets fxHarvest edits, so keep a pristine copy
+    psLoad();
     updateClkTag();
     var el=document.getElementById('rparams');
     if(curMach==='Drums'&&d.pad){

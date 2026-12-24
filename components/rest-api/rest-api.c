@@ -23,6 +23,7 @@
 #include "esp_heap_caps.h"
 #include "audio.h"
 #include "menu_config.h"
+#include "preset_store.h"
 #include "ui_call.h"     // GET /remote/params reads machine state on the UI task
 #include "machine.h"
 #include "beatlisten.h"
@@ -2651,6 +2652,28 @@ static esp_err_t bounce_state_handler(httpd_req_t *req)
     return send_json(req, buf);
 }
 
+// GET /presets?m=Drums|Synth -- the saved kits / patches on the card, for the page's list. Names only; saving,
+// loading and deleting go through POST /remote/params (kitsave/kitload/kitdel, patsave/patload/patdel), which
+// runs on the UI task. (A machine's built-in presets are not files and are not listed.)
+static esp_err_t presets_get_handler(httpd_req_t *req)
+{
+    char m[16] = "";
+    get_query_param(req, "m", m, sizeof(m));
+    const preset_store_t ps = { strcmp(m, "Drums") == 0 ? "/sdcard/usr/kits" : strcmp(m, "Synth") == 0 ? "/sdcard/usr/synth" : NULL, "" };
+    if (!ps.dir) return send_json(req, "{\"names\":[]}");
+    enum { MAXP = 64 };
+    char (*ids)[12] = malloc(MAXP * 12);
+    char *out = malloc(MAXP * 16 + 32);
+    if (!ids || !out) { free(ids); free(out); return send_json(req, "{\"error\":\"oom\"}"); }
+    const int n = preset_store_list(&ps, ids, MAXP);
+    int o = sprintf(out, "{\"names\":[");
+    for (int i = 0; i < n; i++) o += sprintf(out + o, "%s\"%s\"", i ? "," : "", ids[i]);   // (a name is letters, digits, space . _ - : nothing to escape)
+    sprintf(out + o, "]}");
+    const esp_err_t r = send_json(req, out);
+    free(ids); free(out);
+    return r;
+}
+
 static esp_err_t bcast_state_handler(httpd_req_t *req)
 {
     char buf[140];
@@ -3068,6 +3091,7 @@ static httpd_uri_t uris[] = {
     { .uri = "/espnow",       .method = HTTP_GET,  .handler = espnow_get_handler },
     { .uri = "/remote/machine",.method = HTTP_POST, .handler = remote_machine_handler },
     { .uri = "/remote/params", .method = HTTP_GET,  .handler = remote_params_get_handler },
+    { .uri = "/presets",       .method = HTTP_GET,  .handler = presets_get_handler },
     { .uri = "/remote/params", .method = HTTP_POST, .handler = remote_params_post_handler },
 };
 #define N_URIS (sizeof(uris)/sizeof(uris[0]))

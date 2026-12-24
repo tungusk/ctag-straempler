@@ -790,6 +790,7 @@ static cJSON *drum_preset_save(void)
 
 static cJSON *drum_preset_save(void);
 int drum_kit_save_as(const char *name);
+int drum_kit_delete(const char *name);
 static void drum_preset_load(const cJSON *node)
 {
     if (!node) return;
@@ -934,6 +935,9 @@ static void drum_preset_load(const cJSON *node)
     // "kitsave": save the state as it now stands as a NAMED kit (the web's way to name one: POST /remote/params
     // {"kitsave":"808.01"}). Last, so anything else in the same message is in the kit.
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "kitsave")) && cJSON_IsString(j)) drum_kit_save_as(j->valuestring);
+    // (the web page's kit list: load one, delete one. A kit file holds none of these keys, so nothing recurses.)
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "kitload")) && cJSON_IsString(j)) drum_kit_load(j->valuestring);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "kitdel")) && cJSON_IsString(j)) drum_kit_delete(j->valuestring);
 }
 
 extern const machine_ui_t drum_menu_ui;
@@ -996,6 +1000,12 @@ int drum_kit_load(const char *id)
     cJSON_Delete(root);
     strlcpy(dr.kit, id, sizeof(dr.kit));        // (the file holds the name it had BEFORE that save)
     return 0;
+}
+int drum_kit_delete(const char *name)
+{
+    const int r = preset_store_delete(&DR_PS, name);
+    if (r == 0 && strcmp(dr.kit, name) == 0) dr.kit[0] = 0;       // the title's kit is gone: unsaved again
+    return r;
 }
 int drum_kit_list(char ids[][12], int max) { const int n = preset_store_list(&DR_PS, ids, max); return n < 0 ? 0 : n; }
 
