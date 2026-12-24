@@ -529,13 +529,15 @@ body.nosbar .sbar{display:none}
 #ftab canvas.wf{width:64px}
 #ftab tr.gone td:not(:last-child){text-decoration:line-through;opacity:.45}
 /* the row's own controls, slim (12-23): bare glyphs for download and delete, the folder as plain text you can pick from */
-.ico{background:none;border:0;padding:1px 3px;cursor:pointer;color:#9ab;font-size:13px;font-family:monospace;text-decoration:none;border-radius:2px}
+.ico{display:inline-block;min-width:22px;text-align:center;background:none;border:0;padding:2px 3px;cursor:pointer;color:#9ab;font-size:13px;font-family:monospace;text-decoration:none;border-radius:2px}
 .ico:hover{color:#fff}
-.ico.del{color:#f66}
+.ico.del{color:#f66;margin-left:14px}   /* well clear of download: a slip must not delete */
 .ico.del.armed{background:#f22;color:#000}
 #ftab select.fdir{-webkit-appearance:none;appearance:none;border:0;background:transparent;color:#888;font-size:10px;padding:0 2px;width:auto;cursor:pointer;font-family:monospace}
 #ftab select.fdir:hover{color:#ccc}
-#ftab td.nm{max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* the name column takes whatever width the others leave (width 100% with max-width 0), so the slimmer controls
+   give their room to the name and sit at the right edge */
+#ftab td.nm{width:100%;max-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* KEYBOARD card (ids stay midi*: it is the MIDI stack underneath): octave
    arrows, transport dot, view-shift buttons, full-width mode */
 /* .row.tight>* forces padding:3px 14px on every child — these need their own */
@@ -1265,8 +1267,8 @@ function renderFiles(){
       +dirSel+' '
       +ldCtl(f.name)
       +'<a class="ico" title="download'+(f.size?' ('+Math.round(f.size/1024)+' KB)':'')+'" href="/files/raw?name='+encodeURIComponent(f.name)+'" download>&#11015;</a>'
-      +(pend?'<button class="ico" style="font-size:11px;color:#3d6;text-decoration:none;display:inline-block" title="keep this file" onclick="delUndo(\''+jsq(f.name)+'\')">undo</button>'
-              :'<button class="ico del" title="delete (a few seconds to undo)" onclick="del(\''+jsq(f.name)+'\')">&#10005;</button>')+'</td></tr>';
+      +(pend?'<button class="ico" style="font-size:11px;color:#3d6;margin-left:8px" title="keep this file" onclick="delUndo(\''+jsq(f.name)+'\')">undo</button>'
+              :'<button class="ico del'+(delArm===f.name?' armed':'')+'" title="delete: click twice, then a few seconds to undo" onclick="del(\''+jsq(f.name)+'\')">&#10005;</button>')+'</td></tr>';
   });
   tb.innerHTML=h||'<tr><td colspan="5" style="color:#555;padding:12px">No files yet</td></tr>';
   if(libEdit!==null){var el=document.getElementById('lrn');if(el){el.focus();el.select();}}
@@ -1466,12 +1468,18 @@ function jsq(s){return esc(String(s).replace(/\\/g,'\\\\').replace(/'/g,"\\'"));
 // The row strikes through while the DELETE is in flight, then vanishes from
 // the LOCAL list — a full /files refetch streams every sidecar (~10 s on a
 // big card), so the table never waits on one to reflect what just happened.
-// ONE CLICK, THEN A FEW SECONDS TO TAKE IT BACK (12-23, Arlo: keep the cross-out, add an undo before it really
-// goes). The row is struck through with "undo" where the X was; nothing is sent to the module until the time
+// TWO CLICKS, THEN A FEW SECONDS TO TAKE IT BACK (12-23, Arlo: keep the two clicks and the cross-out, add an undo
+// before it really goes). The row is struck through with "undo" where the X was; nothing is sent to the module until the time
 // is up, so an undo (or closing the page) leaves the file alone. Several rows can be waiting at once.
-var delArm=null,delQ={},DEL_WAIT=6000;
+var delArm=null,delArmT=null,delQ={},DEL_WAIT=6000;
 function del(name){
   if(delQ[name])return;
+  if(delArm!==name){                       // first click ARMS (bright red, 3 s), as before
+    delArm=name;renderFiles();
+    clearTimeout(delArmT);delArmT=setTimeout(function(){delArm=null;renderFiles();},3000);
+    return;
+  }
+  delArm=null;clearTimeout(delArmT);       // second click: struck through, and the undo time starts
   delQ[name]=setTimeout(function(){
     fetch('/files?name='+encodeURIComponent(name),{method:'DELETE'}).then(function(r){
       delete delQ[name];
