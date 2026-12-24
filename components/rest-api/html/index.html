@@ -528,7 +528,7 @@ body.nosbar .sbar{display:none}
 /* a long name is cut with an ellipsis so the row's buttons (load, download, delete) stay inside the card; the full name is the hover */
 #ftab canvas.wf{width:64px}
 #ftab td:not(.nm){white-space:nowrap;width:1px;padding-left:3px;padding-right:3px}   /* every column but the name is only as wide as what is in it: they close up to the right */
-#ftab tr.gone td:not(:last-child){text-decoration:line-through;opacity:.45}
+tr.gone td:not(:last-child){text-decoration:line-through;opacity:.45}
 /* the row's own controls, slim (12-23): bare glyphs for download and delete, the folder as plain text you can pick from */
 .ico{display:inline-block;min-width:22px;text-align:center;background:none;border:0;padding:2px 3px;cursor:pointer;color:#9ab;font-size:13px;font-family:monospace;text-decoration:none;border-radius:2px}
 .ico:hover{color:#fff}
@@ -1177,17 +1177,18 @@ function loadMods(){
   fetch('/trk/list').then(function(r){return r.json();}).then(function(d){
     var h='';
     (d.modules||[]).forEach(function(m){
-      h+='<tr><td>'+esc(m.name)+'</td><td>'+(m.size?Math.round(m.size/1024)+'KB':'')+'</td><td style="white-space:nowrap">'
+      h+='<tr'+dqGone('mod:'+m.name)+'><td>'+esc(m.name)+'</td><td>'+(m.size?Math.round(m.size/1024)+'KB':'')+'</td><td style="white-space:nowrap">'
         +'<a class="btn" style="text-decoration:none" href="/trk/get?name='+encodeURIComponent(m.name)+'" download="'+esc(m.name)+'">&#11015;</a> '
-        +'<button class="btn del" onclick="delMod(\''+jsq(m.name)+'\')">&#10005;</button></td></tr>';
+        +dqCell('mod:'+m.name,'delMod(\''+jsq(m.name)+'\')')+'</td></tr>';
     });
     tb.innerHTML=h||'<tr><td colspan="3" style="color:#555;padding:8px">No modules yet</td></tr>';
   }).catch(function(){tb.innerHTML='<tr><td colspan="3" class="er">Failed to load</td></tr>';});
 }
 function delMod(name){
-  if(!confirm('Delete '+name+'?'))return;
-  fetch('/trk/delete?name='+encodeURIComponent(name),{method:'DELETE'}).then(function(r){
-    if(r.ok)loadMods();else alert('Delete failed');
+  dqClick('mod:'+name,loadMods,function(){
+    fetch('/trk/delete?name='+encodeURIComponent(name),{method:'DELETE'}).then(function(r){
+      if(r.ok)loadMods();else alert('Delete failed');
+    });
   });
 }
 
@@ -1493,6 +1494,23 @@ function del(name){
   renderFiles();
 }
 function delUndo(name){if(delQ[name]){clearTimeout(delQ[name]);delete delQ[name];renderFiles();}}
+// THE SAME DELETE FOR THE SMALLER LISTS (12-24: kits and patches, tracker modules, radio stations): the first click
+// arms the X, the second strikes the row through, and nothing is sent until DEL_WAIT has passed without an undo.
+// key names the row across lists; redraw repaints its list; send does the delete when the time is up.
+var dq={arm:null,armT:null,q:{}};
+function dqClick(key,redraw,send){
+  if(dq.q[key])return;
+  if(dq.arm!==key){dq.arm=key;redraw();clearTimeout(dq.armT);dq.armT=setTimeout(function(){if(dq.arm===key){dq.arm=null;redraw();}},3000);return;}
+  dq.arm=null;clearTimeout(dq.armT);
+  dq.q[key]={redraw:redraw,t:setTimeout(function(){delete dq.q[key];send();},DEL_WAIT)};
+  redraw();
+}
+function dqUndo(key){var e=dq.q[key];if(e){clearTimeout(e.t);delete dq.q[key];e.redraw();}}
+function dqCell(key,onclick){
+  if(dq.q[key])return '<button class="ico" style="font-size:11px;color:#3d6" title="keep it" onclick="dqUndo(\''+jsq(key)+'\')">undo</button>';
+  return '<button class="btn del'+(dq.arm===key?' armed':'')+'" onclick="'+onclick+'">&#10005;</button>';
+}
+function dqGone(key){return dq.q[key]?' class="gone"':'';}
 
 var MOD_EXTS=['mod','xm','it','s3m','669','mtm','okt','ult','far','med','dbm','amf','ptm','stm','dmf','gdm','imf','liq','mdl','pt3','oxm','digi','emod'];
 // formats the DEVICE converts on import (helix MP3 + PCM WAV/AIFF at any depth/
@@ -2869,7 +2887,6 @@ function rpSetCard(inner,asTable){
 // GET /presets?m=<machine> (files on the card); save / load / delete are one key each in a /remote/params post.
 // Read once when the machine's settings load and after each action: no timer.
 function psKind(){return curMach==='Drums'?{k:'kit',w:'KIT',cur:'kit'}:curMach==='Synth'?{k:'pat',w:'PATCH',cur:'pat'}:null;}
-var psArm=null,psArmT=0;
 var PSK=[null,null,{m:'Drums',k:'kit',cur:'kit',w:'kit'},{m:'Synth',k:'pat',cur:'pat',w:'patch'}];
 function psLoad(){   // the MACHINE card's line: what is loaded, and a name to save it under
   var el=document.getElementById('pscard'),K=psKind();if(!el)return;
@@ -2894,10 +2911,10 @@ function psList(){
     var ns=rs[0].names||[],up=ns.map(function(x){return x.toUpperCase();});
     var bn=(rs[1].names||[]).filter(function(n){return up.indexOf(n.toUpperCase())<0;}),h='';
     var row=function(n,file){
-      var on=(n===cur);
-      h+='<tr><td'+(on?' style="color:#6e9"':'')+'>'+esc(n)+'</td><td style="color:#888;font-size:11px">'+(on?'loaded':file?'':'built in')+'</td>'
-        +'<td style="white-space:nowrap;text-align:right">'+(live?'<button class="btn" onclick="psDo(\'load\',\''+jsq(n)+'\')">load</button> ':'')
-        +(file?'<button class="btn del'+(psArm===n?' armed':'')+'" onclick="psDel(\''+jsq(n)+'\')">&#10005;</button>':'')+'</td></tr>';
+      var on=(n===cur),dk='ps:'+T.m+':'+n;
+      h+='<tr'+dqGone(dk)+'><td'+(on?' style="color:#6e9"':'')+'>'+esc(n)+'</td><td style="color:#888;font-size:11px">'+(on?'loaded':file?'':'built in')+'</td>'
+        +'<td style="white-space:nowrap;text-align:right">'+(live&&!dq.q[dk]?'<button class="btn" onclick="psDo(\'load\',\''+jsq(n)+'\')">load</button> ':'')
+        +(file?dqCell(dk,'psDel(\''+jsq(n)+'\')'):'')+'</td></tr>';
     };
     ns.forEach(function(n){row(n,true);});bn.forEach(function(n){row(n,false);});
     if(!h)h='<tr><td colspan="3" style="color:#888">no saved '+T.w+(T.w==='patch'?'es':'s')+' yet &mdash; name one with Save as on the MACHINE card</td></tr>';
@@ -2917,15 +2934,14 @@ function psSave(){
   if(!/^[A-Za-z0-9_-][A-Za-z0-9._ -]{0,10}$/.test(n)){psSay('a name is 1-11 letters, digits, spaces, . _ or -',true);return;}
   var b={};b[K.k+'save']=n;psPost(b);
 }
-function psDo(what,n){
-  var T=PSK[filesTabN];if(!T)return;
+function psDo(what,n,T0){
+  var T=T0||PSK[filesTabN];if(!T)return;
   if(curMach===T.m){var b={};b[T.k+what]=n;psPost(b);return;}
   if(what==='del')fetch('/presets?m='+T.m+'&name='+encodeURIComponent(n),{method:'DELETE'}).then(function(){psList();}).catch(function(){});
 }
-function psDel(n){   // a second click within 3 s deletes: no confirm() window (the sample list's idiom)
-  if(psArm===n&&Date.now()-psArmT<3000){psArm=null;psDo('del',n);return;}
-  psArm=n;psArmT=Date.now();psList();
-  setTimeout(function(){if(psArm===n){psArm=null;psList();}},3000);
+function psDel(n){   // two clicks, then the undo time (dqClick); the list it was clicked in is the one it is deleted from
+  var T=PSK[filesTabN];if(!T)return;
+  dqClick('ps:'+T.m+':'+n,psList,function(){psDo('del',n,T);});
 }
 function rpLoad(retry){
   fetch('/remote/params').then(function(r){return r.json();}).then(function(d){
@@ -3100,15 +3116,15 @@ function rdState(){
     document.getElementById('rdbuf').style.width=(d.buf||0)+'%';
     var rb=document.getElementById('rdbtn');rdAct=act;rdSel=d.sel||0;rb.textContent=act?'Stop':'Play';rb.style.color=rb.style.borderColor=act?'#48f':'#3d6';   // Stop is blue, Play is green
     var box=document.getElementById('rdstations');
-    var sig=st.map(function(s){return (s.name||s)+(s.saved?'*':'');}).join('|')+'#'+d.sel+(act?'+':'-');
+    var sig=st.map(function(s){return (s.name||s)+(s.saved?'*':'');}).join('|')+'#'+d.sel+(act?'+':'-')+'#'+dq.arm+'#'+Object.keys(dq.q).join('|');
     if(box.dataset.sig!==sig){                       // rebuild on any list change, or when the marked row moves
       box.dataset.sig=sig;var h='';
       st.forEach(function(s,i){
-        var on=(i===d.sel);
-        h+='<tr><td style="cursor:pointer'+(on?(act?';color:#3d6':';color:#48f'):'')+'" onclick="rdPlayStation('+i+')">'+esc(s.name||s)+'</td>'
+        var on=(i===d.sel),nm=s.name||s,dk='rd:'+nm;
+        h+='<tr'+dqGone(dk)+'><td style="cursor:pointer'+(on?(act?';color:#3d6':';color:#48f'):'')+'" onclick="rdPlayStation('+i+')">'+esc(s.name||s)+'</td>'
           +'<td style="color:#888;font-size:11px">'+(on&&act?'playing':on?'selected':'')+'</td>'
           +'<td style="white-space:nowrap;text-align:right"><button class="btn" style="color:#3d6;border-color:#3d6" onclick="rdPlayStation('+i+')">play</button>'
-          +(s.saved?' <button class="btn del'+(rdArm===i?' armed':'')+'" onclick="rdDelStation('+i+')">&#10005;</button>':'')+'</td></tr>';
+          +(s.saved?' '+dqCell(dk,'rdDelStation(\''+jsq(nm)+'\')'):'')+'</td></tr>';
       });
       box.innerHTML=h;
     }
@@ -3127,12 +3143,16 @@ function rdSaveStation(){
     document.getElementById('rdstations').dataset.sig='';setTimeout(rdState,300);
   }).catch(function(){msg.className='msg er';msg.textContent='Not added: switch the module to the Radio machine.';});
 }
-var rdArm=-1;   // the row whose delete is armed: the first click arms it, the second deletes
-function rdDelStation(i){
-  var box=document.getElementById('rdstations');
-  if(rdArm!==i){rdArm=i;box.dataset.sig='';rdState();setTimeout(function(){if(rdArm===i){rdArm=-1;box.dataset.sig='';rdState();}},4000);return;}
-  rdArm=-1;
-  fetch('/radio/station/del?i='+i,{method:'POST'}).then(function(){box.dataset.sig='';setTimeout(rdState,300);}).catch(function(){});
+// two clicks, then the undo time (dqClick). The module deletes by position, and the list can have changed while
+// the row waited, so the position is looked up by name at the moment it is sent.
+function rdDelStation(nm){
+  dqClick('rd:'+nm,rdState,function(){
+    fetch('/radio/state').then(function(r){return r.json();}).then(function(d){
+      var i=-1;(d.stations||[]).forEach(function(s,k){if(i<0&&(s.name||s)===nm&&s.saved)i=k;});
+      if(i<0)return;
+      return fetch('/radio/station/del?i='+i,{method:'POST'});
+    }).then(function(){setTimeout(rdState,300);}).catch(function(){});
+  });
 }
 // parse an .m3u/.m3u8 playlist in-browser and add each stream via /radio/station/save
 function rdImportM3u(files){

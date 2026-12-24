@@ -22,6 +22,7 @@
 #include "machine.h"
 #include "sample_ram.h"
 #include "editor_priv.h"
+#include "btnline.h"
 
 static char s_src_seen[ED_NAME_LEN];   // ed.src the view was last reset for (editor_ambient)
 
@@ -135,13 +136,20 @@ static void readout(void)
     s_rd_sig = rd_sig();
 }
 
+static void hint(void);
+static bool s_hint_play;
 static void hint(void)
 {
     _bg = TFT_BLACK; _fg = (color_t){90, 90, 90};
     TFT_setFont(DEF_SMALL_FONT, NULL);
     CLEAR_RECT(0, _height - TFT_getfontheight() - 2, _width, TFT_getfontheight() + 2);
-    TFT_print("turn:pick  press:grab  hold:setup  TR1:play/stop", 6, _height - TFT_getfontheight() - 1);
+    TFT_print("turn:pick  press:grab  hold:setup", 6, _height - TFT_getfontheight() - 1);
+    // what TR1 does now, in the transport colours (12-24, as the button line elsewhere): PLAY green, STOP blue
+    const char *w = editor_auditioning() ? "STOP" : "PLAY";
+    _fg = editor_auditioning() ? BTNLINE_STOP : BTNLINE_PLAY;
+    TFT_print((char *)w, _width - 6 - TFT_getStringWidth((char *)w), _height - TFT_getfontheight() - 1);
     TFT_setFont(DEFAULT_FONT, NULL);
+    s_hint_play = editor_auditioning();
 }
 
 // the strip was painted while a peak scan was still filling it: repaint once
@@ -176,6 +184,7 @@ static int editor_live_handler(int it_id, int event, void *ev_data)
                 editor_audition(!editor_auditioning());
                 readout();
             }
+            if (editor_auditioning() != s_hint_play) hint();     // (TR1, the web, or the audition ended by itself)
             // the playhead is the only thing allowed to move at 300 ms — a full
             // strip repaint on this tick would starve the PSRAM audio path
             if (editor_auditioning()) { wave_sync(); wave_edit_playhead(&s_wave); }
