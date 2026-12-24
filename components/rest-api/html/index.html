@@ -525,6 +525,9 @@ body.nosbar .sbar{display:none}
    same reasoning. The two other accent FILLS in this sheet stay filled: .mdot.ws
    is a status lamp and .mkey.on is a key being held, and neither is a selection. */
 .ren{cursor:pointer;border-bottom:1px dotted #555}
+/* a long name is cut with an ellipsis so the row's buttons (load, download, delete) stay inside the card; the full name is the hover */
+#ftab canvas.wf{width:64px}
+#ftab td.nm{max-width:92px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* KEYBOARD card (ids stay midi*: it is the MIDI stack underneath): octave
    arrows, transport dot, view-shift buttons, full-width mode */
 /* .row.tight>* forces padding:3px 14px on every child — these need their own */
@@ -818,7 +821,7 @@ body.nosbar .sbar{display:none}
   <div class="card pnl" id="rdcard" style="display:none">
     <b class="ph" style="padding:0;margin:0">RADIO</b>
   <div class="card">
-  <div class="row tight" style="align-items:center"><b id="rdname" style="flex:1;font-size:16px">&#8212;</b><span id="rdstate" style="color:#aaa">&#8212;</span><button class="btn del" style="flex:0 0 58px;margin-left:8px" onclick="rdStop()">Stop</button></div>
+  <div class="row tight" style="align-items:center"><b id="rdname" style="flex:1;font-size:16px">&#8212;</b><span id="rdstate" style="color:#aaa">&#8212;</span><button class="btn" id="rdbtn" style="flex:0 0 58px;margin-left:8px" onclick="rdToggle()">Stop</button></div>
   <div id="rdtitle" style="margin-top:4px;min-height:1.2em"></div>
   <div class="bar" style="margin-top:6px"><i id="rdbuf" style="width:0%"></i></div>
   <div id="rdtech" style="margin-top:6px;color:#888;font-size:11px">&#8212;</div>
@@ -1230,17 +1233,13 @@ function renderFiles(){
   files.forEach(function(f){
     var bpm=f.bpm?f.bpm.toFixed(1):'';        // no tempo = nothing, not a dash
     var nameCell;
-    if(f.name===libEdit){   // inline edit box, same idiom as the batch list
-      // OK sits BEFORE the field (Arlo 2026-09-11). The Name column is only as
-      // wide as an 8-char name, so button + field must be held on ONE line or
-      // they stack and the row grows — hence the flex wrapper, not a bare pair.
-      nameCell='<div style="display:flex;align-items:center;gap:5px">'
-        +'<button class="btn" onclick="libCommit(\''+jsq(f.name)+'\')">OK</button>'
-        +'<input id="lrn" value="'+esc(f.name)+'" maxlength="31" style="width:200px;padding:2px 4px;background:#000;color:#fff;border:1px solid #0af" '
-        +'onkeydown="if(event.key===\'Enter\')libCommit(\''+jsq(f.name)+'\');else if(event.key===\'Escape\')libCancel()">'
-        +'</div>';
+    if(f.name===libEdit){   // inline edit box
+      // NO OK BUTTON, AND NOTHING MOVES (Arlo 12-23): the box is exactly as wide as the name column, a long name
+      // scrolls sideways inside it; Enter saves, Esc cancels.
+      nameCell='<input id="lrn" value="'+esc(f.name)+'" maxlength="31" title="Enter saves, Esc cancels" style="width:100%;box-sizing:border-box;padding:2px 4px;background:#000;color:#fff;border:1px solid #0af" '
+        +'onkeydown="if(event.key===\'Enter\')libCommit(\''+jsq(f.name)+'\');else if(event.key===\'Escape\')libCancel()">';
     }else{
-      nameCell='<span class="ren" title="rename in place" onclick="libRename(\''+jsq(f.name)+'\')">'+esc(f.name)+'</span>';
+      nameCell='<span class="ren" title="'+esc(f.name)+' (click to rename)" onclick="libRename(\''+jsq(f.name)+'\')">'+esc(f.name)+'</span>';
     }
     // the folder pull-down rides in the actions cell: it shows where the file
     // lives; picking another folder moves it (audio+sidecar+slices together)
@@ -1254,11 +1253,11 @@ function renderFiles(){
     // within 3 s in the same place deletes — no confirm() window
     var armed=(delArm===f.name);
     var pend=(delPend===f.name);   // strike-through while the DELETE is in flight
-    h+='<tr'+(pend?' style="text-decoration:line-through;opacity:.45"':'')+'><td>'+nameCell+'</td>'
+    h+='<tr'+(pend?' style="text-decoration:line-through;opacity:.45"':'')+'><td class="nm">'+nameCell+'</td>'
       +'<td>'+bpm+'</td>'
       +'<td style="color:#9ab">'+mmss(f.dur)+'</td>'
       +'<td>'+(f.size?(Math.round(f.size/1024))+'KB':'')+'</td>'
-      +'<td><canvas class="wf" width="78" height="24" data-name="'+esc(f.name)+'" style="vertical-align:middle;background:#000;border-radius:2px"></canvas></td>'
+      +'<td><canvas class="wf" width="78" height="24" data-name="'+esc(f.name)+'" title="play on this computer (click again to stop)" onclick="wfPlay(\''+jsq(f.name)+'\')" style="vertical-align:middle;background:#000;border-radius:2px;cursor:pointer'+(wfPlaying===f.name?';outline:1px solid #3d6':'')+'"></canvas></td>'
       +'<td style="white-space:nowrap">'
       +dirSel+' '
       +ldCtl(f.name)
@@ -1268,6 +1267,63 @@ function renderFiles(){
   tb.innerHTML=h||'<tr><td colspan="6" style="color:#555;padding:12px">No files yet</td></tr>';
   if(libEdit!==null){var el=document.getElementById('lrn');if(el){el.focus();el.select();}}
   wfLazy();
+}
+
+// ---- click a waveform: the file plays ON THIS COMPUTER (12-23). It is streamed from /files/raw and scheduled
+// chunk by chunk as it arrives, so a long file starts at once; a second click, or a click on another, stops it.
+// The module's own audio is not involved. WAV, AIFF and headerless RAW are read here (16-bit, 44.1 kHz).
+var wfAC=null,wfAbort=null,wfPlaying='';
+function wfMark(){document.querySelectorAll('canvas.wf').forEach(function(c){c.style.outline=(c.dataset.name===wfPlaying)?'1px solid #3d6':'';});}
+function wfStop(){if(wfAbort){try{wfAbort.abort();}catch(e){}wfAbort=null;}if(wfAC){try{wfAC.close();}catch(e){}wfAC=null;}wfPlaying='';wfMark();}
+function wfHeader(u){
+  var dv=new DataView(u.buffer,u.byteOffset,u.length),id=function(o){return String.fromCharCode(u[o],u[o+1],u[o+2],u[o+3]);};
+  var o={ch:2,be:false,off:0,len:Infinity},p=12;
+  if(u.length>12&&id(0)==='RIFF'){
+    o.off=44;
+    while(p+8<=u.length){var sz=dv.getUint32(p+4,true);
+      if(id(p)==='fmt '&&p+12<=u.length)o.ch=dv.getUint16(p+10,true)||2;
+      if(id(p)==='data'){o.off=p+8;o.len=sz;break;}
+      p+=8+sz+(sz&1);}
+  }else if(u.length>12&&id(0)==='FORM'){
+    o.be=true;o.off=54;
+    while(p+8<=u.length){var sz2=dv.getUint32(p+4,false);
+      if(id(p)==='COMM'&&p+10<=u.length)o.ch=dv.getUint16(p+8,false)||2;
+      if(id(p)==='SSND'&&p+12<=u.length){o.off=p+16+dv.getUint32(p+8,false);o.len=sz2-8;break;}
+      p+=8+sz2+(sz2&1);}
+  }
+  if(o.ch>2)o.ch=2;
+  return o;
+}
+function wfPlay(name){
+  var was=wfPlaying;wfStop();
+  if(was===name)return;
+  var AC=window.AudioContext||window.webkitAudioContext;if(!AC||!window.AbortController)return;
+  var ac=wfAC=new AC({sampleRate:44100}),ab=wfAbort=new AbortController();
+  wfPlaying=name;wfMark();
+  fetch('/files/raw?name='+encodeURIComponent(name),{signal:ab.signal}).then(function(r){
+    if(!r.ok||!r.body)throw 0;
+    var rd=r.body.getReader(),pend=new Uint8Array(0),hdr=null,left=Infinity,t=0;
+    var done=function(){var w=Math.max(0,t-ac.currentTime);setTimeout(function(){if(ac===wfAC)wfStop();},w*1000+250);try{ab.abort();}catch(e){}};
+    var pump=function(){return rd.read().then(function(x){
+      if(ac!==wfAC)return;
+      if(x.value){var c=new Uint8Array(pend.length+x.value.length);c.set(pend);c.set(x.value,pend.length);pend=c;}
+      if(!hdr){
+        if(pend.length<8192&&!x.done)return pump();
+        hdr=wfHeader(pend);left=hdr.len;pend=pend.subarray(Math.min(hdr.off,pend.length));
+      }
+      var fb=2*hdr.ch,n=Math.floor(Math.min(pend.length,left)/fb);
+      if(n>0&&(n>=8192||x.done||n*fb>=left)){
+        var buf=ac.createBuffer(hdr.ch,n,44100),dv=new DataView(pend.buffer,pend.byteOffset,n*fb);
+        for(var ch=0;ch<hdr.ch;ch++){var d=buf.getChannelData(ch);for(var i=0;i<n;i++)d[i]=dv.getInt16((i*hdr.ch+ch)*2,!hdr.be)/32768;}
+        var src=ac.createBufferSource();src.buffer=buf;src.connect(ac.destination);
+        if(t<ac.currentTime+0.05)t=ac.currentTime+0.2;     // the first chunk, or the download fell behind: a little lead
+        src.start(t);t+=n/44100;left-=n*fb;pend=pend.slice(n*fb);
+      }
+      if(x.done||left<=0){done();return;}
+      return pump();
+    });};
+    return pump();
+  }).catch(function(){if(ac===wfAC)wfStop();});
 }
 
 // ---- waveform thumbnails: lazy-fetch /peaks per row as it scrolls into view ---
@@ -3028,6 +3084,7 @@ function rdState(){
     document.getElementById('rdtitle').textContent=d.err?d.err:(act?(d.title||''):'');
     document.getElementById('rdtech').textContent=(act&&d.bitrate)?(d.bitrate+' kbps  '+d.samprate+' Hz'+(d.reconnects?('  reconn '+d.reconnects):'')+(d.underruns?('  drops '+d.underruns):'')):'\u2014';
     document.getElementById('rdbuf').style.width=(d.buf||0)+'%';
+    var rb=document.getElementById('rdbtn');rdAct=act;rdSel=d.sel||0;rb.textContent=act?'Stop':'Play';rb.style.color=rb.style.borderColor=act?'#48f':'#3d6';   // Stop is blue, Play is green
     var box=document.getElementById('rdstations');
     var sig=st.map(function(s){return (s.name||s)+(s.saved?'*':'');}).join('|')+'#'+d.sel+(act?'+':'-');
     if(box.dataset.sig!==sig){                       // rebuild on any list change, or when the marked row moves
@@ -3045,6 +3102,8 @@ function rdState(){
 }
 function rdPlayStation(i){fetch('/radio/play?station='+i,{method:'POST'}).catch(function(){});}
 function rdStop(){fetch('/radio/stop',{method:'POST'}).catch(function(){});}
+var rdAct=false,rdSel=0;
+function rdToggle(){if(rdAct)rdStop();else rdPlayStation(rdSel);setTimeout(rdState,300);}
 function rdSaveStation(){
   var e=document.getElementById('rdurl'),u=e.value.trim(),msg=document.getElementById('rdm3umsg');if(!u)return;
   var nm='custom';try{nm=new URL(u).hostname.replace(/^www\./,'');}catch(x){}

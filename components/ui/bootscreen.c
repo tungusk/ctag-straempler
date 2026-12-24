@@ -79,6 +79,7 @@ void ui_wave_draw(int x0, int y0);
 
 void bootscreen_draw(const char *version, const char *const *lines, int n){
     TFT_fillScreen(TFT_BLACK);
+    ui_wave_draw((_width - 88) / 2, (_height - 33) / 2);       // first, so it is back at once (see wy below)
     _bg = TFT_BLACK;
     font_transparent = 0;
 
@@ -88,7 +89,11 @@ void bootscreen_draw(const char *version, const char *const *lines, int n){
     int k = 2;
     if (hero_width(name, k) > _width - 8) k = 1;        // (bold, it is 312 of the 320: 4 a side)
     const int fh = 24 * k;
-    int y = 8 + (fh / 7) + 3, cx = _width / 2;
+    // THE WAVE DOES NOT MOVE (Arlo 12-23): it is where the restart mark has it, the middle of the screen, and the
+    // page is laid out around it, the name over it and the log under it. Every line has its own row from the
+    // start, so the card's lines arriving later move nothing either.
+    const int wy = (_height - 33) / 2;
+    int y = wy - fh - 12, cx = _width / 2;
     hero_draw(name, (_width - hero_width(name, k)) / 2, y, k, 3, &cx);
     {   hglyph_t g; int top = y;
         if (hero_glyph('A', &g)) top = y + g.yoff * k;          // the top of the capitals
@@ -97,10 +102,8 @@ void bootscreen_draw(const char *version, const char *const *lines, int n){
         TFT_fillRect(cx + d / 2 + 1,     top - d - 3, d, d, _fg);
     }
 
-    // the wave from the front panel, under the name
-    y += fh + 8;
-    ui_wave_draw((_width - 88) / 2, y);
-    y += 33 + 8;
+    // the wave from the front panel, under the name, exactly where ui_wait_mark draws it
+    y = wy + 33 + 8;
 
     // the log: version tag (the first word of version.txt), then the caller's lines
     TFT_setFont(SMALL_FONT, NULL);
@@ -116,7 +119,7 @@ void bootscreen_draw(const char *version, const char *const *lines, int n){
     s_next_y = y;
 
     // the quip, with the cursor a verbose boot leaves blinking
-    _fg = (color_t){40, 210, 100};                  // the UI's own green: pure 0,255,0 reads as yellow on this panel (Arlo 12-23)
+    _fg = (color_t){35, 120, 255};                  // blue (Arlo 12-23; the UI's green before, and pure 0,255,0 reads as yellow on this panel)
     y = _height - 2 * ROW - MARGIN;
     cj("wrover, wanderer, nomad, vagabond,", y, 0); y += ROW;
     {   const int xe = cj("call me what you will", y, 10);

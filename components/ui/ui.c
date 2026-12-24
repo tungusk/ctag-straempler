@@ -318,6 +318,9 @@ static void displayWake(void){
     TFT_display_init();
     printf("OK\r\n");
     TFT_setRotation(LANDSCAPE_FLIP);       // (configDisplay sets it again with the rest; the hourglass needs it now)
+    // ---- Detect maximum read speed ---- (before the page: its test line is painted over)
+    max_rdclock = find_rd_speed();
+    printf("SPI: Max rd speed = %u\r\n", max_rdclock);
     boot_page_early();
     s_disp_spi_early = spi;
 }
@@ -325,9 +328,8 @@ static void displayWake(void){
 void configDisplay(){
     spi_lobo_device_handle_t spi = s_disp_spi_early;
 	
-	// ---- Detect maximum read speed ----
-	max_rdclock = find_rd_speed();
-	printf("SPI: Max rd speed = %u\r\n", max_rdclock);
+	// (the read-speed test and the rotation moved to displayWake, 12-23: the test draws a line across the middle
+	// of the screen and TFT_setRotation clears it, and the boot page is already up by now)
 
     // ==== Set SPI clock used for display operations ====
     // settings.tftclk (MHz, per unit). WE default to 40, not the library's 26:
@@ -345,7 +347,6 @@ void configDisplay(){
     }
     printf("SPI: Changed speed to %u\r\n", spi_lobo_get_speed(spi));
     TFT_setGammaCurve(DEFAULT_GAMMA_CURVE);
-	TFT_setRotation(LANDSCAPE_FLIP);
 	// NOTE: tft_shadow_init() is NOT called at boot anymore — its 230 KB PSRAM
 	// claim starved libxmp (tracker "FAIL: no memory"). The /screenshot handler
 	// allocates it lazily on first use and kicks a redraw to fill it.
