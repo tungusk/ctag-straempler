@@ -105,7 +105,7 @@ static esp_err_t radio_state_handler(httpd_req_t *req)
     for (int i = 0; i < rd_n_stations; i++) {
         cJSON *st = cJSON_CreateObject();
         cJSON_AddStringToObject(st, "name", rd_stations[i].name);
-        cJSON_AddBoolToObject(st, "saved", i >= RADIO_N_DEFAULT);   // built-ins aren't deletable
+        cJSON_AddBoolToObject(st, "saved", rd_n_stations > 1);       // (deletable: all of them, down to the last one)
         cJSON_AddItemToArray(arr, st);
     }
     char *s = cJSON_PrintUnformatted(o);

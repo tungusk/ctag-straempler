@@ -14,7 +14,7 @@
 #include "radio_priv.h"
 #include "ui_call.h"      // ui_fast_tick_request
 
-static const color_t COL_STOP = {235, 40, 30};     // (12-23, Arlo: STOPPED in red here, on black, no box)
+static const color_t COL_STOP = {35, 120, 255};    // blue = stopped, as on Tape (the word on black, no box)
 static const color_t COL_BUF  = {230, 170, 0};
 static const color_t COL_PLAY = {40, 200, 90};
 static const color_t COL_ERR  = {220, 60, 40};

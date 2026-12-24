@@ -39,15 +39,18 @@ int rd_n_stations = 0;
 
 static void radio_stations_save(void)
 {
-    cJSON *arr = cJSON_CreateArray();
-    for (int i = RADIO_N_DEFAULT; i < rd_n_stations; i++) {
+    // the WHOLE list, under "all" (12-23: every station can be deleted, the built-in ones too; a card without the
+    // file starts from the built-in six again). An older file is a bare array of the added ones only.
+    cJSON *root = cJSON_CreateObject();
+    cJSON *arr = cJSON_AddArrayToObject(root, "all");
+    for (int i = 0; i < rd_n_stations; i++) {
         cJSON *e = cJSON_CreateObject();
         cJSON_AddStringToObject(e, "name", rd_stations[i].name);
         cJSON_AddStringToObject(e, "url", rd_stations[i].url);
         cJSON_AddItemToArray(arr, e);
     }
-    char *s = cJSON_Print(arr);
-    cJSON_Delete(arr);
+    char *s = cJSON_Print(root);
+    cJSON_Delete(root);
     if (s) { writeJSONFile(RADIO_STATIONS_FILE, s); free(s); }
 }
 
@@ -56,9 +59,12 @@ void radio_stations_load(void)
     memcpy(rd_stations, DEFAULTS, sizeof(DEFAULTS));
     rd_n_stations = RADIO_N_DEFAULT;
     cJSON *root = readJSONFileAsCJSON(RADIO_STATIONS_FILE);
-    if (root && cJSON_IsArray(root)) {
+    cJSON *list = root;
+    cJSON *all = (root && cJSON_IsObject(root)) ? cJSON_GetObjectItemCaseSensitive(root, "all") : NULL;
+    if (cJSON_IsArray(all) && cJSON_GetArraySize(all) > 0) { list = all; rd_n_stations = 0; }   // the file IS the list
+    if (list && cJSON_IsArray(list)) {
         cJSON *e;
-        cJSON_ArrayForEach(e, root) {
+        cJSON_ArrayForEach(e, list) {
             if (rd_n_stations >= RADIO_MAX_ST) break;
             cJSON *nm = cJSON_GetObjectItemCaseSensitive(e, "name");
             cJSON *u  = cJSON_GetObjectItemCaseSensitive(e, "url");
@@ -86,7 +92,7 @@ int radio_station_add(const char *name, const char *url)
 
 int radio_station_del(int idx)
 {
-    if (idx < RADIO_N_DEFAULT || idx >= rd_n_stations) return -1;   // built-ins are permanent
+    if (idx < 0 || idx >= rd_n_stations || rd_n_stations <= 1) return -1;   // any of them, but never the last one
     for (int i = idx; i < rd_n_stations - 1; i++) rd_stations[i] = rd_stations[i + 1];
     rd_n_stations--;
     if (idx < rd.sel) rd.sel--;                 // keep pointing at the same station (#112)

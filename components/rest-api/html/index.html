@@ -818,16 +818,16 @@ body.nosbar .sbar{display:none}
   <div class="card pnl" id="rdcard" style="display:none">
     <b class="ph" style="padding:0;margin:0">RADIO</b>
   <div class="card">
-  <div class="row tight" style="align-items:center"><b style="flex:1;color:#0af">NOW PLAYING</b><span id="rdstate" style="color:#aaa">&#8212;</span></div>
-  <div class="kv" id="rdinfo" style="margin-top:4px">&#8212;</div>
+  <div class="row tight" style="align-items:center"><b id="rdname" style="flex:1;font-size:16px">&#8212;</b><span id="rdstate" style="color:#aaa">&#8212;</span><button class="btn del" style="flex:0 0 58px;margin-left:8px" onclick="rdStop()">Stop</button></div>
+  <div id="rdtitle" style="margin-top:4px;min-height:1.2em"></div>
   <div class="bar" style="margin-top:6px"><i id="rdbuf" style="width:0%"></i></div>
+  <div id="rdtech" style="margin-top:6px;color:#888;font-size:11px">&#8212;</div>
   </div>
   <label>Stations</label>
-  <div class="row" id="rdstations" style="flex-wrap:wrap"></div>
-  <label style="margin-top:10px">Custom stream URL (MP3, any rate)</label>
-  <div class="row"><input id="rdurl" placeholder="http://.../stream.mp3" onkeydown="if(event.key==='Enter')rdPlayUrl()"><button class="btn" style="flex:0 0 58px" onclick="rdPlayUrl()">Play</button><button class="btn" style="flex:0 0 58px" onclick="rdSaveStation()">Save</button></div>
-  <div class="row" style="margin-top:4px"><input type="file" id="rdm3u" accept=".m3u,.m3u8,audio/x-mpegurl,audio/mpegurl" style="display:none" onchange="rdImportM3u(this.files)"><button class="btn" style="flex:0 0 auto" onclick="document.getElementById('rdm3u').click()">Import .m3u playlist&#8230;</button><span class="msg" id="rdm3umsg" style="flex:1;align-self:center"></span></div>
-  <div class="row" style="margin-top:8px"><button class="btn del" style="flex:0 0 88px" onclick="rdStop()">Stop</button></div>
+  <table><tbody id="rdstations"></tbody></table>
+  <label style="margin-top:10px">Add a station (MP3 stream URL, or an .m3u playlist)</label>
+  <div class="row"><input id="rdurl" placeholder="http://.../stream.mp3" onkeydown="if(event.key==='Enter')rdSaveStation()"><button class="btn" style="flex:0 0 58px" onclick="rdSaveStation()" title="Add this address to the station list">+</button><input type="file" id="rdm3u" accept=".m3u,.m3u8,audio/x-mpegurl,audio/mpegurl" style="display:none" onchange="rdImportM3u(this.files)"><button class="btn" style="flex:0 0 auto" onclick="document.getElementById('rdm3u').click()">.m3u&#8230;</button></div>
+  <div class="msg" id="rdm3umsg"></div>
   <div class="msg" id="rdm"></div>
   </div>
   <div class="card pnl" id="edcard" style="display:none">
@@ -3020,36 +3020,47 @@ function knFollow(cv){   // from updateRemote: idle knobs track the device
 var rdTimer=null;
 function rdState(){
   fetch('/radio/state').then(function(r){return r.json();}).then(function(d){
-    document.getElementById('rdstate').textContent=d.state||'stopped';
-    var np=d.title||'';
-    var tech=d.err ? d.err
-           : (d.bitrate ? (d.station+'  '+d.bitrate+' kbps  '+d.samprate+' Hz'+(d.reconnects?('  reconn '+d.reconnects):'')+(d.underruns?('  drops '+d.underruns):''))
-                        : (d.station||'—'));
-    document.getElementById('rdinfo').innerHTML=(np?'<b>'+esc(np)+'</b><br>':'')+'<span style="color:#aaa">'+esc(tech)+'</span>';
+    var st=d.stations||[],state=d.state||'stopped',act=(state==='playing'||state==='buffering');
+    var sel=st[d.sel]?(st[d.sel].name||st[d.sel]):'';
+    var se=document.getElementById('rdstate');se.textContent=state;se.style.color=state==='playing'?'#3d6':state==='buffering'?'#fa0':state==='error'?'#f44':'#48f';   // green plays, blue is stopped, amber waits
+    document.getElementById('rdname').style.color=state==='playing'?'#3d6':'';
+    document.getElementById('rdname').textContent=(act&&d.station)?d.station:(sel||'\u2014');
+    document.getElementById('rdtitle').textContent=d.err?d.err:(act?(d.title||''):'');
+    document.getElementById('rdtech').textContent=(act&&d.bitrate)?(d.bitrate+' kbps  '+d.samprate+' Hz'+(d.reconnects?('  reconn '+d.reconnects):'')+(d.underruns?('  drops '+d.underruns):'')):'\u2014';
     document.getElementById('rdbuf').style.width=(d.buf||0)+'%';
-    var box=document.getElementById('rdstations'),st=d.stations||[];
-    var sig=st.map(function(s){return (s.name||s)+(s.saved?'*':'');}).join('|');
-    if(box.dataset.sig!==sig){                       // rebuild on any list change
-      box.dataset.sig=sig;box.innerHTML='';
+    var box=document.getElementById('rdstations');
+    var sig=st.map(function(s){return (s.name||s)+(s.saved?'*':'');}).join('|')+'#'+d.sel+(act?'+':'-');
+    if(box.dataset.sig!==sig){                       // rebuild on any list change, or when the marked row moves
+      box.dataset.sig=sig;var h='';
       st.forEach(function(s,i){
-        var nm=s.name||s;
-        var wrap=document.createElement('span');wrap.style.cssText='display:inline-flex;margin:2px';
-        var b=document.createElement('button');b.className='btn';b.style.flex='0 0 auto';b.textContent=nm;
-        b.onclick=function(){rdPlayStation(i);};wrap.appendChild(b);
-        if(s.saved){
-          var x=document.createElement('button');x.className='btn del';x.style.cssText='flex:0 0 auto;padding:3px 7px';x.textContent='×';
-          x.onclick=function(){rdDelStation(i);};wrap.appendChild(x);
-        }
-        box.appendChild(wrap);
+        var on=(i===d.sel);
+        h+='<tr><td style="cursor:pointer'+(on?(act?';color:#3d6':';color:#48f'):'')+'" onclick="rdPlayStation('+i+')">'+esc(s.name||s)+'</td>'
+          +'<td style="color:#888;font-size:11px">'+(on&&act?'playing':on?'selected':'')+'</td>'
+          +'<td style="white-space:nowrap;text-align:right"><button class="btn" onclick="rdPlayStation('+i+')">play</button>'
+          +(s.saved?' <button class="btn del'+(rdArm===i?' armed':'')+'" onclick="rdDelStation('+i+')">&#10005;</button>':'')+'</td></tr>';
       });
+      box.innerHTML=h;
     }
   }).catch(function(){});
 }
 function rdPlayStation(i){fetch('/radio/play?station='+i,{method:'POST'}).catch(function(){});}
-function rdPlayUrl(){var u=document.getElementById('rdurl').value.trim();if(u)fetch('/radio/play?url='+encodeURIComponent(u),{method:'POST'}).catch(function(){});}
 function rdStop(){fetch('/radio/stop',{method:'POST'}).catch(function(){});}
-function rdSaveStation(){var u=document.getElementById('rdurl').value.trim();if(!u)return;fetch('/radio/station/save?url='+encodeURIComponent(u),{method:'POST'}).then(function(){document.getElementById('rdstations').dataset.sig='';setTimeout(rdState,300);}).catch(function(){});}
-function rdDelStation(i){fetch('/radio/station/del?i='+i,{method:'POST'}).then(function(){document.getElementById('rdstations').dataset.sig='';setTimeout(rdState,300);}).catch(function(){});}
+function rdSaveStation(){
+  var e=document.getElementById('rdurl'),u=e.value.trim(),msg=document.getElementById('rdm3umsg');if(!u)return;
+  var nm='custom';try{nm=new URL(u).hostname.replace(/^www\./,'');}catch(x){}
+  fetch('/radio/station/save?url='+encodeURIComponent(u)+'&name='+encodeURIComponent(nm),{method:'POST'}).then(function(r){return r.json();}).then(function(d){
+    if(d&&d.ok){e.value='';msg.className='msg ok';msg.textContent='Added '+nm+'.';}
+    else{msg.className='msg er';msg.textContent='Not added: the list is full, or that is not an http address.';}
+    document.getElementById('rdstations').dataset.sig='';setTimeout(rdState,300);
+  }).catch(function(){msg.className='msg er';msg.textContent='Not added: switch the module to the Radio machine.';});
+}
+var rdArm=-1;   // the row whose delete is armed: the first click arms it, the second deletes
+function rdDelStation(i){
+  var box=document.getElementById('rdstations');
+  if(rdArm!==i){rdArm=i;box.dataset.sig='';rdState();setTimeout(function(){if(rdArm===i){rdArm=-1;box.dataset.sig='';rdState();}},4000);return;}
+  rdArm=-1;
+  fetch('/radio/station/del?i='+i,{method:'POST'}).then(function(){box.dataset.sig='';setTimeout(rdState,300);}).catch(function(){});
+}
 // parse an .m3u/.m3u8 playlist in-browser and add each stream via /radio/station/save
 function rdImportM3u(files){
   if(!files||!files.length)return;
