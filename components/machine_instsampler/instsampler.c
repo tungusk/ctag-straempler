@@ -4,6 +4,7 @@
 // knobs with takeover, and an 8-destination CV matrix. process() reads PSRAM
 // only — no SD/heap/blocking (a loading gate keeps it silent during a swap).
 #include <string.h>
+#include <strings.h>
 #include <math.h>
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
@@ -489,9 +490,10 @@ static __attribute__((noinline)) void keys_osc_block(int32_t *out, is_voice_t *v
             float fr = fpos - (float)i0;
             if (i0 >= wl) i0 = wl - 1;
             int i1 = i0 + 1; if (i1 >= wl) i1 = 0;
-            const int16_t *a = inst.wave + wf0 * wl;
+            const bool tbl = (wl == IS_WT_FRAME);                // (a single cycle may be longer than a frame: never index frames by its length)
+            const int16_t *a = inst.wave + (tbl ? wf0 : 0) * wl;
             osc = ((float)a[i0] + ((float)a[i1] - (float)a[i0]) * fr) / 32768.0f;
-            if (wf1 != wf0) {                                   // between two frames: crossfade them
+            if (tbl && wf1 != wf0) {                                   // between two frames: crossfade them
                 const int16_t *b = inst.wave + wf1 * wl;
                 const float o2 = ((float)b[i0] + ((float)b[i1] - (float)b[i0]) * fr) / 32768.0f;
                 osc += (o2 - osc) * wmix;
@@ -966,7 +968,11 @@ static void keys_preset_load(const cJSON *node)
         if ((j = cJSON_GetObjectItemCaseSensitive(node, "su2")) && cJSON_IsNumber(j)) inst.sus2 = clampf((float)j->valuedouble, 0.0f, 1.0f);
         if ((j = cJSON_GetObjectItemCaseSensitive(node, "re2")) && cJSON_IsNumber(j)) inst.rel2 = clampf((float)j->valuedouble, 0.001f, 3.0f);
         if ((j = cJSON_GetObjectItemCaseSensitive(node, "e2d")) && cJSON_IsNumber(j)) inst.env2_dest = clampi(j->valueint, 0, E2_N - 1);
-    } else { inst.atk2 = inst.atk; inst.dec2 = inst.dec; inst.sus2 = inst.sus; inst.rel2 = inst.rel; inst.env2_dest = E2_CUT; }
+    } else if (cJSON_GetObjectItemCaseSensitive(node, "cvv") || cJSON_GetObjectItemCaseSensitive(node, "eng")) {
+        // (only a WHOLE saved patch: a partial update from the web, {"cut":1200} or {"patsave":..}, has no "at2"
+        //  either, and this used to throw envelope 2 away on every one of them -- review 12-23)
+        inst.atk2 = inst.atk; inst.dec2 = inst.dec; inst.sus2 = inst.sus; inst.rel2 = inst.rel; inst.env2_dest = E2_CUT;
+    }
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "cut"))   && cJSON_IsNumber(j)) inst.cutoff_base = clampf((float)j->valuedouble, 30.0f, 12000.0f);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "res"))   && cJSON_IsNumber(j)) inst.res01 = clampf((float)j->valuedouble, 0.0f, 1.0f);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "gld"))   && cJSON_IsNumber(j)) inst.glide = clampf((float)j->valuedouble, 0.0f, 2.0f);
@@ -1124,15 +1130,15 @@ static const preset_store_t KS_PS = { "/sdcard/usr/synth", "PAT_" };
 // Each is the same JSON a saved patch holds, but only the SOUND: no knob routing and no sample, and the two FX
 // slots and the reverb are switched off. K5-K8 pick a value up again when they are moved.
 static const struct { const char *name, *json; } KS_BUILTIN[] = {
-    { "BASS", "{\"fold\":0,\"wpos\":0,\"gld\":0,\"lvl\":0.8,\"lfx\":0,\"lfw\":0,\"lfr\":5,\"lfd\":0,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":0,\"fmr\":2,\"fmi\":2,\"shape\":0.0,\"res\":0.3,\"src\":1,\"cut\":380,\"e2c\":0.55,\"atk\":0.002,\"dec\":0.25,\"sus\":0.7,\"rel\":0.12,\"at2\":0.001,\"de2\":0.2,\"su2\":0.0,\"re2\":0.1}" },
-    { "ACID", "{\"fold\":0,\"wpos\":0,\"gld\":0.05,\"lvl\":0.8,\"lfx\":0,\"lfw\":0,\"lfr\":5,\"lfd\":0,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":0,\"fmr\":2,\"fmi\":2,\"shape\":0.0,\"res\":0.82,\"src\":1,\"cut\":240,\"e2c\":0.85,\"atk\":0.002,\"dec\":0.2,\"sus\":0.8,\"rel\":0.06,\"at2\":0.001,\"de2\":0.13,\"su2\":0.0,\"re2\":0.08}" },
-    { "SQ LEAD", "{\"fold\":0,\"wpos\":0,\"gld\":0.04,\"lvl\":0.8,\"lfx\":2,\"lfw\":0,\"lfr\":5.5,\"lfd\":0.08,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":0,\"fmr\":2,\"fmi\":2,\"shape\":1.0,\"res\":0.25,\"src\":1,\"cut\":1900,\"e2c\":0.3,\"atk\":0.005,\"dec\":0.3,\"sus\":0.8,\"rel\":0.2,\"at2\":0.005,\"de2\":0.4,\"su2\":0.5,\"re2\":0.2}" },
-    { "PLUCK", "{\"fold\":0,\"wpos\":0,\"gld\":0,\"lvl\":0.8,\"lfx\":0,\"lfw\":0,\"lfr\":5,\"lfd\":0,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":0,\"fmr\":2,\"fmi\":2,\"shape\":0.5,\"res\":0.35,\"src\":1,\"cut\":300,\"e2c\":1.0,\"atk\":0.001,\"dec\":0.35,\"sus\":0.0,\"rel\":0.25,\"at2\":0.001,\"de2\":0.09,\"su2\":0.0,\"re2\":0.09}" },
-    { "PAD", "{\"fold\":0,\"wpos\":0,\"gld\":0,\"lvl\":0.8,\"lfx\":1,\"lfw\":0,\"lfr\":0.3,\"lfd\":0.3,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":0,\"fmr\":2,\"fmi\":2,\"shape\":0.2,\"res\":0.2,\"src\":1,\"cut\":800,\"e2c\":0.4,\"atk\":0.6,\"dec\":0.8,\"sus\":0.8,\"rel\":1.4,\"at2\":1.2,\"de2\":1.0,\"su2\":0.6,\"re2\":1.4}" },
-    { "E PIANO", "{\"fold\":0,\"wpos\":0,\"gld\":0,\"lvl\":0.8,\"lfx\":0,\"lfw\":0,\"lfr\":5,\"lfd\":0,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":0,\"fmr\":1.0,\"fmi\":2.5,\"shape\":0,\"res\":0.05,\"src\":2,\"cut\":6000,\"e2c\":0.0,\"atk\":0.002,\"dec\":1.4,\"sus\":0.0,\"rel\":0.35,\"at2\":0.002,\"de2\":1.4,\"su2\":0.0,\"re2\":0.35}" },
-    { "BELL", "{\"fold\":0,\"wpos\":0,\"gld\":0,\"lvl\":0.8,\"lfx\":0,\"lfw\":0,\"lfr\":5,\"lfd\":0,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":0,\"fmr\":3.5,\"fmi\":5.0,\"shape\":0,\"res\":0.05,\"src\":2,\"cut\":6000,\"e2c\":0.0,\"atk\":0.001,\"dec\":2.0,\"sus\":0.0,\"rel\":1.5,\"at2\":0.001,\"de2\":2.0,\"su2\":0.0,\"re2\":1.5}" },
-    { "FM BASS", "{\"fold\":0,\"wpos\":0,\"gld\":0,\"lvl\":0.8,\"lfx\":0,\"lfw\":0,\"lfr\":5,\"lfd\":0,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":0,\"fmr\":1.0,\"fmi\":6.0,\"shape\":0,\"res\":0.15,\"src\":2,\"cut\":2500,\"e2c\":0.3,\"atk\":0.001,\"dec\":0.3,\"sus\":0.3,\"rel\":0.1,\"at2\":0.001,\"de2\":0.15,\"su2\":0.0,\"re2\":0.1}" },
-    { "ZAP", "{\"fold\":0,\"wpos\":0,\"gld\":0,\"lvl\":0.8,\"lfx\":0,\"lfw\":0,\"lfr\":5,\"lfd\":0,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":1,\"fmr\":2,\"fmi\":2,\"shape\":1.0,\"res\":0.2,\"src\":1,\"cut\":3000,\"e2c\":0.8,\"atk\":0.001,\"dec\":0.28,\"sus\":0.0,\"rel\":0.1,\"at2\":0.001,\"de2\":0.07,\"su2\":0.0,\"re2\":0.07}" },
+    { "BASS", "{\"fold\":0,\"wpos\":0,\"gld\":0,\"lvl\":0.8,\"lfx\":0,\"lfs\":0,\"lfw\":0,\"lfr\":5,\"lfd\":0,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":0,\"fmr\":2,\"fmi\":2,\"shape\":0.0,\"res\":0.3,\"src\":1,\"cut\":380,\"e2c\":0.55,\"atk\":0.002,\"dec\":0.25,\"sus\":0.7,\"rel\":0.12,\"at2\":0.001,\"de2\":0.2,\"su2\":0.0,\"re2\":0.1}" },
+    { "ACID", "{\"fold\":0,\"wpos\":0,\"gld\":0.05,\"lvl\":0.8,\"lfx\":0,\"lfs\":0,\"lfw\":0,\"lfr\":5,\"lfd\":0,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":0,\"fmr\":2,\"fmi\":2,\"shape\":0.0,\"res\":0.82,\"src\":1,\"cut\":240,\"e2c\":0.85,\"atk\":0.002,\"dec\":0.2,\"sus\":0.8,\"rel\":0.06,\"at2\":0.001,\"de2\":0.13,\"su2\":0.0,\"re2\":0.08}" },
+    { "SQ LEAD", "{\"fold\":0,\"wpos\":0,\"gld\":0.04,\"lvl\":0.8,\"lfx\":2,\"lfs\":0,\"lfw\":0,\"lfr\":5.5,\"lfd\":0.08,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":0,\"fmr\":2,\"fmi\":2,\"shape\":1.0,\"res\":0.25,\"src\":1,\"cut\":1900,\"e2c\":0.3,\"atk\":0.005,\"dec\":0.3,\"sus\":0.8,\"rel\":0.2,\"at2\":0.005,\"de2\":0.4,\"su2\":0.5,\"re2\":0.2}" },
+    { "PLUCK", "{\"fold\":0,\"wpos\":0,\"gld\":0,\"lvl\":0.8,\"lfx\":0,\"lfs\":0,\"lfw\":0,\"lfr\":5,\"lfd\":0,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":0,\"fmr\":2,\"fmi\":2,\"shape\":0.5,\"res\":0.35,\"src\":1,\"cut\":300,\"e2c\":1.0,\"atk\":0.001,\"dec\":0.35,\"sus\":0.0,\"rel\":0.25,\"at2\":0.001,\"de2\":0.09,\"su2\":0.0,\"re2\":0.09}" },
+    { "PAD", "{\"fold\":0,\"wpos\":0,\"gld\":0,\"lvl\":0.8,\"lfx\":1,\"lfs\":0,\"lfw\":0,\"lfr\":0.3,\"lfd\":0.3,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":0,\"fmr\":2,\"fmi\":2,\"shape\":0.2,\"res\":0.2,\"src\":1,\"cut\":800,\"e2c\":0.4,\"atk\":0.6,\"dec\":0.8,\"sus\":0.8,\"rel\":1.4,\"at2\":1.2,\"de2\":1.0,\"su2\":0.6,\"re2\":1.4}" },
+    { "E PIANO", "{\"fold\":0,\"wpos\":0,\"gld\":0,\"lvl\":0.8,\"lfx\":0,\"lfs\":0,\"lfw\":0,\"lfr\":5,\"lfd\":0,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":0,\"fmr\":1.0,\"fmi\":2.5,\"shape\":0,\"res\":0.05,\"src\":2,\"cut\":6000,\"e2c\":0.0,\"atk\":0.002,\"dec\":1.4,\"sus\":0.0,\"rel\":0.35,\"at2\":0.002,\"de2\":1.4,\"su2\":0.0,\"re2\":0.35}" },
+    { "BELL", "{\"fold\":0,\"wpos\":0,\"gld\":0,\"lvl\":0.8,\"lfx\":0,\"lfs\":0,\"lfw\":0,\"lfr\":5,\"lfd\":0,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":0,\"fmr\":3.5,\"fmi\":5.0,\"shape\":0,\"res\":0.05,\"src\":2,\"cut\":6000,\"e2c\":0.0,\"atk\":0.001,\"dec\":2.0,\"sus\":0.0,\"rel\":1.5,\"at2\":0.001,\"de2\":2.0,\"su2\":0.0,\"re2\":1.5}" },
+    { "FM BASS", "{\"fold\":0,\"wpos\":0,\"gld\":0,\"lvl\":0.8,\"lfx\":0,\"lfs\":0,\"lfw\":0,\"lfr\":5,\"lfd\":0,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":0,\"fmr\":1.0,\"fmi\":6.0,\"shape\":0,\"res\":0.15,\"src\":2,\"cut\":2500,\"e2c\":0.3,\"atk\":0.001,\"dec\":0.3,\"sus\":0.3,\"rel\":0.1,\"at2\":0.001,\"de2\":0.15,\"su2\":0.0,\"re2\":0.1}" },
+    { "ZAP", "{\"fold\":0,\"wpos\":0,\"gld\":0,\"lvl\":0.8,\"lfx\":0,\"lfs\":0,\"lfw\":0,\"lfr\":5,\"lfd\":0,\"fxsl\":[0,0],\"rvmx\":0,\"e2d\":1,\"fmr\":2,\"fmi\":2,\"shape\":1.0,\"res\":0.2,\"src\":1,\"cut\":3000,\"e2c\":0.8,\"atk\":0.001,\"dec\":0.28,\"sus\":0.0,\"rel\":0.1,\"at2\":0.001,\"de2\":0.07,\"su2\":0.0,\"re2\":0.07}" },
 };
 #define KS_NBUILTIN ((int)(sizeof(KS_BUILTIN) / sizeof(KS_BUILTIN[0])))
 
@@ -1157,10 +1163,9 @@ int keys_patch_save_as(const char *name)
 }
 int keys_patch_load(const char *id)
 {
-    cJSON *root = NULL;
+    cJSON *root = preset_store_load(&KS_PS, id);       // the card first: a saved patch with a built-in's name is the user's
     for (int b = 0; b < KS_NBUILTIN && !root; b++)
         if (strcmp(id, KS_BUILTIN[b].name) == 0) root = cJSON_Parse(KS_BUILTIN[b].json);
-    if (!root) root = preset_store_load(&KS_PS, id);
     if (!root) return -1;
     keys_preset_load(root);
     cJSON_Delete(root);
@@ -1172,7 +1177,12 @@ int keys_patch_list(char ids[][12], int max)
 {
     int n = preset_store_list(&KS_PS, ids, max);
     if (n < 0) n = 0;
-    for (int b = 0; b < KS_NBUILTIN && n < max; b++) strlcpy(ids[n++], KS_BUILTIN[b].name, 12);   // the built-in ones, after the saved
+    const int saved = n;
+    for (int b = 0; b < KS_NBUILTIN && n < max; b++) {          // the built-in ones, after the saved (once: a saved one of that name stands for it)
+        bool dup = false;
+        for (int k = 0; k < saved; k++) if (strcasecmp(ids[k], KS_BUILTIN[b].name) == 0) dup = true;
+        if (!dup) strlcpy(ids[n++], KS_BUILTIN[b].name, 12);
+    }
     return n;
 }
 

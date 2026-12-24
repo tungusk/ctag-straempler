@@ -638,7 +638,7 @@ static void klive_follow_view(void)
 {
     const int k = s_live_sel - KL_PARAM0;
     const int want = (k >= KL_ENV_N && k < KL_ENV_N + KL_LFO_N) ? 1 : (k >= 0 && k < KL_ENV_N) ? 0 : s_env_view;
-    if (want != s_env_view) { s_env_view = want; draw_bottom(); s_sig_adsr = bottom_sig(); }
+    s_env_view = want;          // (set only: klive_repaint, called next, draws the strip once)
 }
 static unsigned wave_sig(void)
 {
@@ -784,7 +784,9 @@ static void klive_repaint_el(int e)
 static void klive_repaint(int prev_sel)
 {
     klive_repaint_el(prev_sel);
-    if (s_live_sel != prev_sel) klive_repaint_el(s_live_sel);
+    const bool both_strip = prev_sel > 4 && s_live_sel > 4 && !kl_is_loop(prev_sel) && !kl_is_loop(s_live_sel)
+                         && prev_sel != kl_title() && s_live_sel != kl_title();      // (the strip was just drawn: not twice)
+    if (s_live_sel != prev_sel && !both_strip) klive_repaint_el(s_live_sel);
     // an edit can move values other elements show
     draw_dials_changed();
     unsigned ws = wave_sig(); if (ws != s_sig_wave) { draw_wave(); s_sig_wave = ws; draw_playhead(); }
@@ -827,16 +829,16 @@ static int keys_live_handler(int it_id, int event, void *ev_data)
             int prev = s_live_sel;
             if (s_live_edit) klive_edit(+1);
             else do s_live_sel = (s_live_sel + 1) % klive_n(); while (kl_skip(s_live_sel));
-            klive_repaint(prev);
             klive_follow_view();
+            klive_repaint(prev);
             break;
         }
         case EV_BWD: {
             int prev = s_live_sel;
             if (s_live_edit) klive_edit(-1);
             else do s_live_sel = (s_live_sel + klive_n() - 1) % klive_n(); while (kl_skip(s_live_sel));
-            klive_repaint(prev);
             klive_follow_view();
+            klive_repaint(prev);
             break;
         }
         case EV_SHORT_PRESS:
