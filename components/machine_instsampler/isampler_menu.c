@@ -613,7 +613,7 @@ static void draw_lfo(void)
     snprintf(val[2], 12, "%s", lfo_shape_name(inst.lfo_shape));
     snprintf(val[3], 12, "%.0f%%", inst.lfo_depth * 100.0f);
     snprintf(val[4], 12, "%s", inst.lfo_dest == LFO_CUT ? "cutoff"
-                             : inst.lfo_dest == LFO_PITCH ? "pitch" : "off");
+                             : inst.lfo_dest == LFO_PITCH ? "pitch" : inst.lfo_dest == LFO_TIMBRE ? "timbre" : "off");
 
     int cw = w / KL_LFO_N;
     for (int i = 0; i < KL_LFO_N; i++) {
@@ -729,8 +729,8 @@ static void klive_edit(int dir)
                                 break;
                         case 3: inst.lfo_depth = clampf(inst.lfo_depth + d * 0.05f, 0.0f, 1.0f); break;
                         case 4: inst.lfo_dest += dir;
-                                if (inst.lfo_dest < 0) inst.lfo_dest = LFO_PITCH;
-                                if (inst.lfo_dest > LFO_PITCH) inst.lfo_dest = LFO_OFF;
+                                if (inst.lfo_dest < 0) inst.lfo_dest = LFO_TIMBRE;
+                                if (inst.lfo_dest > LFO_TIMBRE) inst.lfo_dest = LFO_OFF;
                                 break;
                     }
                 }
@@ -1070,7 +1070,7 @@ static void ks_val(int i, char *v, size_t n)
         case KR_LFORATE: snprintf(v, n, "%.1f Hz", inst.lfo_rate); break;
         case KR_LFODEPTH: snprintf(v, n, "%.0f%%", inst.lfo_depth * 100.0f); break;
         case KR_LFODEST: snprintf(v, n, "%s", inst.lfo_dest == LFO_CUT ? "cutoff"
-                                            : inst.lfo_dest == LFO_PITCH ? "pitch" : "off"); break;
+                                            : inst.lfo_dest == LFO_PITCH ? "pitch" : inst.lfo_dest == LFO_TIMBRE ? "timbre" : "off"); break;
         case KR_LFOSYNC: snprintf(v, n, "%s", inst.lfo_sync ? "ON" : "OFF"); break;
         case KR_LFODIV: snprintf(v, n, "%s", lfo_div_name(inst.lfo_div)); break;
         case KR_LFOSHAPE: snprintf(v, n, "%s", lfo_shape_name(inst.lfo_shape)); break;
@@ -1148,8 +1148,8 @@ static void ks_adj(int i, int dir)
         case KR_LFODEPTH: inst.lfo_depth = clampf(inst.lfo_depth + d * 0.05f, 0.0f, 1.0f); break;
         case KR_LFODEST: {
             inst.lfo_dest += dir;
-            if (inst.lfo_dest < 0) inst.lfo_dest = LFO_PITCH;
-            else if (inst.lfo_dest > LFO_PITCH) inst.lfo_dest = LFO_OFF;
+            if (inst.lfo_dest < 0) inst.lfo_dest = LFO_TIMBRE;
+            else if (inst.lfo_dest > LFO_TIMBRE) inst.lfo_dest = LFO_OFF;
         } break;
         case KR_LFOSYNC: inst.lfo_sync = !inst.lfo_sync; break;
         case KR_LFODIV: {

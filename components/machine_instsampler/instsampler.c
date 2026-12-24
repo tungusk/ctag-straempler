@@ -725,6 +725,7 @@ MACHINE_HOT static void keys_process(int32_t out[MACHINE_BLOCK],
     }
     const float e2 = v->env2 * e2c_eff;               // ...as far as Env>Cut (K6) lets it reach
     if (inst.env2_dest == E2_TIMBRE) m_start += e2;
+    if (inst.lfo_dest == LFO_TIMBRE) m_start += lfo * inst.lfo_depth * 0.5f;   // half the range each way at full depth (oscillators only)
 
     // per-block envelope increments (linear; clamp times so we never div by 0)
     float atk = inst.atk > 0.0005f ? inst.atk : 0.0005f;
@@ -985,7 +986,7 @@ static void keys_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "lvl"))   && cJSON_IsNumber(j)) inst.level = clampf((float)j->valuedouble, 0.0f, 1.0f);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "lfr"))   && cJSON_IsNumber(j)) inst.lfo_rate = clampf((float)j->valuedouble, 0.05f, 20.0f);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "lfd"))   && cJSON_IsNumber(j)) inst.lfo_depth = clampf((float)j->valuedouble, 0.0f, 1.0f);
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "lfx"))   && cJSON_IsNumber(j)) inst.lfo_dest = clampi(j->valueint, LFO_OFF, LFO_PITCH);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "lfx"))   && cJSON_IsNumber(j)) inst.lfo_dest = clampi(j->valueint, LFO_OFF, LFO_TIMBRE);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "lfs"))   && cJSON_IsNumber(j)) inst.lfo_sync = j->valueint != 0;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "lfv"))   && cJSON_IsNumber(j)) inst.lfo_div = clampi(j->valueint, 0, LFO_DIV_N - 1);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "lfw"))   && cJSON_IsNumber(j)) inst.lfo_shape = clampi(j->valueint, 0, LFO_SHAPE_N - 1);

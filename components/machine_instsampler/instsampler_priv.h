@@ -33,7 +33,7 @@
                                    // trimming a fresh sample's loop end (~-60 dBFS)
 
 enum { ENV_IDLE = 0, ENV_ATK, ENV_DEC, ENV_SUS, ENV_REL };   // as Synth
-enum { LFO_OFF = 0, LFO_CUT, LFO_PITCH };   // LFO destination (as Synth; the
+enum { LFO_OFF = 0, LFO_CUT, LFO_PITCH, LFO_TIMBRE };   // LFO destination (as Synth; the
                                             // shapes and divisions are shared —
                                             // util/lfo.h)
 // WHAT SOUNDS (12-23, the Synth machine merged in): a patch plays a sample (the zones below) or one of the
@@ -142,7 +142,7 @@ typedef struct {
     // cutoff or pitch. Mono machine, so one LFO for the whole instrument.
     float lfo_rate;           // free-run Hz
     float lfo_depth;          // 0..1
-    int   lfo_dest;           // LFO_OFF / LFO_CUT / LFO_PITCH
+    int   lfo_dest;           // LFO_OFF / LFO_CUT / LFO_PITCH / LFO_TIMBRE
     bool  lfo_sync;           // rate comes from the CORE clock, not lfo_rate
     int   lfo_div;            // lfo_beats[] index (beats per cycle)
     int   lfo_shape;          // LFO_SINE / TRI / SAW / SQR / RND
