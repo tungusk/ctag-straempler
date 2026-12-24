@@ -43,6 +43,12 @@ static int s_layer = 0;                // Pads page + browser: which layer they 
 
 // ---- Live page: pad grid ----------------------------------------------------
 static bool s_lit[DR_PADS][DR_LAYERS];
+// a layer's trigger by name: -- / CV1..8 / TR1 / TR2
+static void trig_name(int s, char *v, size_t n){
+    if (s == DR_SRC_NONE) snprintf(v, n, "--");
+    else if (s >= DR_SRC_TR1) snprintf(v, n, "TR%d", s - DR_SRC_TR1 + 1);
+    else snprintf(v, n, "CV%d", (s & 7) + 1);
+}
 static bool s_sel_title;               // the encoder is on the KIT TITLE (press: the kit list), not on a pad or the box
 #define DR_BAR_H 34                    // the top bar: machine name small over the kit name, the filter box in its middle
 
@@ -199,15 +205,12 @@ static void draw_half(int i, int l, bool sel_half){
     _bg = L->len ? PAD_IDLE : PAD_EMPTY;
     TFT_fillRect(hx + 1, hy + 1, hw - 2, hh - 2, _bg);
 
-    char nm[10], tag[20];
+    char nm[10], tag[28];
     snprintf(nm, sizeof(nm), "%.8s", L->sample[0] ? L->sample : "-");
     // pad + layer + its trigger, in one compact tag: "1A CV1"
     if (dr.cv_select)
         snprintf(tag, sizeof(tag), "%d%c %s", i + 1, 'A' + l, l ? "TR2" : "TR1");
-    else if (L->trig_src == DR_SRC_NONE)
-        snprintf(tag, sizeof(tag), "%d%c --", i + 1, 'A' + l);
-    else
-        snprintf(tag, sizeof(tag), "%d%c CV%d", i + 1, 'A' + l, (L->trig_src & 7) + 1);
+    else { char tn[8]; trig_name(L->trig_src, tn, sizeof(tn)); snprintf(tag, sizeof(tag), "%d%c %s", i + 1, 'A' + l, tn); }
 
     Font f = cfont;
     TFT_setFont(DEF_SMALL_FONT, NULL);
@@ -301,8 +304,7 @@ static void draw_pad_cell(int i, bool lit){
     snprintf(n, sizeof(n), "%d", i + 1);
     int sa = p->ly[0].trig_src;
     if (dr.cv_select) snprintf(src, sizeof(src), "sel");
-    else if (sa == DR_SRC_NONE) snprintf(src, sizeof(src), "--");
-    else snprintf(src, sizeof(src), "CV%d", (sa & 7) + 1);            // 1..8, always
+    else trig_name(sa, src, sizeof(src));
     Font f = cfont;
 
     // numeral + name on the edge opposite the dot: numeral in the outer corner,
@@ -424,6 +426,10 @@ static void draw_title(void){
     _fg = s_sel_title ? (color_t){160, 240, 255} : dr.kit[0] ? TFT_WHITE : (color_t){120, 124, 138};
     TFT_print(dr.kit[0] ? dr.kit : "unsaved", 6, 14);
     TFT_setFont(DEFAULT_FONT, NULL);
+    if (s_sel_title){                                   // selected: the bold outline the pads and the box wear
+        TFT_drawRect(1, 0, w - 3, DR_BAR_H - 1, TFT_WHITE);
+        TFT_drawRect(2, 1, w - 5, DR_BAR_H - 3, TFT_WHITE);
+    }
     s_kit_shown = kit_hash();
 }
 
@@ -685,7 +691,7 @@ static void pads_value_str(int id, char *v, size_t n){
         case PR_SAMPLE: snprintf(v, n, "%s", L->sample[0] ? L->sample : "(none)"); break;
         case PR_TRIG:
             if (L->trig_src == DR_SRC_NONE) snprintf(v, n, "none");
-            else snprintf(v, n, "CV%d", (L->trig_src & 7) + 1);
+            else trig_name(L->trig_src, v, n);
             break;
         // level reads as % of unity: 100 % is the sample as recorded, past that
         // the pad is driven ("drv" = into the soft clipper)
@@ -790,6 +796,13 @@ static void pads_redraw(int pos, int sel){
 }
 
 // selector/trigger cycle: none -> CV1..CV8 -> none
+// a layer's trigger: none, CV1..8, TR1, TR2
+static int trig_cycle(int src, int dir){
+    src += dir;
+    if (src > DR_SRC_TR2) src = DR_SRC_NONE;
+    if (src < DR_SRC_NONE) src = DR_SRC_TR2;
+    return src;
+}
 static int src_cycle(int src, int dir){
     src += dir;
     if (src > 7) src = DR_SRC_NONE;
@@ -809,7 +822,7 @@ static void pads_adj(int id, int dir){
             if (!p->layered) s_layer = 0;   // the B half no longer exists to edit
             break;
         case PR_LAYER: s_layer = s_layer ? 0 : 1; break;
-        case PR_TRIG:  L->trig_src = src_cycle(L->trig_src, dir); break;
+        case PR_TRIG:  L->trig_src = trig_cycle(L->trig_src, dir); break;
         case PR_LEVEL: {
             int lv = (int)p->level + dir * 16;
             if (lv < 0) lv = 0;

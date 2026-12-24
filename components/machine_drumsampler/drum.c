@@ -367,12 +367,17 @@ static void drum_process(int32_t out[MACHINE_BLOCK],
         int sens = dr.sens;
         if (sens < 0) sens = 0;
         if (sens > 2) sens = 2;
+        const uint8_t tr_edge = dr.prev_trig & (~io->trig_level) & 0x03;    // TR1/TR2 pressed this block (active low)
         for (int ch = 0; ch < DR_PADS; ch++) {
             dr_pad_t *p = &dr.pad[ch];
             int nly = p->layered ? DR_LAYERS : 1;
             for (int l = 0; l < nly; l++) {
                 dr_layer_t *L = &p->ly[l];
                 if (!L->buf || !L->len || L->trig_src == DR_SRC_NONE) continue;
+                if (L->trig_src >= DR_SRC_TR1) {                 // a TR button or jack: its edge, full velocity
+                    if (tr_edge & (1u << (L->trig_src - DR_SRC_TR1))) trigger_pad(p, l, 255);
+                    continue;
+                }
                 int v = io->cv[L->trig_src & 7];   // RAW: a median would swallow a short gate
                 // THE FLOOR MUST NOT FOLLOW A LONE DIP. It used to adopt any lower
                 // reading instantly — so a single ADC outlier (a steady ~1221 reporting
@@ -876,13 +881,11 @@ static void drum_preset_load(const cJSON *node)
             if ((j = cJSON_GetObjectItemCaseSensitive(p, "en")))                       dr.pad[i].enabled = cJSON_IsTrue(j);
             // src is 1-based; 0 (or absent) means NONE, which is how a -1 round-trips
             if ((j = cJSON_GetObjectItemCaseSensitive(p, "src")) && cJSON_IsNumber(j))
-                dr.pad[i].ly[0].trig_src = (j->valueint <= 0) ? DR_SRC_NONE
-                                                              : ((j->valueint - 1) & 7);
+                dr.pad[i].ly[0].trig_src = (j->valueint <= 0 || j->valueint > 10) ? DR_SRC_NONE : j->valueint - 1;   // 1-8 CV, 9/10 TR1/TR2
             if ((j = cJSON_GetObjectItemCaseSensitive(p, "lay")))
                 dr.pad[i].layered = cJSON_IsTrue(j);
             if ((j = cJSON_GetObjectItemCaseSensitive(p, "src2")) && cJSON_IsNumber(j))
-                dr.pad[i].ly[1].trig_src = (j->valueint <= 0) ? DR_SRC_NONE
-                                                              : ((j->valueint - 1) & 7);
+                dr.pad[i].ly[1].trig_src = (j->valueint <= 0 || j->valueint > 10) ? DR_SRC_NONE : j->valueint - 1;
             if ((j = cJSON_GetObjectItemCaseSensitive(p, "cw")) && cJSON_IsNumber(j))
             {   // range-check: -1 % 5 was a negative cast to 255, a dead mode (#77)
                 int cw = j->valueint;
@@ -938,7 +941,7 @@ static int dr_inputs(machine_input_t *o, int max)
             for (int l = 0; l < DR_LAYERS; l++) {
                 int s = dr.pad[i].ly[l].trig_src;
                 if (s == DR_SRC_NONE || (l && !dr.pad[i].layered)) continue;
-                MI_ADD(mi(l ? pb[i] : pa[i], s & 7));
+                MI_ADD(mi(l ? pb[i] : pa[i], s));           // (0-7 a CV, 8/9 a TR: the input map's own numbers)
             }
     } else {                                   // CV-select: TR fires the pad a selector CV addresses
         MI_ADD(mi("fire (A layer)", 8));

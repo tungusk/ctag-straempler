@@ -44,6 +44,8 @@
 // is a channel strip with two sounds in it.
 #define DR_LAYERS    2
 #define DR_SRC_NONE  (-1)
+#define DR_SRC_TR1   8         // a layer's trigger may be a TR button/jack too (12-23): 8 = TR1, 9 = TR2, the input map's numbers
+#define DR_SRC_TR2   9
 
 // the retrigger fade. Same-layer keeps the original ~0.7 ms (a hit restarting
 // itself); a CROSS-layer choke is slower — 0.7 ms reads as a gate click, ~3 ms
