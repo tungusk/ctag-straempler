@@ -38,7 +38,7 @@ static bool ps_any(const char *fname, char *out, size_t n)
     if (L <= el || strcasecmp(fname + L - el, PS_EXT) != 0) return false;
     if (fname[0] == '.' || L - el >= (int)n) return false;        // (a Mac's ._ sidecars; names over 11 characters)
     memcpy(out, fname, L - el); out[L - el] = 0;
-    return true;
+    return preset_store_name_ok(out);      // (only what can be loaded: a hand-copied file with other characters is not offered -- review 12-23)
 }
 
 bool preset_store_name_ok(const char *name)
@@ -115,7 +115,8 @@ int preset_store_delete(const preset_store_t *ps, const char *id)
 
 cJSON *preset_store_load(const preset_store_t *ps, const char *id)
 {
-    if (!id || !id[0]) return NULL;
+    // (the id can come straight from the web: kitload / patload. Without this, "../../CONFIG" read another file as a preset -- review 12-23)
+    if (!preset_store_name_ok(id)) return NULL;
     char path[64]; ps_path(ps, id, path, sizeof(path));
     sd_lock_take();
     cJSON *root = readJSONFileAsCJSON(path);

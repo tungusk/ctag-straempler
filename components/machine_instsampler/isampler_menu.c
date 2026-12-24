@@ -826,6 +826,8 @@ static int keys_live_handler(int it_id, int event, void *ev_data)
                 }
                 if (s_scope_up && (++div & 1)) {            // the trace every other tick, as on Tape
                     const int hf = klive_focus(0);
+                    static int8_t hf_was = -1;
+                    if (hf != hf_was) { hf_was = (int8_t)hf; scope_recolor(&s_scope); }      // (a steady tone's columns do not move: repaint them in the new colour)
                     scope_draw_stand(&s_scope, &inst_scope, L_WX, L_wy(), L_WW, L_WH,
                                      hf == 2 ? (color_t){130, 255, 150} : hf == 1 ? (color_t){180, 225, 255} : (color_t){120, 190, 235},
                                      (color_t){24, 40, 52});

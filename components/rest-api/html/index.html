@@ -2826,8 +2826,8 @@ function psList(){
     var row=function(n,file){
       var on=(n===cur);
       h+='<tr><td'+(on?' style="color:#6e9"':'')+'>'+esc(n)+'</td><td style="color:#888;font-size:11px">'+(on?'loaded':file?'':'built in')+'</td>'
-        +'<td style="white-space:nowrap;text-align:right">'+(live?'<button class="btn" onclick="psDo(\'load\',\''+esc(n)+'\')">load</button> ':'')
-        +(file?'<button class="btn del'+(psArm===n?' armed':'')+'" onclick="psDel(\''+esc(n)+'\')">&#10005;</button>':'')+'</td></tr>';
+        +'<td style="white-space:nowrap;text-align:right">'+(live?'<button class="btn" onclick="psDo(\'load\',\''+jsq(n)+'\')">load</button> ':'')
+        +(file?'<button class="btn del'+(psArm===n?' armed':'')+'" onclick="psDel(\''+jsq(n)+'\')">&#10005;</button>':'')+'</td></tr>';
     };
     ns.forEach(function(n){row(n,true);});bn.forEach(function(n){row(n,false);});
     if(!h)h='<tr><td colspan="3" style="color:#888">no saved '+T.w+(T.w==='patch'?'es':'s')+' yet &mdash; name one with Save as on the MACHINE card</td></tr>';
