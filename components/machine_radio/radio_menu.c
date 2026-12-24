@@ -63,14 +63,15 @@ static void radio_ambient(void) { radio_serve_trigs(); }
 static void btn_line(bool force)
 {
     const bool run = (rd.state == RADIO_PLAYING || rd.state == RADIO_BUFFERING), rec = audio_bounce_active();
-    // the length of the take so far, small and red at the right end (counted here, from when the take was seen to start)
+    // the length of the take so far (counted here, from when the take was seen to start)
     static TickType_t t0; static bool was;
     if (rec && !was) t0 = xTaskGetTickCount();
     was = rec;
     char len[12] = "";
     if (rec) { const unsigned sec = (unsigned)((xTaskGetTickCount() - t0) / configTICK_RATE_HZ); snprintf(len, sizeof(len), "%u:%02u", sec / 60, sec % 60); }
-    const btnline_t l = { .a = run ? "STOP" : "PLAY", .b = "REC", .r = len,
-                          .ca = BTNLINE_PLAY, .cb = BTNLINE_REC, .cr = BTNLINE_REC, .badge_b = rec };
+    // while a take runs the counter IS the TR2 word, big and red (Arlo 12-23: in place of the inverse REC)
+    const btnline_t l = { .a = run ? "STOP" : "PLAY", .b = rec ? len : "REC", .r = "",
+                          .ca = BTNLINE_PLAY, .cb = BTNLINE_REC, .cr = BTNLINE_PLAIN };
     btnline_draw(_height - 22, _height, &l, force);
 }
 
