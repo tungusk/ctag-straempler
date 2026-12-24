@@ -508,6 +508,7 @@ static void tape_begin_fresh(void)
 // pushing ours as well would double that file the same way the core's line-in
 // push used to double a card take (machine_t.feeds_recorder, 2026-10-06).
 static bool s_card_take = false;
+char tape_card_last[48];             // card mode: the last take saved ("" = none yet); UI task only
 // ---- state that used to be function statics --------------------------------
 // Knob hysteresis, filter caches, de-click memories: one struct, so tape_start
 // can put ALL of it back to its first-boot values (as function statics they
@@ -2347,8 +2348,14 @@ void tape_restore_last(void)
 void tape_card_service(void)
 {
     int v; char fn[48];
-    recording_poll_load(&v, fn);               // clear a completed-take flag (leak guard)
+    if (recording_poll_load(&v, fn) && tp.rec_dest == TPD_CARD) {   // (also clears a completed-take flag: leak guard)
+        // the take that was just saved, for the page's title (12-24): the name alone, no folder, no extension
+        const char *b = strrchr(fn, '/'); b = b ? b + 1 : fn;
+        strlcpy(tape_card_last, b, sizeof(tape_card_last));
+        char *dot = strrchr(tape_card_last, '.'); if (dot) *dot = 0;
+    }
     if (tp.rec_dest != TPD_CARD) {
+        tape_card_last[0] = 0;
         if (recording_is_prepared() && !recording_is_active()) recording_cancel_prepared();
         return;
     }

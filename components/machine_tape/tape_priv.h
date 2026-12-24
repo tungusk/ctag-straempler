@@ -358,6 +358,7 @@ uint32_t tape_view_span(void);            // frames the waveform strip shows
 void tape_fit_kick(void);             // UI task: a long fresh take gets a 32-beat window from its best first beat
 void tape_autosave_kick(void);            // UI task: spawn the deferred auto-save if requested
 void tape_restore_last(void);             // UI task: reload the persisted take (session continuity)
+extern char tape_card_last[48];           // card mode: the name of the last take saved, "" before the first
 void tape_card_service(void);             // UI task: re-arm the streaming recorder in card mode
 
 void tape_edit_save_tick(void);    // UI task: save an edited take once edits go quiet

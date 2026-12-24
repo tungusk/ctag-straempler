@@ -28,6 +28,7 @@
 #include "clock_ui.h"
 #include "ui_call.h"
 #include "disp_lock.h"
+#include "btnline.h"
 
 static const color_t WF_DIM   = {70, 70, 80};     // outside the crop
 static const color_t CROP_COL = {70, 200, 235};   // crop edge ticks (cyan)
@@ -131,7 +132,7 @@ static void fmt_secs(uint32_t fr, char *b, size_t n)
 // the big filename in row B — also the Load affordance
 static const char *header_name(char *buf, size_t n)
 {
-    if (tp.rec_dest == TPD_CARD) return "Card Record";
+    if (tp.rec_dest == TPD_CARD) return tape_card_last[0] && !tp.recording ? tape_card_last : "Card Record";   // the take just saved, once there is one
     if (tp.len == 0)             return "Blank Tape";
     if (tp.restore_id[0])        return tp.restore_id;
     snprintf(buf, n, "REC-%03d", tp.take_num);
@@ -225,7 +226,7 @@ static void draw_header_name(void)
     const char *nm = header_name(nb, sizeof(nb));
     if (nm != nb) strlcpy(nb, nm, sizeof(nb));     // header_name may return a literal
     bool sel = (s_btn == TB_NAME) && tp.rec_dest == TPD_TAPE;
-    bool saved = tp.restore_id[0] != 0 && tp.rec_dest == TPD_TAPE;
+    bool saved = tp.rec_dest == TPD_TAPE ? tp.restore_id[0] != 0 : tape_card_last[0] && !tp.recording;   // (a card take is on the card when it has a name)
     TFT_setFont(DEJAVU24_FONT, NULL);
     // pool ids run to SAMPLE_ID_LEN now: drop a size before trimming, and leave
     // room for the saved-check and the selection outline the width feeds
@@ -481,7 +482,8 @@ static bool loop_whole(void)
 }
 static bool scope_up(void)
 {
-    if (tp.tr2_armed || tp.rec_dest == TPD_CARD) return false;
+    if (tp.tr2_armed) return false;
+    if (tp.rec_dest == TPD_CARD) return true;       // card mode has no tape to draw: the strip is the input, live (12-24)
     if (tp.recording) return tp.rec_extend;
     if (tp.len == 0) return true;
     if (s_wave_hold || tb_is_crop(s_btn) || s_grab) return false;
@@ -513,10 +515,6 @@ static void draw_wave(void)
             const char *m = "Armed: Release to Record!";
             _fg = (color_t){60, 220, 120};
             TFT_print((char *)m, W_X + (W_W - TFT_getStringWidth((char *)m)) / 2, y0 + h / 2 - TFT_getfontheight() / 2);
-        } else if (tp.rec_dest == TPD_CARD) {
-            _fg = (color_t){90, 90, 100};
-            TFT_print("CARD RECORD - TR2 punches a long take", W_X + 16, y0 + h / 2 - TFT_getfontheight());
-            TFT_print("straight to the card (no 30s limit)", W_X + 16, y0 + h / 2 + 2);
         } else {
             // THE INPUT, LIVE (Arlo 12-21: the scope's first job, "tape when stopped, showing input signal being
             // live"): scope_up() is true here, so this is not reached; kept for a page that turns the scope off.
@@ -652,6 +650,18 @@ static void crop_readout_body(int y)
 // the selection moved clears the other's pixels (the encoder handler paints
 // the buttons and the hint directly, not through redraw_strip).
 static int s_strip_mode = -1;         // 1 = the status panel is up, 0 = the buttons, -1 = repaint everything
+// CARD MODE'S BUTTON LINE (12-24, as Radio's): the record trigger's half says REC in red, and while a take runs
+// the word is the take's length. The other trigger does nothing in this mode and its half is empty.
+static void card_line(bool force)
+{
+    char len[12] = "";
+    if (tp.recording) { const uint32_t sec = (uint32_t)(tp.pos / TP_RATE); snprintf(len, sizeof(len), "%u:%02u", (unsigned)(sec / 60), (unsigned)(sec % 60)); }
+    const char *w = tp.recording ? len : "REC";
+    const bool r1 = tp.tr_rec == 8;
+    const btnline_t l = { .a = r1 ? w : "", .b = r1 ? "" : w, .r = "",
+                          .ca = BTNLINE_REC, .cb = BTNLINE_REC, .cr = BTNLINE_PLAIN };
+    btnline_draw(strip_y(), _height, &l, force);
+}
 static bool strip_idle(void) { return tp.rec_dest == TPD_TAPE && s_btn < TB_REV; }
 static void draw_panel(bool force);
 static bool strip_swap(void)
@@ -672,7 +682,7 @@ static void draw_buttons(void)
     int fh = TFT_getfontheight();
     int y = strip_y();
     _bg = TFT_BLACK; CLEAR_RECT(0, y - 2, _width, fh * 2 + 8);
-    if (tp.rec_dest == TPD_CARD) return;
+    if (tp.rec_dest == TPD_CARD) { card_line(true); return; }
 
     // TB_CLR slot repurposed 2026-07-20 (Arlo): Live gets the crop — Clear was
     // destructive + rarely wanted here; the full wipe stays on Setup > Clear Tape.
@@ -859,6 +869,7 @@ static void draw_hint(void)
     if (strip_swap()) draw_buttons();   // (paints the panel instead when that is what is up)
     const bool idle = s_strip_mode == 1;
     if (idle) return;                   // the panel fills the area; its hint line went (Arlo 12-23)
+    if (tp.rec_dest == TPD_CARD) return;    // the button line has the area (card_line)
     int y = strip_y() + (TFT_getfontheight() * 2 + 6);
     TFT_setFont(DEF_SMALL_FONT, NULL);
     _bg = TFT_BLACK; CLEAR_RECT(0, y, _width, TFT_getfontheight() + 2);
@@ -1095,6 +1106,7 @@ static int tape_main_handler(int it_id, int event, void *ev_data)
             tape_autosave_kick();
             tape_drop_adopt_kick();          // finish a crop once its file is closed
             tape_card_service();
+            if (tp.rec_dest == TPD_CARD && s_strip_mode == 0) card_line(false);    // (the take's length counts up)
             ui_fast_tick_request(40);        // this page animates: ~25 frames a second while it is up
             if (s_wave_hold) s_wave_hold--;
             {   // the transport moving the loop is not the loop being worked on: a take ending (its window is
