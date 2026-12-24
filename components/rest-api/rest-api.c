@@ -1078,10 +1078,81 @@ static esp_err_t tftread_pattern(httpd_req_t *req, int clk_mhz, int keep)
     return send_json(req, buf);
 }
 
+// GET /tftread?soak=N&px=P&w=W — how often does a DMA block of P pixels (a window W wide) reach the panel wrong?
+// (12-24: the scope's whole-band blocks, 7.8 KB, arrived a pixel late one time in five; its 1.9 KB slices almost
+// never.) Each round writes fresh noise at the top of the screen through send_data, reads all of it back, and
+// classifies a bad round: where the first wrong pixel is (pixel 0, before or after the first DMA descriptor's
+// 4092 bytes) and whether the rest is the block one pixel late. The display lock is released between rounds, so
+// the page's own drawing goes on in between as it does in use. The page is asked to redraw at the end.
+static esp_err_t tftread_soak(httpd_req_t *req, int reps, int px, int w)
+{
+    if (w < 4) w = 4;
+    if (w > _width) w = _width;
+    int rows = px / w; if (rows < 1) rows = 1; if (rows > 200) rows = 200;
+    px = rows * w;
+    if (reps < 1) reps = 1;
+    if (reps > 2000) reps = 2000;
+    color_t *pat = heap_caps_malloc((size_t)px * sizeof(color_t), MALLOC_CAP_DMA);
+    uint8_t *rd  = malloc((size_t)w * sizeof(color_t) + 1);
+    color_t *got = heap_caps_malloc((size_t)px * sizeof(color_t), MALLOC_CAP_SPIRAM);
+    if (!pat || !rd || !got) {
+        free(pat); free(rd); free(got);
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "OOM");
+        return ESP_FAIL;
+    }
+    const int y0 = 30;
+    uint32_t lcg = (uint32_t)esp_timer_get_time() | 1u;
+    int bad = 0, f0 = 0, f_lo = 0, f_hi = 0, late1 = 0, rerrs = 0, nfirst = 0, wrong_px = 0;
+    int firsts[8] = {0};
+    for (int rep = 0; rep < reps; rep++) {
+        for (int i = 0; i < px; i++) {
+            lcg = lcg * 1664525u + 1013904223u;
+            pat[i].r = (lcg >> 8) & 0xFC; pat[i].g = (lcg >> 16) & 0xFC; pat[i].b = (lcg >> 24) & 0xFC;
+        }
+        disp_lock_take();
+        bool ok = disp_select() == ESP_OK;
+        if (ok) { send_data(0, y0, w - 1, y0 + rows - 1, (uint32_t)px, pat); disp_deselect(); }
+        for (int y = 0; y < rows && ok; y++) {
+            if (read_data(0, y0 + y, w - 1, y0 + y, w, rd, 1) != ESP_OK) { ok = false; break; }
+            memcpy(&got[y * w], rd + 1, (size_t)w * 3);
+        }
+        disp_lock_give();
+        if (!ok) { rerrs++; continue; }
+        int first = -1, m = 0;
+        for (int i = 0; i < px; i++)
+            if (((got[i].r ^ pat[i].r) | (got[i].g ^ pat[i].g) | (got[i].b ^ pat[i].b)) & 0xFC) { if (first < 0) first = i; m++; }
+        if (first < 0) continue;
+        bad++; wrong_px += m;
+        if (first == 0) f0++; else if (first < 1364) f_lo++; else f_hi++;
+        if (nfirst < 8) firsts[nfirst++] = first;
+        int same = 0, tot = 0;                      // is what follows the first wrong pixel the block one pixel late?
+        for (int i = first + 1; i < px; i++, tot++)
+            if (!(((got[i].r ^ pat[i - 1].r) | (got[i].g ^ pat[i - 1].g) | (got[i].b ^ pat[i - 1].b)) & 0xFC)) same++;
+        if (tot > 4 && same * 10 >= tot * 9) late1++;
+        vTaskDelay(1);
+    }
+    free(pat); free(rd); free(got);
+    ui_ev_ts_t ev = { .event = EV_ENTERED_MENU, .event_data = NULL };
+    if (ui_ev_queue) xQueueSend(ui_ev_queue, &ev, 0);
+    char buf[400];
+    snprintf(buf, sizeof(buf),
+        "{\"soak\":%d,\"px\":%d,\"w\":%d,\"bytes\":%d,\"bad\":%d,\"first_at_0\":%d,\"first_in_desc1\":%d,\"first_after_desc1\":%d,"
+        "\"one_pixel_late\":%d,\"wrong_px\":%d,\"read_err\":%d,\"firsts\":[%d,%d,%d,%d,%d,%d,%d,%d]}",
+        reps, px, w, px * 3, bad, f0, f_lo, f_hi, late1, wrong_px, rerrs,
+        firsts[0], firsts[1], firsts[2], firsts[3], firsts[4], firsts[5], firsts[6], firsts[7]);
+    return send_json(req, buf);
+}
+
 static esp_err_t tftread_get_handler(httpd_req_t *req)
 {
     {
         char q[12];
+        if (get_query_param(req, "soak", q, sizeof(q)) && atoi(q)) {
+            const int reps = atoi(q);
+            const int px = get_query_param(req, "px", q, sizeof(q)) ? atoi(q) : 2600;
+            const int w = get_query_param(req, "w", q, sizeof(q)) ? atoi(q) : 20;
+            return tftread_soak(req, reps, px, w);
+        }
         if (get_query_param(req, "pattern", q, sizeof(q)) && atoi(q)) {
             int clk = get_query_param(req, "clk", q, sizeof(q)) ? atoi(q) : 0;
             int keep = get_query_param(req, "keep", q, sizeof(q)) ? atoi(q) : 0;
