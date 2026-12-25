@@ -454,6 +454,7 @@ int dualdeck_load_track(int deck, const char *name)
 {
     dd_deck_t *v = &dd.d[deck & 1];
     if ((deck & 1) && !dualdeck_set_b(DD_B_TRACK)) return false;
+    if ((deck & 1) && dd.bsrc == DD_B_TRACK && v->track[0]) dd.xf_home = true;   // replacing deck 2's track
     // the old loop window must not map the new file (deck_load_track does this) (#91)
     v->loop_active = false;
     v->rm_at = 0;
@@ -1003,8 +1004,10 @@ static float deck_rate(dd_deck_t *v)
 {
     float rate = 1.0f;
     float m = 1.0f;
-    if (dd.ndecks == 1) {
-        if (!dd.sync) {
+    // DECK 1 MAY RUN FREE with a deck 2 present too (Arlo 12-25). Its speed is then where the knob left it:
+    // with two decks that knob is the fader. Deck 2 always follows the clock.
+    if (v == &dd.d[0] && !dd.sync) {
+        {
             // free run: the knob is continuous, with a unity plateau around noon
             int pc = dd.pitch_cv;
             if (pc >= 1843 && pc <= 2253) rate = 1.0f;
@@ -1017,6 +1020,8 @@ static float deck_rate(dd_deck_t *v)
             v->rate = v->rate_sm;
             return v->rate_sm;
         }
+    }
+    if (dd.ndecks == 1) {
         m = dd_speed_m();
         dd.speed_mult = m;
     }
@@ -1073,6 +1078,7 @@ static esp_err_t dd_start_n(int nd)
     dd.loop_freeze = (dd.ndecks == 2);   // each machine keeps the release it had
     dd.pitch_cv = 2048;
     dd.speed_mult = 1.0f;
+    dd.in_mute = false; dd.in_gain = 1.0f; dd.xf_home = false;
     dd.d[0].feel = dd.d[1].feel = 1.0f;
     dd.d[1].rate = dd.d[1].rate_sm = 1.0f;
     for (int i = 0; i < dd.ndecks; i++) {
@@ -1184,6 +1190,7 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
                 deck_fire(1);
             }
             dd.bsrc = s;
+            dd.in_mute = false;
             const int n = (s == DD_B_NONE) ? 1 : 2;
             if (n != dd.ndecks) {
                 dd.mx = (n == 1) ? &dd.mtx1 : &dd.mtx2;
@@ -1195,6 +1202,17 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
             dd.manual = true;
             s_xf_pick = 1;
             dd.b_req = 0;
+        }
+    }
+    // A NEW TRACK ON DECK 2 (Arlo 12-25): the same move, so the new track never arrives at level
+    if (dd.xf_home && !dd.b_req) {
+        if (dd.ndecks == 2 && dd.xf > 0.0f) {
+            dd.xf -= 0.04f;
+            if (dd.xf < 0.0f) dd.xf = 0.0f;
+            b_moving = true;
+        } else {
+            if (dd.ndecks == 2) { dd.auto_active = false; dd.manual = true; s_xf_pick = 1; }
+            dd.xf_home = false;
         }
     }
     const int nd = dd.ndecks;
@@ -1218,6 +1236,7 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
     tc_event_t ec = trig_combo_step(&s_tc, d1, d2, frames);
     dd.tr_held = (uint8_t)((s_tg[0].held > 6600 ? 1 : 0) | (s_tg[1].held > 6600 ? 2 : 0));   // for the button line
     const bool tr_ok = !(line && fo == 1);          // the line input has no transport
+    if (!tr_ok && e1 == TG_REL_SHORT) dd.in_mute = !dd.in_mute;   // TR1 on the line input: mute
     if (ec == TC_FIRE && tr_ok) dualdeck_resync(fo);
     if (ec == TC_ARMED && tr_ok) dd.d[fo].resync_armed = true;
     if (!trig_combo_busy(&s_tc) && tr_ok) {
@@ -1541,7 +1560,7 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
         if (!v->snap || v->loading || v->seek_req) continue;
         v->snap = false;
         double e; float pf, ppb, m = dd_speed_m();
-        if (!v->playing || (nd == 1 && !dd.sync) || !dd_lock_err(v, m, &e, &pf, &ppb)) continue;
+        if (!v->playing || (i == 0 && !dd.sync) || !dd_lock_err(v, m, &e, &pf, &ppb)) continue;
         double fr = e * dd_beat_d(v) * (double)m;
         int32_t lead = (int32_t)(v->wpos - v->rpos_i);
         if (fr >= 1.0 && fr < (double)(lead - 4096)) {
@@ -1590,7 +1609,8 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
                 const int a = il < 0 ? -il : il, b = ir < 0 ? -ir : ir;
                 if (a > in_pk) in_pk = a;
                 if (b > in_pk) in_pk = b;
-                l = (float)il; r = (float)ir;
+                dd.in_gain += ((dd.in_mute ? 0.0f : 1.0f) - dd.in_gain) * 0.015f;
+                l = (float)il * dd.in_gain; r = (float)ir * dd.in_gain;
             } else {
             v->out_gain += (gt - v->out_gain) * 0.015f;
             if (!can_play) {

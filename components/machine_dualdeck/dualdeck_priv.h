@@ -163,6 +163,9 @@ typedef struct {
     volatile int bsrc;             // DD_B_*: what is on B now
     volatile int b_req;            // a change waiting: DD_B_* + 1, 0 = none
     volatile int in_pk;            // line input on B: peak since the screen last looked (0..32767)
+    volatile bool in_mute;         // line input on B: muted with TR1 while it is the selected deck
+    float in_gain;                 // its gain, slewed (audio task)
+    volatile bool xf_home;         // a new track went onto deck 2: the fader goes to deck 1 and waits there
     volatile bool sync;            // follow the clock (off = free speed, one deck)
     volatile bool tloop;           // the track wraps at its last whole beat
     volatile bool auto_an;         // analyse an unstamped track on load

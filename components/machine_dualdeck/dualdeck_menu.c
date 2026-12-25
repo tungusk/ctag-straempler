@@ -99,7 +99,7 @@ static void deck_info_str(int i, char *out, size_t n, bool rev){
     dd_deck_t *v = &dd.d[i];
     char st[20];
     int stt = tbar_state(i);
-    if (is_line(i)) { snprintf(out, n, "LIVE"); return; }
+    if (is_line(i)) { snprintf(out, n, dd.in_mute ? "MUTED" : "LIVE"); return; }
     if (v->resync_armed){              // both trigs held: the beat lands on release
         snprintf(st, sizeof(st), "RESYNC");
     } else if (v->loop_active){
@@ -444,7 +444,7 @@ static void h_panel(int i, bool full){
         deck_info_str(i, st, sizeof(st), false);
         char *cut = strstr(st, "  ");                       // "PLAY  124.0  5:12" -> "PLAY"
         if (cut) *cut = 0;
-        if (is_line(i)) snprintf(info, sizeof(info), "LIVE");
+        if (is_line(i)) snprintf(info, sizeof(info), dd.in_mute ? "MUTED" : "LIVE");
         else if (dd.an_running && dd.an_deck == i) snprintf(info, sizeof(info), "analyzing %d%%", dd.an_progress);
         else if (!v->file_frames) snprintf(info, sizeof(info), "%s", st);
         else if (v->track_bpm > 0) snprintf(info, sizeof(info), "%s  %.1f", st, v->track_bpm);
@@ -635,9 +635,9 @@ static void btn_line(bool force){
     bool badge = false;
     const uint8_t held = dd.tr_held;
     const bool lk = clock_core()->clk.locked && clock_core_src() != CLK_SRC_OFF;
-    const bool follows = (dd.ndecks == 2 || dd.sync);
+    const bool follows = (f == 1 || dd.sync);      // deck 1 may run free; deck 2 always follows
     const bool ln = is_line(f);
-    if (ln)                   { snprintf(a, sizeof(a), "LINE IN"); ca = BTNLINE_PLAY; }
+    if (ln)                   { snprintf(a, sizeof(a), dd.in_mute ? "MUTED" : "LIVE"); ca = dd.in_mute ? BTNLINE_STOP : BTNLINE_PLAY; }
     else if (v->resync_armed) { snprintf(a, sizeof(a), "RESYNC"); ca = BTNLINE_WAIT; }
     else if (!v->track[0])    { snprintf(a, sizeof(a), "NO TRACK"); }
     else if (v->arm_stop)     { snprintf(a, sizeof(a), "STOPS ON BAR"); ca = BTNLINE_WAIT; }
@@ -772,7 +772,7 @@ static int dd_live_handler(int it_id, int event, void *ev_data){
             const int f = dd.focus & 1;
             if (is_line(f)) break;
             int dir = (event == EV_FWD) ? 1 : -1;
-            if (clock_core()->clk.locked && (dd.ndecks == 2 || dd.sync)){
+            if (clock_core()->clk.locked && (f == 1 || dd.sync)){
                 float po = dd.d[f].phase_offset - dir * DD_NUDGE_STEP;
                 dd.d[f].phase_offset = po;
             } else dualdeck_seek_beats(f, dir * 4);
@@ -861,7 +861,7 @@ static void rows_build(void){
     s_rows[n++] = R_TRACK;
     s_rows[n++] = R_BSIDE;
     if (b == DD_B_TRACK) s_rows[n++] = R_TRACK_B;
-    if (b == DD_B_NONE) s_rows[n++] = R_SYNC;          // with a B the deck always follows the clock
+    s_rows[n++] = R_SYNC;                              // deck 1 only: deck 2 always follows the clock
     s_rows[n++] = R_CLKSRC; s_rows[n++] = R_CLK;
     s_rows[n++] = R_LLEN; s_rows[n++] = R_LREL; s_rows[n++] = R_TLOOP;
     s_rows[n++] = R_FEEL_A;
@@ -946,8 +946,11 @@ static void setup_adj(int i, int dir){
     dd_deck_t *fv = &dd.d[dd.focus & 1];
     switch(s_rows[i]){
         case R_SYNC: dd.sync = !dd.sync; break;
-        case R_BSIDE: {                 // none > line input > track (the track deck's buffer is only taken if asked for)
-            int b = (b_want() + (dir > 0 ? 1 : 2)) % 3;
+        case R_BSIDE: {                 // none > track > line input (Arlo 12-25; the stored values keep their meaning)
+            static const int k_ord[3] = { DD_B_NONE, DD_B_TRACK, DD_B_LINE };
+            int at = 0;
+            for (int k = 0; k < 3; k++) if (k_ord[k] == b_want()) at = k;
+            int b = k_ord[(at + (dir > 0 ? 1 : 2)) % 3];
             s_b_nomem = false;
             if (!dualdeck_set_b(b)) { s_b_nomem = true; break; }
             rows_build();

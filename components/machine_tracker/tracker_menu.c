@@ -565,6 +565,7 @@ static const setup_item_t trk_setup_items[] = {
     {"Info Text",   ST_TOGGLE},
     {"Loop Freeze", ST_TOGGLE},
     {"Resonance",   ST_RANGE},    // the filter's (K8); was a knob
+    {"Speed",       ST_TOGGLE},   // half / x1 / double (K5 picks the play-over channel; Arlo 12-25: "can be a menu item")
     {"CV Matrix",   ST_ACTION},   // -> M_TRACKER_MATRIX
 };
 
@@ -579,6 +580,10 @@ static void trk_setup_render(int i, char *v, size_t n){
         case 6: snprintf(v, n, "%s", trk.show_text ? "ON" : "OFF"); break;
         case 7: snprintf(v, n, "%s", trk.loop_freeze ? "ON" : "OFF"); break;
         case 8: snprintf(v, n, "%d%%", (trk.flt_res_cv * 100 + 2047) / 4095); break;
+        case 9:
+            if (cvmtx_src(&trk.mtx, TRKM_SPEED) >= 0) snprintf(v, n, "CV%d", cvmtx_src(&trk.mtx, TRKM_SPEED) + 1);
+            else snprintf(v, n, "%s", trk.speed_cv < 1024 ? "half" : trk.speed_cv > 3072 ? "double" : "x1");
+            break;
     }
 }
 
@@ -599,6 +604,13 @@ static void trk_setup_adj(int i, int dir){
             trk.flt_res_cv = pc * 4095 / 100;
             break;
         }
+        case 9: {                                   // only when no CV holds it (the matrix row moves it otherwise)
+            if (cvmtx_src(&trk.mtx, TRKM_SPEED) >= 0) break;
+            int at = trk.speed_cv < 1024 ? 0 : trk.speed_cv > 3072 ? 2 : 1;
+            at = (at + (dir > 0 ? 1 : 2)) % 3;
+            trk.speed_cv = at == 0 ? 0 : at == 2 ? 4095 : 2048;
+            break;
+        }
     }
 }
 
@@ -610,13 +622,13 @@ static int tracker_matrix_handler(int it_id, int event, void *ev_data)
 }
 
 static int trk_setup_action(int i){
-    if (i == 9) return M_TRACKER_MATRIX;   // the assignable CV matrix
+    if (i == 10) return M_TRACKER_MATRIX;   // the assignable CV matrix
     if (i == 0){ refresh_mods(); s_load_ret = M_TRACKER_SETUP; return M_TRACKER_LOAD; }
     return 0;
 }
 
 static setup_menu_t trk_setup = {
-    .items = trk_setup_items, .n = 10, .title = "Tracker Setup",
+    .items = trk_setup_items, .n = 11, .title = "Tracker Setup",
     .aff_label = "Machine", .aff_target = M_MORE, .live_target = M_TRACKER_LIVE,
     .render = trk_setup_render, .adjust = trk_setup_adj, .action = trk_setup_action,
 };
