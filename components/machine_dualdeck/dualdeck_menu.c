@@ -58,6 +58,9 @@ static const color_t WF_GREY  = {125, 125, 135};
 static bool s_skip_clear = false;
 #define CLEAR_RECT(x, y, w, h) do { if (!s_skip_clear) TFT_fillRect((x), (y), (w), (h), TFT_BLACK); } while (0)
 static int  s_last_focus = -1;
+enum { SEL_DECK = 0, SEL_SYNC, SEL_CLK, SEL_N };   // what the encoder is on (see draw_chips)
+static int  s_sel = SEL_DECK;
+static bool s_grab = false;          // a grabbed deck: the turn nudges / scrubs it
 static int  s_last_barx[2] = {-1, -1};
 static int  s_bar_state[2] = {-1, -1};
 static int  s_wf_drawn[2] = {-1, -1};
@@ -197,11 +200,11 @@ static void v_paint_slice(int i, int x, int w){
             TFT_fillRect(px, wy + (wh - h) / 2, 2, h, WF_GREY);
         }
     }
-    if (i == dd.focus && dd.ndecks == 2){   // SELECTED track: thin white centre line (two decks only)
+    if (i == dd.focus && s_sel == SEL_DECK && (dd.ndecks == 2 || s_grab)){   // SELECTED track: thin white centre line, fat while grabbed
         int cwx = V_TB_X + V_TB_BW, cww = V_TB_W - 2 * V_TB_BW;
         int lx = x > cwx ? x : cwx;
         int lr = (x + w) < (cwx + cww) ? (x + w) : (cwx + cww);
-        if (lr > lx) TFT_fillRect(lx, by + V_TB_H / 2, lr - lx, 1, (color_t){245, 245, 245});
+        if (lr > lx) TFT_fillRect(lx, by + V_TB_H / 2 - (s_grab ? 1 : 0), lr - lx, s_grab ? 3 : 1, (color_t){245, 245, 245});
     }
 }
 
@@ -392,10 +395,10 @@ static void h_bar_slice(int i, int sx, int sw){
             TFT_fillRect(x, wy + (wh - h) / 2, 2, h, WF_GREY);
         }
     }
-    if (i == dd.focus){            // SELECTED track: thin white centre line
+    if (i == dd.focus && s_sel == SEL_DECK){            // SELECTED track: thin white centre line, fat while grabbed
         int lx = sx > bx ? sx : bx;
         int lr = (sx + sw) < (bx + bw) ? (sx + sw) : (bx + bw);
-        if (lr > lx) TFT_fillRect(lx, by + H_BAR_H / 2, lr - lx, 1, (color_t){245, 245, 245});
+        if (lr > lx) TFT_fillRect(lx, by + H_BAR_H / 2 - (s_grab ? 1 : 0), lr - lx, s_grab ? 3 : 1, (color_t){245, 245, 245});
     }
     // loop window: rails top and bottom + end posts, in the transport colour
     if (v->loop_active && v->ui_llen && v->file_frames){
@@ -674,6 +677,33 @@ static void btn_line(bool force){
     btnline_over_strip(sy, &l, force);                   // 12-22: hard against the strip, as on the Tracker (was centred in the gap)
 }
 
+// ---- CONTROLS IN THE HEADER (Arlo 12-25: "put them right up front where they can be scrolled through
+// w/encoder"). The turn walks deck 1 > deck 2 > SYNC > CLOCK; the press works what is selected: on a chip it
+// changes the value, on a deck with a track it GRABS the deck (the turn then nudges or scrubs it, as it did
+// before the chips; press again lets go), on an empty deck it opens the browser.
+static int  s_chip_key = -1;
+#define CHIP_Y    3
+#define CHIP_X0   60
+#define CHIP_W    68
+static void chip(int k, const char *t, bool sel){
+    const int x = CHIP_X0 + k * (CHIP_W + 2), h = TFT_getfontheight() + 3;
+    TFT_fillRect(x, CHIP_Y, CHIP_W, h, sel ? (color_t){235, 235, 235} : (color_t){0, 0, 0});
+    _bg = sel ? (color_t){235, 235, 235} : TFT_BLACK;
+    _fg = sel ? TFT_BLACK : WF_GREY;
+    TFT_print((char *)t, x + (CHIP_W - TFT_getStringWidth((char *)t)) / 2, CHIP_Y + 2);
+    _bg = TFT_BLACK; _fg = TFT_WHITE;
+}
+static void draw_chips(bool force){
+    const int ppq = (int)(clock_core_ppb() + 0.5f);
+    const int key = s_sel | (s_grab ? 8 : 0) | (dd.sync ? 16 : 0) | (ppq << 5);
+    if (!force && key == s_chip_key) return;
+    s_chip_key = key;
+    char t[12];
+    chip(0, dd.sync ? "SYNC" : "FREE", s_sel == SEL_SYNC);
+    snprintf(t, sizeof(t), "CLK %d", ppq);
+    chip(1, t, s_sel == SEL_CLK);
+}
+
 // everything that changes which drawing is on screen: layout, how many decks, what B is
 static int live_shape(void){ return lay() | (dd.ndecks << 4) | (dd.bsrc << 8); }
 static void live_full_redraw(void){
@@ -706,6 +736,7 @@ static void live_full_redraw(void){
     draw_knobs();
     lag_meter(true);
     btn_line(true);
+    draw_chips(true);
     _bg = TFT_BLACK;
 }
 
@@ -735,15 +766,18 @@ static void live_tick(void){
     draw_knobs();
     lag_meter(false);
     btn_line(false);
+    draw_chips(false);
 }
 
 static int dd_live_handler(int it_id, int event, void *ev_data){
     switch(event){
         case EV_ENTERED_MENU:
+            s_grab = false;
             live_full_redraw();
             break;
         case EV_TIMER_REPEATING_SLOW:
         case EV_TIMER_REPEATING_FAST: {
+            if (dd.ndecks == 1 && s_sel == SEL_DECK) dd.focus = 0;
             if (live_shape() != s_last_layout){ live_full_redraw(); break; }
             live_tick();
             if (event == EV_TIMER_REPEATING_SLOW){
@@ -766,26 +800,46 @@ static int dd_live_handler(int it_id, int event, void *ev_data){
         case EV_FWD:
         case EV_BWD:
         {
-            // THE TURN WORKS THE SELECTED DECK (12-24; with two decks it used to move the selection, so a
-            // bumped encoder changed which deck the buttons addressed). Locked and following the clock = a
-            // fine phase nudge, otherwise a one-bar scrub.
-            const int f = dd.focus & 1;
-            if (is_line(f)) break;
             int dir = (event == EV_FWD) ? 1 : -1;
-            if (clock_core()->clk.locked && (f == 1 || dd.sync)){
-                float po = dd.d[f].phase_offset - dir * DD_NUDGE_STEP;
-                dd.d[f].phase_offset = po;
-            } else dualdeck_seek_beats(f, dir * 4);
+            if (s_grab && s_sel == SEL_DECK){
+                // a GRABBED deck: locked and following the clock = a fine phase nudge, otherwise a one-bar scrub
+                const int f = dd.focus & 1;
+                if (is_line(f)) break;
+                if (clock_core()->clk.locked && (f == 1 || dd.sync)){
+                    float po = dd.d[f].phase_offset - dir * DD_NUDGE_STEP;
+                    dd.d[f].phase_offset = po;
+                } else dualdeck_seek_beats(f, dir * 4);
+                break;
+            }
+            // the walk: deck 1 > (deck 2) > SYNC > CLOCK, stopping at the ends
+            int at = (s_sel == SEL_DECK) ? (dd.focus & 1) : dd.ndecks + s_sel - 1;
+            const int n = dd.ndecks + SEL_N - 1;
+            at += dir;
+            if (at < 0 || at >= n) break;
+            if (at < dd.ndecks){
+                const bool moved = (s_sel != SEL_DECK) || (dd.focus != at);
+                s_sel = SEL_DECK; dd.focus = at;
+                if (moved) live_focus_redraw();
+            } else {
+                const bool was_deck = (s_sel == SEL_DECK);
+                s_sel = at - dd.ndecks + 1;
+                if (was_deck) live_focus_redraw();
+            }
+            draw_chips(false);
             break;
         }
         case EV_SHORT_PRESS: {
+            if (s_sel == SEL_SYNC){ dd.sync = !dd.sync; draw_chips(false); btn_line(false); break; }
+            if (s_sel == SEL_CLK){ clock_ui_cycle_ppq(1); draw_chips(false); break; }
             const int f = dd.focus & 1;
-            if (dd.ndecks == 2 && (is_line(f) || dd.d[f].track[0])){
-                dd.focus = 1 - f;                      // two decks: the press picks the other one
+            if (is_line(f)) break;
+            if (dd.d[f].track[0] && (dd.ndecks == 2 || dd.d[f].playing)){
+                s_grab = !s_grab;                      // the turn is the deck's own until the next press
                 live_focus_redraw();
                 break;
             }
-            // one deck, or an empty one: the browser. Never onto a PLAYING deck (Arlo).
+            // one stopped deck, or an empty one: the browser. Never onto a PLAYING deck (Arlo).
+            s_grab = false;
             if (dd.d[f].playing) break;
             s_load_ret = M_DD_LIVE;
             s_load_deck = f;
