@@ -95,6 +95,7 @@ typedef struct {
     // grid + sync (sidecar stamp; no analysis in this machine)
     volatile float track_bpm;      // 0 = unstamped -> free-run "no grid"
     volatile uint32_t grid_offset;
+    volatile uint32_t cue;         // the player's cue point, file frames on a beat (sidecar "cue"); 0 = the first downbeat
     float bpm_raw;                 // sidecar/analysis bpm before feel
     volatile float feel;           // per-TRACK x0.5 / x1 / x2 (sidecar "feel")
 
@@ -271,6 +272,7 @@ void dd_fmt_beats(int q, char *out, int n);   // 1 -> "1/4", 2 -> "1/2", 4 -> "1
 
 // UI-side (SD-touching; UI/background tasks only)
 int  dualdeck_load_track(int deck, const char *name);
+bool dualdeck_cue_toggle(int deck);   // set the cue at the playhead, or clear it when already there; true = set
 // audio-task-safe transport arms (engine fires them on the bar)
 void dualdeck_arm_start(int deck);
 void dualdeck_arm_stop(int deck);

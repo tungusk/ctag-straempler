@@ -58,7 +58,7 @@ static const color_t WF_GREY  = {125, 125, 135};
 static bool s_skip_clear = false;
 #define CLEAR_RECT(x, y, w, h) do { if (!s_skip_clear) TFT_fillRect((x), (y), (w), (h), TFT_BLACK); } while (0)
 static int  s_last_focus = -1;
-enum { SEL_DECK = 0, SEL_SYNC, SEL_CLK, SEL_N };   // what the encoder is on (see draw_chips)
+enum { SEL_DECK = 0, SEL_SYNC, SEL_FEEL, SEL_CUE, SEL_B, SEL_N };   // what the encoder is on (see draw_chips)
 static int  s_sel = SEL_DECK;
 static bool s_grab = false;          // a grabbed deck: the turn nudges / scrubs it
 static int  s_last_barx[2] = {-1, -1};
@@ -152,7 +152,7 @@ static void draw_big_bpm(void){
     else snprintf(s, sizeof(s), "---");
     Font f = cfont;
     TFT_setFont(DEJAVU24_FONT, NULL);
-    int bw = 120, bh = TFT_getfontheight() + 4;
+    int bw = 90, bh = TFT_getfontheight() + 4;      // the header chips end at x 228
     _bg = TFT_BLACK;
     CLEAR_RECT(_width - bw, 2, bw, bh);
     _fg = clock_core()->clk.locked ? (color_t){40, 200, 90} : TFT_WHITE;
@@ -682,26 +682,34 @@ static void btn_line(bool force){
 // changes the value, on a deck with a track it GRABS the deck (the turn then nudges or scrubs it, as it did
 // before the chips; press again lets go), on an empty deck it opens the browser.
 static int  s_chip_key = -1;
-#define CHIP_Y    3
-#define CHIP_X0   60
-#define CHIP_W    68
-static void chip(int k, const char *t, bool sel){
-    const int x = CHIP_X0 + k * (CHIP_W + 2), h = TFT_getfontheight() + 3;
-    TFT_fillRect(x, CHIP_Y, CHIP_W, h, sel ? (color_t){235, 235, 235} : (color_t){0, 0, 0});
-    _bg = sel ? (color_t){235, 235, 235} : TFT_BLACK;
-    _fg = sel ? TFT_BLACK : WF_GREY;
-    TFT_print((char *)t, x + (CHIP_W - TFT_getStringWidth((char *)t)) / 2, CHIP_Y + 2);
+#define CHIP_Y    4
+#define CHIP_X0   48
+#define CHIP_W    45
+static int  b_want(void);
+static void bside_step(int dir);
+static void chip(int k, const char *t, bool sel, bool lit){
+    const int x = CHIP_X0 + k * CHIP_W, h = TFT_getfontheight() + 4;
+    const color_t box = {235, 235, 235};
+    TFT_fillRect(x, CHIP_Y, CHIP_W - 1, h, sel ? box : (color_t){0, 0, 0});
+    _bg = sel ? box : TFT_BLACK;
+    _fg = sel ? TFT_BLACK : lit ? TFT_WHITE : WF_GREY;
+    TFT_print((char *)t, x + (CHIP_W - 1 - TFT_getStringWidth((char *)t)) / 2, CHIP_Y + 2);
     _bg = TFT_BLACK; _fg = TFT_WHITE;
 }
+// SYNC / FREE (deck 1), the selected deck's half / double, its cue, and what deck 2 is
 static void draw_chips(bool force){
-    const int ppq = (int)(clock_core_ppb() + 0.5f);
-    const int key = s_sel | (s_grab ? 8 : 0) | (dd.sync ? 16 : 0) | (ppq << 5);
+    const dd_deck_t *v = &dd.d[dd.focus & 1];
+    const int fl = v->feel == 0.5f ? 1 : v->feel == 2.0f ? 2 : 0;
+    const int key = s_sel | (dd.sync ? 16 : 0) | (fl << 5) | (v->cue ? 128 : 0) | (b_want() << 8) | ((dd.focus & 1) << 10);
     if (!force && key == s_chip_key) return;
     s_chip_key = key;
-    char t[12];
-    chip(0, dd.sync ? "SYNC" : "FREE", s_sel == SEL_SYNC);
-    snprintf(t, sizeof(t), "CLK %d", ppq);
-    chip(1, t, s_sel == SEL_CLK);
+    Font f = cfont;
+    TFT_setFont(DEF_SMALL_FONT, NULL);
+    chip(0, dd.sync ? "SYNC" : "FREE", s_sel == SEL_SYNC, false);
+    chip(1, fl == 1 ? "x0.5" : fl == 2 ? "x2" : "x1", s_sel == SEL_FEEL, fl != 0);
+    chip(2, "CUE", s_sel == SEL_CUE, v->cue != 0);
+    chip(3, b_want() == DD_B_TRACK ? "2 TRK" : b_want() == DD_B_LINE ? "2 LINE" : "2 OFF", s_sel == SEL_B, b_want() != DD_B_NONE);
+    cfont = f;
 }
 
 // everything that changes which drawing is on screen: layout, how many decks, what B is
@@ -830,7 +838,15 @@ static int dd_live_handler(int it_id, int event, void *ev_data){
         }
         case EV_SHORT_PRESS: {
             if (s_sel == SEL_SYNC){ dd.sync = !dd.sync; draw_chips(false); btn_line(false); break; }
-            if (s_sel == SEL_CLK){ clock_ui_cycle_ppq(1); draw_chips(false); break; }
+            if (s_sel == SEL_FEEL){                   // x1 > x2 > x0.5, the selected deck's (kept with its track)
+                const int f = dd.focus & 1;
+                if (!is_line(f) && dd.d[f].track[0])
+                    dualdeck_set_feel(f, dd.d[f].feel == 1.0f ? 2.0f : dd.d[f].feel == 2.0f ? 0.5f : 1.0f);
+                draw_chips(false);
+                break;
+            }
+            if (s_sel == SEL_CUE){ if (!is_line(dd.focus & 1)) dualdeck_cue_toggle(dd.focus & 1); draw_chips(false); break; }
+            if (s_sel == SEL_B){ bside_step(1); draw_chips(false); break; }
             const int f = dd.focus & 1;
             if (is_line(f)) break;
             if (dd.d[f].track[0] && (dd.ndecks == 2 || dd.d[f].playing)){
@@ -908,6 +924,7 @@ static uint8_t s_rows[R_N];
 static int s_rows_b = -1;               // the B the rows were built for
 static bool s_b_nomem;                  // the last ask for a track deck found no memory
 static setup_menu_t dd_setup;
+static void rows_build(void);
 static int b_want(void){ return dd.b_req ? dd.b_req - 1 : dd.bsrc; }
 static void rows_build(void){
     const int b = b_want();
@@ -990,6 +1007,15 @@ static void setup_value_str(int i, char *v, size_t n){
     }
 }
 
+// none > track > line input (Arlo 12-25; the stored values keep their meaning). Setup row and header chip.
+static void bside_step(int dir){
+    static const int k_ord[3] = { DD_B_NONE, DD_B_TRACK, DD_B_LINE };
+    int at = 0;
+    for (int k = 0; k < 3; k++) if (k_ord[k] == b_want()) at = k;
+    s_b_nomem = false;
+    if (!dualdeck_set_b(k_ord[(at + (dir > 0 ? 1 : 2)) % 3])) { s_b_nomem = true; return; }
+    rows_build();
+}
 static void feel_step(int d, int dir){
     float f = dd.d[d].feel;
     f = (dir > 0) ? (f == 0.5f ? 1.0f : 2.0f) : (f == 2.0f ? 1.0f : 0.5f);
@@ -1000,16 +1026,7 @@ static void setup_adj(int i, int dir){
     dd_deck_t *fv = &dd.d[dd.focus & 1];
     switch(s_rows[i]){
         case R_SYNC: dd.sync = !dd.sync; break;
-        case R_BSIDE: {                 // none > track > line input (Arlo 12-25; the stored values keep their meaning)
-            static const int k_ord[3] = { DD_B_NONE, DD_B_TRACK, DD_B_LINE };
-            int at = 0;
-            for (int k = 0; k < 3; k++) if (k_ord[k] == b_want()) at = k;
-            int b = k_ord[(at + (dir > 0 ? 1 : 2)) % 3];
-            s_b_nomem = false;
-            if (!dualdeck_set_b(b)) { s_b_nomem = true; break; }
-            rows_build();
-            break;
-        }
+        case R_BSIDE: bside_step(dir); break;
         case R_CLKSRC:
             clock_ui_cycle_src(dir);   // the CORE clock's source (write-through, wakes the ear on AUDIO)
             break;

@@ -101,6 +101,13 @@ static inline uint32_t dd_map(dd_deck_t *v, uint32_t p)
 }
 
 // the active streaming window (KO-II loop, else track loop). false = linear.
+// WHERE A DECK PARKS AND STARTS: the player's cue (Arlo 12-25: "one cue per track"), else the first downbeat
+static inline uint32_t dd_cue(const dd_deck_t *v)
+{
+    if (v->cue && v->cue < v->file_frames) return v->cue;
+    return (v->grid_offset < v->file_frames) ? v->grid_offset : 0;
+}
+
 static inline bool dd_window(dd_deck_t *v, uint32_t *st, uint32_t *len)
 {
     if (v->loop_active && v->rm_at && v->wpos >= v->rm_at && v->rm_len) {
@@ -157,7 +164,7 @@ static void reader_serve(dd_deck_t *v, FILE **fp, char *cur, uint32_t *cur_ff,
             // `loading` stuck true kept dd_busy() up and every later analysis
             // on that deck waited behind it (#90)
             if (*fp) {
-                v->seek_to = (v->grid_offset < v->file_frames) ? v->grid_offset : 0;
+                v->seek_to = dd_cue(v);
                 v->seek_req = true;
             } else {
                 v->loading = false;
@@ -464,6 +471,7 @@ int dualdeck_load_track(int deck, const char *name)
     v->bpm_raw = 0;
     v->feel = 1.0f;
     v->grid_offset = 0;
+    v->cue = 0;
     v->phase_int = 0;
     v->phase_offset = 0;               // new track, new grid: drop the re-anchor
     v->sync_slew = 0;
@@ -488,6 +496,8 @@ int dualdeck_load_track(int deck, const char *name)
             (j->valuedouble == 0.5 || j->valuedouble == 2.0))
             v->feel = (float)j->valuedouble;
         v->track_bpm = v->bpm_raw * v->feel;
+        if ((j = cJSON_GetObjectItemCaseSensitive(root, "cue")) && cJSON_IsNumber(j) && j->valuedouble > 0)
+            v->cue = (uint32_t)j->valuedouble;
         cJSON_Delete(root);
     }
     strlcpy(v->pending, name, sizeof(v->pending));
@@ -547,6 +557,37 @@ void dualdeck_set_feel(int deck, float f)
     cJSON_Delete(root);
     if (js) { writeJSONFile(jp, js); free(js); }
     sd_lock_give();
+}
+
+// THE CUE: one per track, kept in its sidecar. A press puts it on the beat nearest the playhead (playing, or
+// stopped after a scrub); a press while the playhead sits on the cue clears it back to the first downbeat.
+// Starts, restarts and stops go to it. UI task only (it writes the card).
+bool dualdeck_cue_toggle(int deck)
+{
+    dd_deck_t *v = &dd.d[deck & 1];
+    if (!v->track[0] || !v->file_frames) return false;
+    const double beat = dd_beat_d(v);
+    double ff = (double)dd_map(v, v->rpos_i);
+    if (beat > 0) ff = (double)v->grid_offset + floor((ff - (double)v->grid_offset) / beat + 0.5) * beat;
+    if (ff < 1) ff = 1;
+    if (ff > (double)v->file_frames - 1) ff = (double)v->file_frames - 1;
+    const double d = ff - (double)dd_cue(v);
+    const double near = beat > 0 ? beat * 0.5 : 2048.0;
+    const bool clear = v->cue && d > -near && d < near;
+    v->cue = clear ? 0 : (uint32_t)(ff + 0.5);
+    if (v->cue == v->grid_offset) v->cue = 0;
+    char jp[64];
+    sample_resolve_aux(v->track, ".JSN", jp, sizeof(jp));
+    sd_lock_take();
+    cJSON *root = readJSONFileAsCJSON(jp);
+    if (!root) root = cJSON_CreateObject();
+    cJSON_DeleteItemFromObjectCaseSensitive(root, "cue");
+    if (v->cue) cJSON_AddNumberToObject(root, "cue", (double)v->cue);
+    char *js = cJSON_Print(root);
+    cJSON_Delete(root);
+    if (js) { writeJSONFile(jp, js); free(js); }
+    sd_lock_give();
+    return v->cue != 0;
 }
 
 // a BPM or grid set by hand in Setup: keep it with the track (it used to live
@@ -915,7 +956,7 @@ static void deck_fire(int i)
         v->playing = false;
         // re-park at the cue so the next start is instant
         v->loading = true;
-        v->seek_to = (v->grid_offset < v->file_frames) ? v->grid_offset : 0;
+        v->seek_to = dd_cue(v);
         v->seek_req = true;
         return;
     }
@@ -927,10 +968,10 @@ static void deck_fire(int i)
         if (!v->track[0] || !v->file_frames) return;
         // "parked at the cue" is a question about the FILE position, not the
         // playback counter (the deck's hard lesson: counters carry a seek skew)
-        if (v->playing || dd_map(v, v->rpos_i) != v->grid_offset || v->loading) {
+        if (v->playing || dd_map(v, v->rpos_i) != dd_cue(v) || v->loading) {
             // restart / not parked: full seek protocol (brief refill mute)
             v->loading = true;
-            v->seek_to = (v->grid_offset < v->file_frames) ? v->grid_offset : 0;
+            v->seek_to = dd_cue(v);
             v->seek_req = true;
         }
         v->phase_int = 0;
