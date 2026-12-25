@@ -1382,7 +1382,6 @@ function ldSlots(m){
   switch(m){
     case 'Sampler':   return [['Voice 1',function(n){return P({s3v:2,voices:[{name:n},{}]});}],
                               ['Voice 2',function(n){return P({s3v:2,voices:[{},{name:n}]});}]];
-    case 'DoubleDecker': return [['Deck A',function(n){return P({ta:n});}],['Deck B',function(n){return P({tb:n});}]];
     case 'Drums': {
       var o=[];
       for(var p=0;p<4;p++)for(var l=0;l<2;l++)(function(p,l){
@@ -1396,7 +1395,7 @@ function ldSlots(m){
     case 'Synth':     return [['Replace all',function(n){return P({smp:n});}],
                               ['Add zone',function(n){return {addZone:n};}],
                               ['Wave',function(n){return P({wave:n,src:3});}]];
-    case 'Deck':      return [['Deck',function(n){return P({track:n});}]];
+    case 'Deck':      return [['Deck 1',function(n){return P({track:n});}],['Deck 2',function(n){return P({tb:n});}]];   // a track on 2 brings the second deck up
     case 'Granular':
     case 'Slicer':    return [[m,function(n){return P({sample:n});}]];
     case 'Tape':      return [['Tape',function(n){return {url:'/tape/load?name='+encodeURIComponent(n)};}]];

@@ -28,6 +28,11 @@
 
 static const color_t COL_ARM  = {230, 170, 0};
 static int s_load_ret;
+static int s_load_deck;                 // which deck the browser loads
+// one deck is always the stacked drawing; the Layout row is about two
+static int lay(void){ return dd.ndecks == 1 ? DD_LAY_V : dd.layout; }
+// deck i is the line input (B only): no track, no transport, a level bar where the waveform would be
+static bool is_line(int i){ return i == 1 && dd.bsrc == DD_B_LINE; }
 static const color_t WF_GREY  = {125, 125, 135};
 
 
@@ -61,6 +66,7 @@ static char s_last_hdr[2][96];
 static int  s_last_dbpm = -1;
 static int  s_last_xfx = -1;
 static int  s_last_layout = -1;
+static int  s_line_w = -1;              // the line input's level bar, as drawn
 static int  s_last_fx = -1;
 
 // transport state (shared): 1 = playing, 2 = armed for the bar, 0 = stopped.
@@ -68,6 +74,7 @@ static int  s_last_fx = -1;
 // that shrink IS the signal (the deck's convention).
 static int tbar_state(int i){
     dd_deck_t *v = &dd.d[i];
+    if (is_line(i)) return 1;          // the input is always live
     if (v->arm_start || v->arm_stop) return 2;
     return v->playing ? 1 : 0;
 }
@@ -80,6 +87,7 @@ static color_t tbar_bg(int i){
 }
 static int loop_key(int i){
     dd_deck_t *v = &dd.d[i];
+    if (is_line(i)) return -1;
     return v->loop_active ? (int)(v->ui_lstart >> 9) * 31 + (int)(v->ui_llen >> 9) : -1;
 }
 
@@ -91,6 +99,7 @@ static void deck_info_str(int i, char *out, size_t n, bool rev){
     dd_deck_t *v = &dd.d[i];
     char st[20];
     int stt = tbar_state(i);
+    if (is_line(i)) { snprintf(out, n, "LIVE"); return; }
     if (v->resync_armed){              // both trigs held: the beat lands on release
         snprintf(st, sizeof(st), "RESYNC");
     } else if (v->loop_active){
@@ -175,6 +184,7 @@ static void v_paint_slice(int i, int x, int w){
     dd_deck_t *v = &dd.d[i];
     int by = v_bar_y(i);
     TFT_fillRect(x, by + V_TB_BW, w, V_TB_H - 2 * V_TB_BW, (color_t){0, 0, 0});
+    if (is_line(i)) return;
     if (v->wf_state == 2){
         int wx = V_TB_X + V_TB_BW + 1, ww = V_TB_W - 2 * V_TB_BW - 2;
         int wy = by + V_TB_BW + 1, wh = V_TB_H - 2 * V_TB_BW - 2;
@@ -199,7 +209,7 @@ static void v_paint_slice(int i, int x, int w){
 // to frame the WINDOW, keeping the transport colour.
 static void v_loop_box(int i, int sx, int sw){
     dd_deck_t *v = &dd.d[i];
-    if (!v->loop_active || !v->file_frames || !v->ui_llen) return;
+    if (is_line(i) || !v->loop_active || !v->file_frames || !v->ui_llen) return;
     int by = v_bar_y(i);
     int bx = V_TB_X + V_TB_BW + 1, bw = V_TB_W - 2 * V_TB_BW - 6;
     int x0 = bx + (int)((uint64_t)v->ui_lstart * bw / v->file_frames);
@@ -222,7 +232,7 @@ static void v_loop_box(int i, int sx, int sw){
 static void v_bar_frame(int i){
     dd_deck_t *v = &dd.d[i];
     int by = v_bar_y(i);
-    if (v->loop_active){
+    if (v->loop_active && !is_line(i)){
         TFT_fillRect(V_TB_X, by, V_TB_W, V_TB_H, (color_t){0, 0, 0});   // no full border
         v_paint_slice(i, V_TB_X, V_TB_W);
     } else {
@@ -233,6 +243,23 @@ static void v_bar_frame(int i){
     s_last_barx[i] = -1;
     s_bar_state[i] = tbar_state(i);
     s_wf_drawn[i] = v->wf_state;
+    s_line_w = -1;
+}
+
+// THE LINE INPUT'S BAR: its level, left to right, in the bar where a track's waveform would be. Only the part
+// that changed is drawn.
+static void line_meter(int x0, int y0, int w, int h){
+    static float disp;
+    const int pk = dd.in_pk;
+    dd.in_pk = 0;
+    float a = sqrtf((float)pk / 32767.0f);
+    if (a > 1.0f) a = 1.0f;
+    disp = (a > disp) ? a : disp * 0.8f;
+    int nw = (int)(disp * (float)w + 0.5f);
+    if (s_line_w < 0) { TFT_fillRect(x0, y0, w, h, (color_t){0, 0, 0}); s_line_w = 0; }
+    if (nw > s_line_w) TFT_fillRect(x0 + s_line_w, y0, nw - s_line_w, h, disp > 0.97f ? COL_ARM : BTNLINE_PLAY);
+    else if (nw < s_line_w) TFT_fillRect(x0 + nw, y0, s_line_w - nw, h, (color_t){0, 0, 0});
+    s_line_w = nw;
 }
 
 static void v_bar(int i){
@@ -243,6 +270,10 @@ static void v_bar(int i){
         v_bar_frame(i);
         v_loop_box(i, V_TB_X, V_TB_W);
         s_loop_key[i] = loop_key(i);
+    }
+    if (is_line(i)){
+        line_meter(V_TB_X + V_TB_BW + 2, v_bar_y(i) + V_TB_BW + 4, V_TB_W - 2 * V_TB_BW - 4, V_TB_H - 2 * V_TB_BW - 8);
+        return;
     }
     if (!v->file_frames) return;
     int by = v_bar_y(i);
@@ -269,9 +300,9 @@ static void v_hdr(int i, bool full){
     deck_info_str(i, info, sizeof(info), inf_right);
     // auto-BPM in progress on this (stopped) deck — tells you WHY it can't loop
     // yet, right where "no grid" would otherwise sit. Progress in the sig repaints.
-    if (dd.an_running && dd.an_deck == i)
+    if (dd.an_running && dd.an_deck == i && !is_line(i))
         snprintf(info, sizeof(info), "analyzing %d%%", dd.an_progress);
-    const char *tn = v->track[0] ? v->track : "(empty)";
+    const char *tn = is_line(i) ? "Line In" : v->track[0] ? v->track : "(empty)";
     snprintf(nm, sizeof(nm), dd.ndecks == 1 ? "%.16s" : "%.10s", tn);
     snprintf(sig, sizeof(sig), "%d|%s|%s", focus ? 1 : 0, nm, info);
     if (!full && strcmp(sig, s_last_hdr[i]) == 0) return;
@@ -349,6 +380,7 @@ static void h_bar_slice(int i, int sx, int sw){
     if (sx + sw > bx + bw) sw = bx + bw - sx;
     if (sw <= 0) return;
     TFT_fillRect(sx, by, sw, H_BAR_H, (color_t){0, 0, 0});
+    if (is_line(i)) { s_line_w = -1; return; }
     if (v->wf_state == 2){
         int wy = by + 2, wh = H_BAR_H - 4;
         for (int c = 0; c < bw - 1; c += 2){
@@ -388,6 +420,7 @@ static void h_playhead(int i){
     int bx = h_px(i) + 3, bw = h_pw() - 6;
     int by = H_PANEL_Y + H_PANEL_H - H_BAR_H - 4;
     int ph = -1;
+    if (is_line(i)) { line_meter(bx + 2, by + 6, bw - 4, H_BAR_H - 12); return; }
     if (v->file_frames && v->track[0])
         ph = (int)((uint64_t)(v->ui_fpos < v->file_frames ? v->ui_fpos : v->file_frames)
                    * (bw - 3) / v->file_frames);
@@ -403,7 +436,7 @@ static void h_panel(int i, bool full){
     bool focus = (i == dd.focus);
     char nm[32], info[48], sig[96];
     snprintf(nm, sizeof(nm), "%c %.11s", i == 0 ? '1' : '2',
-             v->track[0] ? v->track : "(empty)");
+             is_line(i) ? "Line In" : v->track[0] ? v->track : "(empty)");
     // the tile is half a screen wide: state and tempo only (the long line ran
     // out of the tile), and "analyzing" where "no grid" would sit
     {
@@ -411,7 +444,8 @@ static void h_panel(int i, bool full){
         deck_info_str(i, st, sizeof(st), false);
         char *cut = strstr(st, "  ");                       // "PLAY  124.0  5:12" -> "PLAY"
         if (cut) *cut = 0;
-        if (dd.an_running && dd.an_deck == i) snprintf(info, sizeof(info), "analyzing %d%%", dd.an_progress);
+        if (is_line(i)) snprintf(info, sizeof(info), "LIVE");
+        else if (dd.an_running && dd.an_deck == i) snprintf(info, sizeof(info), "analyzing %d%%", dd.an_progress);
         else if (!v->file_frames) snprintf(info, sizeof(info), "%s", st);
         else if (v->track_bpm > 0) snprintf(info, sizeof(info), "%s  %.1f", st, v->track_bpm);
         else snprintf(info, sizeof(info), "%s  no grid", st);
@@ -453,7 +487,7 @@ static void h_panel(int i, bool full){
 // =====================================================================
 #define XF_RULE  1      // a hairline (Arlo)
 #define XF_OVER  5      // the scrubber crosses it by a few px
-static int xf_y(void){ return dd.layout == DD_LAY_V ? V_XF_Y : H_XF_Y; }
+static int xf_y(void){ return lay() == DD_LAY_V ? V_XF_Y : H_XF_Y; }
 
 static void draw_xfade(bool full){
     int y = xf_y(), x0 = 8, w = _width - 16;
@@ -490,13 +524,13 @@ static void knob_cells(kstrip_cell_t c[KSTRIP_N]){
         if (ch == clk) continue;                       // that knob is the clock input
         c[k].knob01 = (float)dd.ui_cv[ch] / 4095.0f;
         c[k].live = true;
-        if (cvmtx_src(&dd.mtx, DDM_FILT) == ch){
+        if (cvmtx_src(dd.mx, DDM_FILT) == ch){
             int fcv = dd.filt_cv[f];
             snprintf(c[k].label, sizeof(c[k].label), "Filter");
             snprintf(c[k].val, sizeof(c[k].val), "%s", fcv < 2048 - 150 ? "low" : fcv > 2048 + 150 ? "high" : "off");
             c[k].v01 = (float)fcv / 4095.0f;
             c[k].live = (live & 1) != 0;
-        } else if (cvmtx_src(&dd.mtx, DDM_XFADE) == ch){
+        } else if (cvmtx_src(dd.mx, DDM_XFADE) == ch){
             if (dd.ndecks == 1){
                 snprintf(c[k].label, sizeof(c[k].label), "Speed");
                 if (dd.sync) snprintf(c[k].val, sizeof(c[k].val), "%s", dd.pitch_cv < 1024 ? "x0.5" : dd.pitch_cv > 3072 ? "x2" : "x1");
@@ -511,7 +545,9 @@ static void knob_cells(kstrip_cell_t c[KSTRIP_N]){
                 c[k].v01 = dd.xf;
             }
             c[k].live = (live & 2) != 0;
-        } else if (cvmtx_src(&dd.mtx, DDM_LWIN(f)) == ch){
+        } else if (is_line(f) && (cvmtx_src(dd.mx, DDM_LWIN(f)) == ch || cvmtx_src(dd.mx, DDM_LLEN(f)) == ch)){
+            c[k].live = false;                         // no loop on the input
+        } else if (cvmtx_src(dd.mx, DDM_LWIN(f)) == ch){
             snprintf(c[k].label, sizeof(c[k].label), "Window");
             if (v->loop_active && v->file_frames && v->track_bpm > 20.0f){
                 double beat = 60.0 * DD_RATE / (double)v->track_bpm;
@@ -522,7 +558,7 @@ static void knob_cells(kstrip_cell_t c[KSTRIP_N]){
                 c[k].v01 = (float)v->ui_lstart / (float)v->file_frames;
                 c[k].live = (live & (4u << (2 * f))) != 0;
             } else snprintf(c[k].val, sizeof(c[k].val), "-");
-        } else if (cvmtx_src(&dd.mtx, DDM_LLEN(f)) == ch){
+        } else if (cvmtx_src(dd.mx, DDM_LLEN(f)) == ch){
             char bt[8];
             snprintf(c[k].label, sizeof(c[k].label), "Length");
             int q = v->loop_active ? v->loop_beats : dd.loop_len_beats;
@@ -538,7 +574,7 @@ static void knob_cells(kstrip_cell_t c[KSTRIP_N]){
 // where the strip goes: under the one deck, under the side-by-side tiles; the
 // stacked two-deck layout has no room for it (-1)
 static int ks_y(void){
-    if (dd.ndecks == 1 || dd.layout == DD_LAY_H) return _height - KSTRIP_H;   // along the bottom, the button line above it
+    if (dd.ndecks == 1 || lay() == DD_LAY_H) return _height - KSTRIP_H;   // along the bottom, the button line above it
     return -1;
 }
 static void draw_knobs(void){
@@ -560,7 +596,7 @@ static void draw_knobs(void){
 // against the clock right now (right = late). Green inside 2 ms, amber outside. Blank when nothing is followed.
 static int s_lag_x = -2;
 static void lag_meter(bool force){
-    if (dd.ndecks != 1 || dd.layout != DD_LAY_V) return;
+    if (dd.ndecks != 1) return;
     dd_deck_t *v = &dd.d[0];
     const clockin_t *c = clock_core();
     const bool on = dd.sync && v->playing && c->clk.locked && clock_core_src() != CLK_SRC_OFF;
@@ -600,7 +636,9 @@ static void btn_line(bool force){
     const uint8_t held = dd.tr_held;
     const bool lk = clock_core()->clk.locked && clock_core_src() != CLK_SRC_OFF;
     const bool follows = (dd.ndecks == 2 || dd.sync);
-    if (v->resync_armed)      { snprintf(a, sizeof(a), "RESYNC"); ca = BTNLINE_WAIT; }
+    const bool ln = is_line(f);
+    if (ln)                   { snprintf(a, sizeof(a), "LINE IN"); ca = BTNLINE_PLAY; }
+    else if (v->resync_armed) { snprintf(a, sizeof(a), "RESYNC"); ca = BTNLINE_WAIT; }
     else if (!v->track[0])    { snprintf(a, sizeof(a), "NO TRACK"); }
     else if (v->arm_stop)     { snprintf(a, sizeof(a), "STOPS ON BAR"); ca = BTNLINE_WAIT; }
     else if (v->arm_start)    { snprintf(a, sizeof(a), "%s ON BAR", v->playing ? "RESTARTS" : "STARTS"); ca = BTNLINE_WAIT; }
@@ -608,7 +646,8 @@ static void btn_line(bool force){
     else if (v->playing && (held & 1)) { snprintf(a, sizeof(a), "hold: STOP"); ca = BTNLINE_WAIT; }
     else if (v->playing)      { snprintf(a, sizeof(a), "RESTART"); ca = BTNLINE_PLAY; }
     else                      { snprintf(a, sizeof(a), "START"); }
-    if (v->resync_armed)      { snprintf(b, sizeof(b), "let go on 1"); cb = BTNLINE_WAIT; }
+    if (ln)                   { snprintf(b, sizeof(b), "-"); }
+    else if (v->resync_armed) { snprintf(b, sizeof(b), "let go on 1"); cb = BTNLINE_WAIT; }
     else if (dd.an_running && dd.an_deck == f) { snprintf(b, sizeof(b), "FINDING %d%%", dd.an_progress); cb = BTNLINE_WAIT; }
     else if (!v->track[0])    { snprintf(b, sizeof(b), "-"); }
     else if (v->track_bpm <= 20.0f) { snprintf(b, sizeof(b), "NO GRID"); cb = BTNLINE_REC; }   // why TR2 does nothing
@@ -635,16 +674,19 @@ static void btn_line(bool force){
     btnline_over_strip(sy, &l, force);                   // 12-22: hard against the strip, as on the Tracker (was centred in the gap)
 }
 
+// everything that changes which drawing is on screen: layout, how many decks, what B is
+static int live_shape(void){ return lay() | (dd.ndecks << 4) | (dd.bsrc << 8); }
 static void live_full_redraw(void){
     TFT_resetclipwin();
     TFT_fillScreen(TFT_BLACK);
     _bg = TFT_BLACK; _fg = TFT_WHITE;
-    TFT_print(dd.ndecks == 1 ? "Deck" : "DoubleDecker", 6, 4);
+    TFT_print("Deck", 6, 4);
     s_last_dbpm = -1;
     s_last_focus = -1;
     s_last_xfx = -1;
     s_last_fx = -1;
-    s_last_layout = dd.layout;
+    s_last_layout = live_shape();
+    s_line_w = -1;
     for (int i = 0; i < 2; i++){
         s_bar_state[i] = -1;
         s_loop_key[i] = -2;
@@ -654,7 +696,7 @@ static void live_full_redraw(void){
     s_skip_clear = true;                 // the screen is already black
     draw_big_bpm();
     for (int i = 0; i < dd.ndecks; i++){
-        if (dd.layout == DD_LAY_V){ v_hdr(i, true); v_bar(i); }
+        if (lay() == DD_LAY_V){ v_hdr(i, true); v_bar(i); }
         else h_panel(i, true);
     }
     s_last_focus = dd.focus;
@@ -673,7 +715,7 @@ static void live_focus_redraw(void){
     for (int i = 0; i < dd.ndecks; i++){
         s_bar_state[i] = -1;
         s_last_hdr[i][0] = 0;
-        if (dd.layout == DD_LAY_V){ v_hdr(i, true); v_bar(i); }
+        if (lay() == DD_LAY_V){ v_hdr(i, true); v_bar(i); }
         else h_panel(i, true);
     }
     s_last_focus = dd.focus;
@@ -685,7 +727,7 @@ static void live_focus_redraw(void){
 static void live_tick(void){
     draw_big_bpm();
     for (int i = 0; i < dd.ndecks; i++){
-        if (dd.layout == DD_LAY_V){ v_hdr(i, false); v_bar(i); }
+        if (lay() == DD_LAY_V){ v_hdr(i, false); v_bar(i); }
         else h_panel(i, false);
     }
     s_last_focus = dd.focus;
@@ -702,7 +744,7 @@ static int dd_live_handler(int it_id, int event, void *ev_data){
             break;
         case EV_TIMER_REPEATING_SLOW:
         case EV_TIMER_REPEATING_FAST: {
-            if (dd.layout != s_last_layout){ live_full_redraw(); break; }
+            if (live_shape() != s_last_layout){ live_full_redraw(); break; }
             live_tick();
             if (event == EV_TIMER_REPEATING_SLOW){
                 char dbg[96];
@@ -723,25 +765,32 @@ static int dd_live_handler(int it_id, int event, void *ev_data){
         }
         case EV_FWD:
         case EV_BWD:
-            if (dd.ndecks == 1){
-                // one deck: no focus to move. Locked + synced = fine phase nudge,
-                // otherwise a one-bar scrub (the old Deck's encoder)
-                int dir = (event == EV_FWD) ? 1 : -1;
-                if (clock_core()->clk.locked && dd.sync){
-                    float po = dd.d[0].phase_offset - dir * DD_NUDGE_STEP;
-                    dd.d[0].phase_offset = po;
-                } else dualdeck_seek_beats(0, dir * 4);
+        {
+            // THE TURN WORKS THE SELECTED DECK (12-24; with two decks it used to move the selection, so a
+            // bumped encoder changed which deck the buttons addressed). Locked and following the clock = a
+            // fine phase nudge, otherwise a one-bar scrub.
+            const int f = dd.focus & 1;
+            if (is_line(f)) break;
+            int dir = (event == EV_FWD) ? 1 : -1;
+            if (clock_core()->clk.locked && (dd.ndecks == 2 || dd.sync)){
+                float po = dd.d[f].phase_offset - dir * DD_NUDGE_STEP;
+                dd.d[f].phase_offset = po;
+            } else dualdeck_seek_beats(f, dir * 4);
+            break;
+        }
+        case EV_SHORT_PRESS: {
+            const int f = dd.focus & 1;
+            if (dd.ndecks == 2 && (is_line(f) || dd.d[f].track[0])){
+                dd.focus = 1 - f;                      // two decks: the press picks the other one
+                live_focus_redraw();
                 break;
             }
-            dd.focus = 1 - dd.focus;
-            live_focus_redraw();
-            break;
-        case EV_SHORT_PRESS:
-            // no reloading a track onto a PLAYING deck (Arlo) — the press is a
-            // no-op while it plays, freeing the gesture for a future use
-            if (dd.d[dd.focus].playing) break;
+            // one deck, or an empty one: the browser. Never onto a PLAYING deck (Arlo).
+            if (dd.d[f].playing) break;
             s_load_ret = M_DD_LIVE;
+            s_load_deck = f;
             return M_DD_LOAD;
+        }
         case EV_LONG_PRESS:
             return M_DD_SETUP;
         default: break;
@@ -754,15 +803,15 @@ static void setup_back_track(void);
 static int dd_load_handler(int it_id, int event, void *ev_data){
     if (event == EV_ENTERED_MENU){
         char t[32];
-        if (dd.ndecks == 1) snprintf(t, sizeof(t), "Load track");
-        else snprintf(t, sizeof(t), "Load -> deck %d", dd.focus + 1);
-        sample_browser_enter(true, t, dd.d[dd.focus].track);
+        if (dd.ndecks == 1 && s_load_deck == 0) snprintf(t, sizeof(t), "Load track");
+        else snprintf(t, sizeof(t), "Load -> deck %d", s_load_deck + 1);
+        sample_browser_enter(true, t, dd.d[s_load_deck].track);
         return 0;
     }
     int r = sample_browser_event(event);
-    if (r == 1) dualdeck_load_track(dd.focus, (char*)sample_browser_selected());
+    if (r == 1) dualdeck_load_track(s_load_deck, (char*)sample_browser_selected());
     if (r == 1 || r == 2){
-        if (s_load_ret == M_DD_SETUP) setup_back_track();
+        if (s_load_ret == M_DD_SETUP) setup_back_track();   // the row that opened it
         return s_load_ret;
     }
     return 0;
@@ -773,11 +822,13 @@ static int dd_load_handler(int it_id, int event, void *ev_data){
 // wide Clock Src CV list + the ppb list); ACTION = press opens a sub-page.
 // ONE row table, TWO row lists: the merged engine shows each machine the rows
 // that mean something to it. Row ids, not positions, so a list can be reordered.
-enum { R_TRACK, R_SYNC, R_CLKSRC, R_CLK, R_TAKE, R_LLEN, R_LREL, R_TLOOP, R_LAYOUT,
+enum { R_TRACK, R_BSIDE, R_TRACK_B, R_SYNC, R_CLKSRC, R_CLK, R_TAKE, R_LLEN, R_LREL, R_TLOOP, R_LAYOUT,
        R_KNOBS, R_FLOCK, R_FEEL_A, R_FEEL_B, R_BPM, R_GRID, R_ANALYZE, R_AUTOBPM,
        R_CVMAP, R_N };
 static const setup_item_t k_row[R_N] = {
     [R_TRACK]   = {"Track",        ST_ACTION},
+    [R_BSIDE]   = {"Deck 2",       ST_TOGGLE},
+    [R_TRACK_B] = {"Track 2",      ST_ACTION},
     [R_SYNC]    = {"Sync",         ST_TOGGLE},
     [R_CLKSRC]  = {"Clock Src",    ST_RANGE},
     [R_CLK]     = {"Clock",        ST_RANGE},
@@ -788,7 +839,7 @@ static const setup_item_t k_row[R_N] = {
     [R_LAYOUT]  = {"Layout",       ST_TOGGLE},
     [R_KNOBS]   = {"Knobs",        ST_TOGGLE},
     [R_FLOCK]   = {"Fader Lock",   ST_TOGGLE},
-    [R_FEEL_A]  = {"Feel 1",       ST_TOGGLE},
+    [R_FEEL_A]  = {"Feel",         ST_TOGGLE},
     [R_FEEL_B]  = {"Feel 2",       ST_TOGGLE},
     [R_BPM]     = {"BPM",          ST_RANGE},
     [R_GRID]    = {"Grid Nudge",   ST_RANGE},
@@ -796,14 +847,36 @@ static const setup_item_t k_row[R_N] = {
     [R_AUTOBPM] = {"Auto BPM",     ST_TOGGLE},
     [R_CVMAP]   = {"CV Matrix",    ST_ACTION},
 };
-static const uint8_t k_rows1[] = { R_TRACK, R_SYNC, R_CLKSRC, R_CLK, R_LLEN, R_LREL, R_TLOOP,
-                                   R_FEEL_A, R_BPM, R_GRID, R_ANALYZE, R_AUTOBPM, R_CVMAP };
-static const uint8_t k_rows2[] = { R_CLKSRC, R_CLK, R_TAKE, R_LLEN, R_LREL, R_TLOOP, R_LAYOUT,
-                                   R_KNOBS, R_FLOCK, R_FEEL_A, R_FEEL_B, R_BPM, R_GRID,
-                                   R_ANALYZE, R_AUTOBPM, R_CVMAP };
+// ONE PAGE whose rows follow what is on B (12-24). "Deck 2" is the second row and everything that comes and
+// goes sits below it, so choosing a B never moves the row under the cursor.
 static setup_item_t s_items[R_N];
-static const uint8_t *s_rows = k_rows2;
-static int s_ui_nd = 2;                 // which machine's pages are registered
+static uint8_t s_rows[R_N];
+static int s_rows_b = -1;               // the B the rows were built for
+static bool s_b_nomem;                  // the last ask for a track deck found no memory
+static setup_menu_t dd_setup;
+static int b_want(void){ return dd.b_req ? dd.b_req - 1 : dd.bsrc; }
+static void rows_build(void){
+    const int b = b_want();
+    int n = 0;
+    s_rows[n++] = R_TRACK;
+    s_rows[n++] = R_BSIDE;
+    if (b == DD_B_TRACK) s_rows[n++] = R_TRACK_B;
+    if (b == DD_B_NONE) s_rows[n++] = R_SYNC;          // with a B the deck always follows the clock
+    s_rows[n++] = R_CLKSRC; s_rows[n++] = R_CLK;
+    s_rows[n++] = R_LLEN; s_rows[n++] = R_LREL; s_rows[n++] = R_TLOOP;
+    s_rows[n++] = R_FEEL_A;
+    if (b == DD_B_TRACK) s_rows[n++] = R_FEEL_B;
+    s_rows[n++] = R_BPM; s_rows[n++] = R_GRID; s_rows[n++] = R_ANALYZE; s_rows[n++] = R_AUTOBPM;
+    if (b != DD_B_NONE) { s_rows[n++] = R_TAKE; s_rows[n++] = R_LAYOUT; s_rows[n++] = R_KNOBS; s_rows[n++] = R_FLOCK; }
+    s_rows[n++] = R_CVMAP;
+    for (int k = 0; k < n; k++) s_items[k] = k_row[s_rows[k]];
+    if (b != DD_B_NONE) for (int k = 0; k < n; k++) {
+        if (s_rows[k] == R_TRACK) s_items[k].label = "Track 1";
+        if (s_rows[k] == R_FEEL_A) s_items[k].label = "Feel 1";
+    }
+    dd_setup.n = n;
+    s_rows_b = b;
+}
 
 static int s_stamp_wait[2];             // slow ticks until a hand-edited BPM / grid is written to the card
 static const char *feel_str(float f){ return f == 0.5f ? "x0.5" : f == 2.0f ? "x2" : "x1"; }
@@ -811,9 +884,14 @@ static const char *feel_str(float f){ return f == 0.5f ? "x0.5" : f == 2.0f ? "x
 static void setup_value_str(int i, char *v, size_t n){
     dd_deck_t *fv = &dd.d[dd.focus & 1];
     // BPM / Grid / Analyze act on the SELECTED deck; with two, say which
-    const char *pf = (s_ui_nd == 2) ? (dd.focus ? "2: " : "1: ") : "";
+    const char *pf = (dd.bsrc == DD_B_TRACK) ? (dd.focus ? "2: " : "1: ") : "";
     switch(s_rows[i]){
         case R_TRACK: snprintf(v, n, "%s", dd.d[0].track[0] ? dd.d[0].track : "(none)"); break;
+        case R_BSIDE:
+            if (s_b_nomem) snprintf(v, n, "no memory");
+            else snprintf(v, n, "%s", b_want() == DD_B_TRACK ? "track" : b_want() == DD_B_LINE ? "line input" : "none");
+            break;
+        case R_TRACK_B: snprintf(v, n, "%s", dd.d[1].track[0] ? dd.d[1].track : "(none)"); break;
         case R_SYNC:  snprintf(v, n, "%s", dd.sync ? "ON" : "OFF"); break;
         case R_CLKSRC: snprintf(v, n, "%s", clock_source_name(clock_core_src())); break;   // core clock
         case R_CLK: snprintf(v, n, "%s", clock_ui_ppq_name()); break;
@@ -852,7 +930,7 @@ static void setup_value_str(int i, char *v, size_t n){
             break;
         case R_AUTOBPM: snprintf(v, n, "%s", dd.auto_an ? "ON" : "OFF"); break;
         case R_CVMAP:      // contextual mode overrides the map it would show
-            snprintf(v, n, "%s", (s_ui_nd == 2 && dd.knob_mode == DD_KNOB_CTX) ? "(overridden)" : "...");
+            snprintf(v, n, "%s", (dd.ndecks == 2 && dd.knob_mode == DD_KNOB_CTX) ? "(overridden)" : "...");
             break;
         default: v[0] = 0;
     }
@@ -868,6 +946,13 @@ static void setup_adj(int i, int dir){
     dd_deck_t *fv = &dd.d[dd.focus & 1];
     switch(s_rows[i]){
         case R_SYNC: dd.sync = !dd.sync; break;
+        case R_BSIDE: {                 // none > line input > track (the track deck's buffer is only taken if asked for)
+            int b = (b_want() + (dir > 0 ? 1 : 2)) % 3;
+            s_b_nomem = false;
+            if (!dualdeck_set_b(b)) { s_b_nomem = true; break; }
+            rows_build();
+            break;
+        }
         case R_CLKSRC:
             clock_ui_cycle_src(dir);   // the CORE clock's source (write-through, wakes the ear on AUDIO)
             break;
@@ -932,7 +1017,8 @@ static void setup_adj(int i, int dir){
 
 static int dd_setup_action(int i){
     switch(s_rows[i]){
-        case R_TRACK:   s_load_ret = M_DD_SETUP; return M_DD_LOAD;
+        case R_TRACK:   s_load_ret = M_DD_SETUP; s_load_deck = 0; return M_DD_LOAD;
+        case R_TRACK_B: s_load_ret = M_DD_SETUP; s_load_deck = 1; return M_DD_LOAD;
         case R_ANALYZE: dualdeck_analyze(dd.focus); return 0;      // fire, stay
         case R_CVMAP:   return M_DD_CV;                            // its own page (drums idiom)
         default: return 0;
@@ -941,8 +1027,8 @@ static int dd_setup_action(int i){
 
 static setup_menu_t dd_setup = {
     .items       = s_items,
-    .n           = (int)sizeof(k_rows2),
-    .title       = "DoubleDecker Setup",
+    .n           = 0,
+    .title       = "Deck Setup",
     .aff_label   = "Machine",
     .aff_target  = M_MORE,
     .live_target = M_DD_LIVE,
@@ -955,16 +1041,20 @@ static void setup_back_to(int row_id){
     for (int k = 0; k < dd_setup.n; k++) if (s_rows[k] == row_id) setup_menu_enter_at(&dd_setup, k);
 }
 
-static void setup_back_track(void){ setup_back_to(R_TRACK); }
+static void setup_back_track(void){ setup_back_to(s_load_deck ? R_TRACK_B : R_TRACK); }
 
 // every slow tick, on any page: write a rested BPM / grid edit to the sidecar
 void dualdeck_ambient(void){
+    // B changed from somewhere other than its own row (a preset, the web page): the row list follows
+    if (b_want() != s_rows_b) { rows_build(); if (dd_setup.pos >= dd_setup.n) dd_setup.pos = 0; }
     for (int d = 0; d < 2; d++)
         if (s_stamp_wait[d] > 0 && --s_stamp_wait[d] == 0) dualdeck_stamp_save(d);
 }
 
 static int dd_setup_handler(int it_id, int event, void *ev_data){
     (void)it_id; (void)ev_data;
+    // B changed from somewhere else (a preset, the web page): the rows follow before the page handles anything
+    if (b_want() != s_rows_b) { rows_build(); if (dd_setup.pos >= dd_setup.n) dd_setup.pos = 0; }
     return setup_menu_event(&dd_setup, event);
 }
 
@@ -977,22 +1067,17 @@ static int dd_setup_handler(int it_id, int event, void *ev_data){
 static int dd_cv_handler(int it_id, int event, void *ev_data)
 {
     (void)it_id; (void)ev_data;
-    int r = cvmtx_menu_event(&dd.mtx, event, s_ui_nd == 1 ? "Deck CV Matrix" : "DoubleDecker CV Matrix",
-                             M_DD_SETUP, M_DD_LIVE);
+    int r = cvmtx_menu_event(dd.mx, event, "Deck CV Matrix", M_DD_SETUP, M_DD_LIVE);
     if (r == M_DD_SETUP) setup_back_to(R_CVMAP);      // back on the row that opened it
     return r;
 }
 
-static void dd_register_n(void *menusys, int nd){
+static void dd_register(void *menusys){
     menusys_t *_ms = (menusys_t *)menusys;
-    // the row list for THIS machine (pages are rebuilt on every machine switch)
-    s_ui_nd = nd;
-    s_rows = (nd == 1) ? k_rows1 : k_rows2;
-    dd_setup.n = (nd == 1) ? (int)sizeof(k_rows1) : (int)sizeof(k_rows2);
-    dd_setup.title = (nd == 1) ? "Deck Setup" : "DoubleDecker Setup";
-    for (int k = 0; k < dd_setup.n; k++) s_items[k] = k_row[s_rows[k]];
-    if (nd == 1) for (int k = 0; k < dd_setup.n; k++) if (s_rows[k] == R_FEEL_A) s_items[k].label = "Feel";
+    s_b_nomem = false;
+    rows_build();                        // pages are rebuilt on every machine switch
     s_load_ret = M_DD_LIVE;
+    s_load_deck = 0;
     menusys_new_item(_ms, M_DD_LIVE);
     menusys_item_set_default_cb(_ms, M_DD_LIVE, dd_live_handler);
     menusys_new_item(_ms, M_DD_SETUP);
@@ -1006,25 +1091,11 @@ static void dd_register_n(void *menusys, int nd){
 static const char *const dd_main_items[] = {"Live", "Setup"};
 static const int dd_main_targets[] = {M_DD_LIVE, M_DD_SETUP};
 
-static void dd_register_pages(void *menusys){ dd_register_n(menusys, 2); }
-static void deck1_register_pages(void *menusys){ dd_register_n(menusys, 1); }
-
 const machine_ui_t deck1_menu_ui = {
     .main_items = dd_main_items,
     .main_targets = dd_main_targets,
     .n_main = 2,
-    .register_pages = deck1_register_pages,
-    .ambient = dualdeck_ambient,
-    .boot_target = M_DD_LIVE,
-    .setup = &dd_setup,
-    .caps = MC_CLOCK | MC_MATRIX,
-};
-
-const machine_ui_t dualdeck_menu_ui = {
-    .main_items = dd_main_items,
-    .main_targets = dd_main_targets,
-    .n_main = 2,
-    .register_pages = dd_register_pages,
+    .register_pages = dd_register,
     .ambient = dualdeck_ambient,
     .boot_target = M_DD_LIVE,
     .setup = &dd_setup,

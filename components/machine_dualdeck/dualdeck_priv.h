@@ -156,7 +156,13 @@ typedef struct {
     // ONE ENGINE, TWO MACHINES (merge 2026-12-19): "Deck" runs it with one
     // deck, "DoubleDecker" with two. One-deck mode has no fader, so that knob
     // is SPEED, and the encoder scrubs/nudges instead of picking a deck.
-    int ndecks;                    // 1 or 2, fixed from start() to stop()
+    // ONE MACHINE (12-24): the deck can GROW A SECOND. B's source is empty, a track or the line input; with
+    // anything on B there are two decks and a fader. The UI task asks (dualdeck_set_b), the audio task makes
+    // the change at the top of a block, after pulling the fader to A so B never arrives or leaves at level.
+    volatile int ndecks;           // 1 or 2: written by the audio task only
+    volatile int bsrc;             // DD_B_*: what is on B now
+    volatile int b_req;            // a change waiting: DD_B_* + 1, 0 = none
+    volatile int in_pk;            // line input on B: peak since the screen last looked (0..32767)
     volatile bool sync;            // follow the clock (off = free speed, one deck)
     volatile bool tloop;           // the track wraps at its last whole beat
     volatile bool auto_an;         // analyse an unstamped track on load
@@ -221,8 +227,10 @@ typedef struct {
     // loop LENGTH falls back to its matrix channel.
     volatile int knob_mode;        // DD_KNOB_CTX / DD_KNOB_FIXED
     volatile bool fader_lock;      // CV7 is ALWAYS the fader
-    cvmtx_t mtx;                   // assignable CV matrix (destinations above);
-                                   // was cv_fader/cv_filt/cv_lpos[]/cv_llen[]
+    // assignable CV matrix (destinations above). TWO of them, because the jobs differ: with one deck slot 1
+    // is the speed knob, with two it is the fader. mx points at the one in force; both are saved.
+    cvmtx_t mtx1, mtx2;
+    cvmtx_t *volatile mx;
 
     // per-deck DJ filter: CV6 sweeps the FOCUSED deck's filter; each deck filters
     // its own signal before the crossfade sum. [0]=deck A, [1]=deck B.
@@ -252,6 +260,8 @@ extern dd_state_t dd;
 // mixing the two puts the rate target (and so the beat) in the wrong place.
 #define DD_PPB_EFF() (clockin_ppb_eff(clock_core()))
 // loop-length ladder in QUARTER-beats (the deck's, verbatim): 1/4 .. 256 beats
+enum { DD_B_NONE = 0, DD_B_LINE = 1, DD_B_TRACK = 2 };
+bool dualdeck_set_b(int src);                    // UI task; false = no memory for B's buffer
 #define DD_LOOP_STEPS 11
 extern const int dd_loop_q[DD_LOOP_STEPS];
 void dd_fmt_beats(int q, char *out, int n);   // 1 -> "1/4", 2 -> "1/2", 4 -> "1"

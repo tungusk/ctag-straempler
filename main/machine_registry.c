@@ -38,8 +38,7 @@ const machine_t *const machine_registry[] = {
     // but remove them from prod for now"). Their components still compile; to bring one back, add
     // `&machine_granular,` / `&machine_glitch,` here.
     &machine_drumsampler,
-    &machine_deck,         // "Deck" — the DoubleDecker engine with one deck (merged 2026-12-19)
-    &machine_dualdeck,     // "DoubleDecker" — clock-locked track blender
+    &machine_deck,         // "Deck": one deck that can grow a second, a track or the line input (DoubleDecker folded in 12-24)
     &machine_tracker,
     &machine_freesound,
     &machine_radio,        // "Radio" — icecast/shoutcast MP3 streamer

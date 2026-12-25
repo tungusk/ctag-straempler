@@ -297,7 +297,7 @@ static void reader_task(void *pv)
     unsigned pass = 0;
     while (s_rd.run) {
         reader_serve(&dd.d[0], &f[0], cur[0], &cur_ff[0], chunk, tail);
-        if (dd.ndecks == 2) reader_serve(&dd.d[1], &f[1], cur[1], &cur_ff[1], chunk, tail);
+        if (dd.d[1].ring) reader_serve(&dd.d[1], &f[1], cur[1], &cur_ff[1], chunk, tail);
         if ((++pass & 63) == 0) dd.rd_stack_min = (uint32_t)uxTaskGetStackHighWaterMark(NULL);
         vTaskDelay(1);   // >=1 tick (100 Hz): shorter is a busy-spin
     }
@@ -436,9 +436,24 @@ static void dd_maybe_analyze(int deck, bool force)
 }
 
 // ---- UI-side controls -------------------------------------------------------
+// B's source (UI task). The audio task makes the change (see the top of process()); this only makes sure
+// B has its buffer first. That buffer is taken the first time B holds a track and kept until the machine stops.
+bool dualdeck_set_b(int src)
+{
+    if (src < DD_B_NONE || src > DD_B_TRACK) return false;
+    if (src == DD_B_TRACK && !dd.d[1].ring) {
+        int16_t *r = heap_caps_malloc((size_t)DD_RING_FRAMES * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM);
+        if (!r) { ESP_LOGE(TAG, "no PSRAM for deck 2's ring"); return false; }
+        dd.d[1].ring = r;
+    }
+    dd.b_req = src + 1;
+    return true;
+}
+
 int dualdeck_load_track(int deck, const char *name)
 {
     dd_deck_t *v = &dd.d[deck & 1];
+    if ((deck & 1) && !dualdeck_set_b(DD_B_TRACK)) return false;
     // the old loop window must not map the new file (deck_load_track does this) (#91)
     v->loop_active = false;
     v->rm_at = 0;
@@ -686,7 +701,7 @@ static inline uint32_t dd_live_len(dd_deck_t *v)  { return v->rm_at ? v->rm_len 
 // destinations now, where there used to be two hand-placed ones.
 static inline int dd_ch(int dest)
 {
-    int c = cvmtx_src(&dd.mtx, dest);
+    int c = cvmtx_src(dd.mx, dest);
     if (c < 0 || c > 7) return -1;
     int clk = clock_core_src();
     return (clk >= 0 && clk <= 7 && c == clk) ? -1 : c;
@@ -704,18 +719,18 @@ static inline int dd_eff_llen(int i)     { return dd_ch(DDM_LLEN(i)); }
 // switching back to fixed restores it with no bookkeeping here.
 static inline void dd_apply_knob_mode(void)
 {
-    if (dd.knob_mode != DD_KNOB_CTX) { cvmtx_override_clear(&dd.mtx); return; }
-    cvmtx_override(&dd.mtx, DDM_FILT,   5);          // CV6 — the house sweep
-    cvmtx_override(&dd.mtx, DDM_XFADE,  6);          // CV7 — the fader
-    cvmtx_override(&dd.mtx, DDM_LWIN_A, 5);
-    cvmtx_override(&dd.mtx, DDM_LWIN_B, 5);
+    if (dd.knob_mode != DD_KNOB_CTX || dd.ndecks != 2) { cvmtx_override_clear(dd.mx); return; }
+    cvmtx_override(dd.mx, DDM_FILT,   5);          // CV6 — the house sweep
+    cvmtx_override(dd.mx, DDM_XFADE,  6);          // CV7 — the fader
+    cvmtx_override(dd.mx, DDM_LWIN_A, 5);
+    cvmtx_override(dd.mx, DDM_LWIN_B, 5);
     // fader locked: the fader keeps CV7, so the length falls back to its map channel
     if (dd.fader_lock) {
-        cvmtx_override(&dd.mtx, DDM_LLEN_A, CVM_NO_OVR);
-        cvmtx_override(&dd.mtx, DDM_LLEN_B, CVM_NO_OVR);
+        cvmtx_override(dd.mx, DDM_LLEN_A, CVM_NO_OVR);
+        cvmtx_override(dd.mx, DDM_LLEN_B, CVM_NO_OVR);
     } else {
-        cvmtx_override(&dd.mtx, DDM_LLEN_A, 6);
-        cvmtx_override(&dd.mtx, DDM_LLEN_B, 6);
+        cvmtx_override(dd.mx, DDM_LLEN_A, 6);
+        cvmtx_override(dd.mx, DDM_LLEN_B, 6);
     }
 }
 // which decks' loop knobs are LIVE. Contextual: only the focused deck (the knobs
@@ -771,7 +786,7 @@ void dualdeck_loop_toggle(int deck)
             if (dd_same(lp, xc) || dd_same(ll, xc)) { s_catch_x = 420; s_xf_pick = 1; }
         }
         s_cv6_ref[deck & 1] = s_cv7_ref[deck & 1] = -2;
-        if (dd.ndecks == 1) cvmtx_rearm_dest(&dd.mtx, DDM_SPEED);
+        if (dd.ndecks == 1) cvmtx_rearm_dest(dd.mx, DDM_SPEED);
         if (!dd.loop_freeze) {
             // CATCH UP: jump to where playback WOULD be by now (a brief duck)
             uint64_t ph = (uint64_t)v->engage_ff + v->loop_adv;
@@ -922,7 +937,7 @@ static void deck_fire(int i)
         // TAKEOVER is opt-in now (Arlo: "it probably shouldn't auto crossfade
         // like that") — at fade_beats < 0 a deck start never touches the fader;
         // the mix is yours and starting a deck is purely a transport act.
-        if (dd.fade_beats < 0) { /* off: the fader stays exactly where you left it */ }
+        if (dd.fade_beats < 0 || dd.ndecks != 2) { /* off: the fader stays exactly where you left it */ }
         else if (dd.fade_beats > 0 && clock_core()->clk.locked && clock_core()->clk.period > 0) {
             float fade_frames = (float)clock_core()->clk.period * DD_PPB_EFF() * (float)dd.fade_beats;
             dd.auto_target = (i == 0) ? 0.0f : 1.0f;
@@ -1051,6 +1066,7 @@ static esp_err_t dd_start_n(int nd)
     memset(&dd, 0, sizeof(dd));
     dd_reset_statics();
     dd.ndecks = (nd == 1) ? 1 : 2;
+    dd.bsrc = (nd == 1) ? DD_B_NONE : DD_B_TRACK;
     dd.sync = true;
     dd.tloop = true;
     dd.auto_an = true;
@@ -1086,26 +1102,28 @@ static esp_err_t dd_start_n(int nd)
     // prototype had two usable knobs; on four it only takes routing away.
     dd.knob_mode = DD_KNOB_FIXED;
     dd.fader_lock = false;
-    if (dd.ndecks == 1) cvmtx_init(&dd.mtx, dd_mtx_labels1, DDM_N1, dd_mtx_defaults1);
-    else cvmtx_init(&dd.mtx, dd_mtx_labels, DDM_N, dd_mtx_defaults);
+    cvmtx_init(&dd.mtx1, dd_mtx_labels1, DDM_N1, dd_mtx_defaults1);
+    cvmtx_init(&dd.mtx2, dd_mtx_labels, DDM_N, dd_mtx_defaults);
+    dd.mx = (dd.ndecks == 1) ? &dd.mtx1 : &dd.mtx2;
     // the DJ filter is the one plain value knob here, so it uses the widget's
     // CATCH (was s_flt_pick, 60 counts). The fader keeps its own pickup because
     // that is entangled with the takeover-fade state machine, and the loop knobs
     // keep theirs because it lives in the QUANTIZED domain — a rung index and a
     // start-beat slot, not a value — which no generic takeover can express.
-    cvmtx_set_takeover(&dd.mtx, DDM_FILT, CVM_TK_CATCH);
-    cvmtx_set_catch_tol(&dd.mtx, DDM_FILT, 60.0f / 4096.0f);
+    for (int k = 0; k < 2; k++) {
+        cvmtx_t *m = k ? &dd.mtx2 : &dd.mtx1;
+        cvmtx_set_takeover(m, DDM_FILT, CVM_TK_CATCH);
+        cvmtx_set_catch_tol(m, DDM_FILT, 60.0f / 4096.0f);
+    }
     // performance moves, not patch edits — and the four loop destinations plus the
     // fader are read raw, so the widget's own liveness must not flag the autosave
-    dd.mtx.nodirty = (1u << DDM_XFADE) | (1u << DDM_LWIN_A) | (1u << DDM_LLEN_A)
-                   | (1u << DDM_LWIN_B) | (1u << DDM_LLEN_B);
-    if (dd.ndecks == 1) {
-        // the speed knob is a plain value knob like the filter: CATCH, so it
-        // never jumps the tempo when a preset or a loop hands it back
-        cvmtx_set_takeover(&dd.mtx, DDM_SPEED, CVM_TK_CATCH);
-        cvmtx_set_catch_tol(&dd.mtx, DDM_SPEED, 60.0f / 4096.0f);
-        dd.mtx.nodirty = (1u << DDM_LWIN_A) | (1u << DDM_LLEN_A);
-    }
+    dd.mtx2.nodirty = (1u << DDM_XFADE) | (1u << DDM_LWIN_A) | (1u << DDM_LLEN_A)
+                    | (1u << DDM_LWIN_B) | (1u << DDM_LLEN_B);
+    // one deck: the speed knob is a plain value knob like the filter: CATCH, so it
+    // never jumps the tempo when a preset or a loop hands it back
+    cvmtx_set_takeover(&dd.mtx1, DDM_SPEED, CVM_TK_CATCH);
+    cvmtx_set_catch_tol(&dd.mtx1, DDM_SPEED, 60.0f / 4096.0f);
+    dd.mtx1.nodirty = (1u << DDM_LWIN_A) | (1u << DDM_LLEN_A);
     dd.xf = 0.0f;
     dd.filt_cv[0] = dd.filt_cv[1] = 2048;   // both filters start CENTRE (off), not a heavy LP at 0
     dd.manual = true;
@@ -1148,8 +1166,40 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
                              const int32_t in[MACHINE_BLOCK],
                              const machine_io_t *io)
 {
+    if (!dd.d[0].ring) return;
+    // ---- B COMES AND GOES HERE (asked for by the UI task, dualdeck_set_b). Any change first pulls the fader
+    // to A over about 35 ms, so B never arrives or leaves at level; the fader then waits at A until the knob
+    // is brought there (the pickup), and bringing B in is the player's move.
+    bool b_moving = false;
+    if (dd.b_req && dd.b_req - 1 == dd.bsrc) dd.b_req = 0;      // already there: the fader is left alone
+    if (dd.b_req) {
+        if (dd.ndecks == 2 && dd.xf > 0.0f) {
+            dd.xf -= 0.04f;
+            if (dd.xf < 0.0f) dd.xf = 0.0f;
+            b_moving = true;
+        } else {
+            const int s = dd.b_req - 1;
+            if (dd.bsrc == DD_B_TRACK && s != DD_B_TRACK && dd.d[1].track[0] && dd.d[1].ring) {
+                dd.d[1].arm_stop = true;            // B's track stops and parks at its cue
+                deck_fire(1);
+            }
+            dd.bsrc = s;
+            const int n = (s == DD_B_NONE) ? 1 : 2;
+            if (n != dd.ndecks) {
+                dd.mx = (n == 1) ? &dd.mtx1 : &dd.mtx2;
+                cvmtx_rearm(dd.mx);                 // the knobs mean something else now: none may jump
+                dd.ndecks = n;
+            }
+            dd.xf = 0.0f;
+            dd.auto_active = false;
+            dd.manual = true;
+            s_xf_pick = 1;
+            dd.b_req = 0;
+        }
+    }
     const int nd = dd.ndecks;
-    if (!dd.d[0].ring || (nd == 2 && !dd.d[1].ring)) return;
+    const bool line = (dd.bsrc == DD_B_LINE);
+    if (nd == 2 && dd.bsrc == DD_B_TRACK && !dd.d[1].ring) return;
     if (nd == 1) dd.focus = 0;
     const int frames = MACHINE_BLOCK / 2;
 
@@ -1167,9 +1217,10 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
     // flip its loop on the way past.
     tc_event_t ec = trig_combo_step(&s_tc, d1, d2, frames);
     dd.tr_held = (uint8_t)((s_tg[0].held > 6600 ? 1 : 0) | (s_tg[1].held > 6600 ? 2 : 0));   // for the button line
-    if (ec == TC_FIRE) dualdeck_resync(fo);
-    if (ec == TC_ARMED) dd.d[fo].resync_armed = true;
-    if (!trig_combo_busy(&s_tc)) {
+    const bool tr_ok = !(line && fo == 1);          // the line input has no transport
+    if (ec == TC_FIRE && tr_ok) dualdeck_resync(fo);
+    if (ec == TC_ARMED && tr_ok) dd.d[fo].resync_armed = true;
+    if (!trig_combo_busy(&s_tc) && tr_ok) {
         dd.d[0].resync_armed = dd.d[1].resync_armed = false;
         if (e1 == TG_HOLD) dualdeck_arm_stop(fo);
         else if (e1 == TG_REL_SHORT) dualdeck_arm_start(fo);
@@ -1207,7 +1258,7 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
     for (int k = 0; k < 8; k++) cvv[k] = cvmed_step(&s_med[k], io->cv[k]);
     // routing first: everything below reads dd_eff_*(), which reads the matrix
     dd_apply_knob_mode();
-    { int cs = clock_core_src(); dd.mtx.skip_src = (cs >= 0 && cs <= 7) ? (int8_t)cs : -1; }
+    { int cs = clock_core_src(); dd.mx->skip_src = (cs >= 0 && cs <= 7) ? (int8_t)cs : -1; }
 
     // ---- WHAT DO THE KNOBS MEAN RIGHT NOW. A loop BORROWS a knob when it shares
     // that knob's channel AND the loop is actually being addressed — in contextual
@@ -1244,7 +1295,7 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
     // loop jumps. Folding the routing in here is what replaced the CV Map page's
     // dualdeck_rearm_loop_knobs() call, and unlike it, it cannot be bypassed.
     int ctx_sig = dd.focus | (dd.d[0].loop_active ? 2 : 0) | (dd.d[1].loop_active ? 4 : 0)
-                | (dd.knob_mode << 3) | (dd.fader_lock ? 16 : 0);
+                | (dd.knob_mode << 3) | (dd.fader_lock ? 16 : 0) | (nd == 2 ? (1 << 28) : 0);
     for (int i = 0; i < nd; i++)                      // 4 bits each, -1 -> 0
         ctx_sig |= ((dd_eff_lpos(i) + 1) << (5 + 8 * i))
                 |  ((dd_eff_llen(i) + 1) << (9 + 8 * i));
@@ -1362,14 +1413,14 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
     // (hold), the focus/loop context change (s_flt_pick) and the focused deck's
     // current cutoff (the CATCH target). Only the DJ filter reads its result — the
     // fader and the four loop controls are read raw, for the reasons at init.
-    cvmtx_hold(&dd.mtx, DDM_FILT, flt_taken);
-    cvmtx_set_base(&dd.mtx, DDM_FILT, (float)dd.filt_cv[dd.focus] / 4095.0f);
-    if (s_flt_pick) { cvmtx_rearm_dest(&dd.mtx, DDM_FILT); s_flt_pick = 0; }
-    if (nd == 1) cvmtx_set_base(&dd.mtx, DDM_SPEED, (float)dd.pitch_cv / 4095.0f);
-    cvmtx_track(&dd.mtx, cvv);
+    cvmtx_hold(dd.mx, DDM_FILT, flt_taken);
+    cvmtx_set_base(dd.mx, DDM_FILT, (float)dd.filt_cv[dd.focus] / 4095.0f);
+    if (s_flt_pick) { cvmtx_rearm_dest(dd.mx, DDM_FILT); s_flt_pick = 0; }
+    if (nd == 1) cvmtx_set_base(dd.mx, DDM_SPEED, (float)dd.pitch_cv / 4095.0f);
+    cvmtx_track(dd.mx, cvv);
     if (nd == 1) {
         float kk;
-        if (cvmtx_abs(&dd.mtx, DDM_SPEED, &kk)) dd.pitch_cv = (int)(kk * 4095.0f);
+        if (cvmtx_abs(dd.mx, DDM_SPEED, &kk)) dd.pitch_cv = (int)(kk * 4095.0f);
     }
 
     // ---- COMING BACK from a borrow. NOT pass-through pickup: that is right for
@@ -1390,7 +1441,7 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
         if (d < 0.01f) s_catch_x = 0;
         else s_catch_x--;
     }
-    bool xf_live  = !fad_taken;
+    bool xf_live  = !fad_taken && !b_moving;
     float xf_slew  = (s_catch_x > 0) ? 0.004f : 0.2f;   // ~0.6 s catch-up, else snappy
     int c7 = c_fad;
 
@@ -1413,7 +1464,7 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
             if (++dd.grab_run >= 8) { dd.auto_active = false; dd.manual = true; }
         } else dd.grab_run = 0;
     }
-    if (dd.auto_active) {
+    if (dd.auto_active && !b_moving) {
         float xf_target = dd.auto_target;
         float step = dd.auto_step;
         if (dd.xf < xf_target) { dd.xf += step; if (dd.xf > xf_target) dd.xf = xf_target; }
@@ -1441,8 +1492,8 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
         for (int k = 0; k < 8; k++) dd.ui_cv[k] = (int16_t)cvv[k];
         float kk;
         unsigned live = 0;
-        if (cvmtx_abs(&dd.mtx, DDM_FILT, &kk)) live |= 1;
-        if (nd == 1) { if (cvmtx_abs(&dd.mtx, DDM_SPEED, &kk)) live |= 2; }
+        if (cvmtx_abs(dd.mx, DDM_FILT, &kk)) live |= 1;
+        if (nd == 1) { if (cvmtx_abs(dd.mx, DDM_SPEED, &kk)) live |= 2; }
         else if (dd.manual && !s_xf_pick && !fad_taken) live |= 2;
         for (int i = 0; i < nd; i++) {
             if (dd.d[i].loop_active && s_cv6_ref[i] == -2) live |= 4u << (2 * i);
@@ -1460,7 +1511,7 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
         // after a focus switch or a loop release it is inert until the knob sweeps
         // back to the focused deck's cutoff, so it never snaps.
         float kk;
-        if (cvmtx_abs(&dd.mtx, DDM_FILT, &kk)) dd.filt_cv[dd.focus] = (int)(kk * 4095.0f);
+        if (cvmtx_abs(dd.mx, DDM_FILT, &kk)) dd.filt_cv[dd.focus] = (int)(kk * 4095.0f);
     }
     const float q = 0.9f;
     for (int i = 0; i < 2; i++) {                        // both decks filter their own signal
@@ -1517,7 +1568,8 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
     // ---- render
     float (*last)[2] = s_last_out;  // per-deck declick tails (file-static: reset on start)
     bool starved[2] = {false, false};
-    const bool soft = (nd == 2 && ga > 0.05f && gb > 0.05f && dd.d[0].playing && dd.d[1].playing);
+    const bool soft = (nd == 2 && ga > 0.05f && gb > 0.05f && dd.d[0].playing && (dd.d[1].playing || line));
+    int in_pk = 0;
     for (int fno = 0; fno < frames; fno++) {
         float mix_l = 0, mix_r = 0;
         for (int i = 0; i < nd; i++) {
@@ -1531,8 +1583,16 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
                 v->file_frames && (v->loop_active || v->tl_len || ff_now + 1 < v->file_frames))
                 starved[i] = true;
             float gt = can_play ? 1.0f : 0.0f;
-            v->out_gain += (gt - v->out_gain) * 0.015f;
             float l, r;
+            if (i == 1 && line) {
+                // B IS THE LINE INPUT: what comes in goes through B's filter and the fader like a deck
+                const int il = in[fno * 2] >> 16, ir = in[fno * 2 + 1] >> 16;
+                const int a = il < 0 ? -il : il, b = ir < 0 ? -ir : ir;
+                if (a > in_pk) in_pk = a;
+                if (b > in_pk) in_pk = b;
+                l = (float)il; r = (float)ir;
+            } else {
+            v->out_gain += (gt - v->out_gain) * 0.015f;
             if (!can_play) {
                 // EOF only exists when nothing windows playback. The track loop
                 // now wraps INSIDE the mapping — phase-exact, no seek, no PLL
@@ -1568,6 +1628,7 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
                 if (v->loop_active) v->loop_adv += adv;   // feeds the catch-up release
                 played[i]++;
             }
+            }
             // per-deck DJ filter on THIS deck's signal, BEFORE the crossfade sum
             if (dd.flt_mode[i]) {
                 float lo, hi;
@@ -1597,6 +1658,7 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
         out[fno * 2 + 1] = ((int32_t)mix_r) << 16;
     }
     for (int i = 0; i < nd; i++) dd.d[i].sync_slew -= sl[i] * (float)played[i];
+    if (line && in_pk > dd.in_pk) dd.in_pk = in_pk;
     if (starved[0]) dd.d[0].dbg_starve++;
     if (starved[1]) dd.d[1].dbg_starve++;
 
@@ -1623,28 +1685,28 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
 static cJSON *dualdeck_preset_save(void)
 {
     cJSON *o = cJSON_CreateObject();
+    const int bs = dd.b_req ? dd.b_req - 1 : dd.bsrc;
     cJSON_AddBoolToObject(o, "tloop", dd.tloop);
     cJSON_AddBoolToObject(o, "auto_an", dd.auto_an);
     cJSON_AddBoolToObject(o, "loop_freeze", dd.loop_freeze);
-    if (dd.ndecks == 1) {
-        cJSON_AddStringToObject(o, "track", dd.d[0].track);
-        cJSON_AddBoolToObject(o, "sync", dd.sync);
-        cJSON_AddNumberToObject(o, "llen", dd.loop_len_beats);
-        cJSON_AddNumberToObject(o, "lq", 1);
-        cvmtx_save(&dd.mtx, o);
-        cJSON_AddNumberToObject(o, "cvv", 2);
-        return o;
-    }
-    cJSON_AddStringToObject(o, "ta", dd.d[0].track);
-    cJSON_AddStringToObject(o, "tb", dd.d[1].track);
+    cJSON_AddStringToObject(o, "track", dd.d[0].track);
+    cJSON_AddStringToObject(o, "tb", bs == DD_B_TRACK ? dd.d[1].track : "");
+    cJSON_AddNumberToObject(o, "bsrc", bs);
+    cJSON_AddBoolToObject(o, "sync", dd.sync);
     cJSON_AddNumberToObject(o, "fade", dd.fade_beats);
     cJSON_AddNumberToObject(o, "llen", dd.loop_len_beats);
     cJSON_AddNumberToObject(o, "lq", 1);      // llen units = QUARTER-beats
     cJSON_AddNumberToObject(o, "lay", dd.layout);
-    cvmtx_save(&dd.mtx, o);                 // "mxs"/"mxa"/"mxm" — was cvf/cvx/cvp*/cvl*
-    cJSON_AddNumberToObject(o, "cvv", 2);      // CV-map schema version (see preset_load)
     cJSON_AddNumberToObject(o, "kmode", dd.knob_mode);
     cJSON_AddBoolToObject(o, "flock", dd.fader_lock);
+    // the matrix IN FORCE sits at the top level, where the web page and the panel edit it; "nd" says which
+    // one that is, and the other one rides along under "mxo"
+    const cvmtx_t *act = dd.mx;
+    cvmtx_save(act, o);                       // "mxs"/"mxa"/"mxm"
+    cJSON_AddNumberToObject(o, "nd", act == &dd.mtx1 ? 1 : 2);
+    cJSON *oth = cJSON_AddObjectToObject(o, "mxo");
+    if (oth) cvmtx_save(act == &dd.mtx1 ? &dd.mtx2 : &dd.mtx1, oth);
+    cJSON_AddNumberToObject(o, "cvv", 2);     // CV-map schema version (see preset_load)
     return o;
 }
 
@@ -1657,8 +1719,8 @@ static void dualdeck_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "tloop"))) dd.tloop = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "auto_an"))) dd.auto_an = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "loop_freeze"))) dd.loop_freeze = cJSON_IsTrue(j);
-    if (dd.ndecks == 1 && (j = cJSON_GetObjectItemCaseSensitive(node, "sync"))) dd.sync = cJSON_IsTrue(j);
-    if (dd.ndecks == 2 && (j = cJSON_GetObjectItemCaseSensitive(node, "fade")) && cJSON_IsNumber(j)) {
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "sync"))) dd.sync = cJSON_IsTrue(j);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "fade")) && cJSON_IsNumber(j)) {
         int fb = j->valueint;
         dd.fade_beats = (fb == -1 || fb == 0 || fb == 1 || fb == 4 || fb == 8) ? fb : -1;
     }
@@ -1674,65 +1736,63 @@ static void dualdeck_preset_load(const cJSON *node)
         for (int k = 0; k < DD_LOOP_STEPS; k++) if (dd_loop_q[k] == lb) ok = 1;
         dd.loop_len_beats = ok ? lb : 16;  // 4 beats
     }
-    if (dd.ndecks == 2) {
-        if ((j = cJSON_GetObjectItemCaseSensitive(node, "lay")) && cJSON_IsNumber(j))
-            dd.layout = (j->valueint == DD_LAY_H) ? DD_LAY_H : DD_LAY_V;
-        if ((j = cJSON_GetObjectItemCaseSensitive(node, "kmode")) && cJSON_IsNumber(j))
-            dd.knob_mode = (j->valueint == DD_KNOB_FIXED) ? DD_KNOB_FIXED : DD_KNOB_CTX;
-        if ((j = cJSON_GetObjectItemCaseSensitive(node, "flock")))
-            dd.fader_lock = cJSON_IsTrue(j);
-    }
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "lay")) && cJSON_IsNumber(j))
+        dd.layout = (j->valueint == DD_LAY_H) ? DD_LAY_H : DD_LAY_V;
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "kmode")) && cJSON_IsNumber(j))
+        dd.knob_mode = (j->valueint == DD_KNOB_FIXED) ? DD_KNOB_FIXED : DD_KNOB_CTX;
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "flock")))
+        dd.fader_lock = cJSON_IsTrue(j);
     // CV-MAP MIGRATION. A preset written before the matrix was fixed holds the OLD
     // assignments — loops on CV6/CV7 (borrowing the fader) or on CV8 (the CLOCK
     // input). preset_load overrides the defaults, so a fresh flash would silently come
     // up with the behaviour we just removed. Only adopt a stored map if it declares the
     // current schema; otherwise keep the defaults set in start().
     cJSON *cvv = cJSON_GetObjectItemCaseSensitive(node, "cvv");
-    if (!(cvv && cJSON_IsNumber(cvv) && cvv->valueint >= 2)) goto cv_map_done;   // 2 = Tape's knob order (12-19)
-    cvmtx_load(&dd.mtx, node);
-    cvmtx_rearm(&dd.mtx);      // knobs recapture against the loaded values
-cv_map_done:;
+    if (cvv && cJSON_IsNumber(cvv) && cvv->valueint >= 2) {   // 2 = Tape's knob order (12-19)
+        // the top-level map is the one that was in force when it was written ("nd"); a write without
+        // "nd" (the web page's matrix card, an old Deck state) is for the one in force now
+        cvmtx_t *act = dd.mx;
+        if ((j = cJSON_GetObjectItemCaseSensitive(node, "nd")) && cJSON_IsNumber(j))
+            act = (j->valueint == 2) ? &dd.mtx2 : &dd.mtx1;
+        cvmtx_load(act, node);
+        cvmtx_rearm(act);      // knobs recapture against the loaded values
+        if ((j = cJSON_GetObjectItemCaseSensitive(node, "mxo")) && cJSON_IsObject(j)) {
+            cvmtx_t *oth = (act == &dd.mtx1) ? &dd.mtx2 : &dd.mtx1;
+            cvmtx_load(oth, j);
+            cvmtx_rearm(oth);
+        }
+    }
     // track loads only when the value actually changes — preset_load also runs
     // on remote settings writes, and reloading mid-performance would mute
-    if (dd.ndecks == 1) {                 // one deck: "track" (the old Deck's key)
-        if ((j = cJSON_GetObjectItemCaseSensitive(node, "track")) && cJSON_IsString(j) &&
-            j->valuestring[0] && strcmp(j->valuestring, dd.d[0].track) != 0)
-            dualdeck_load_track(0, j->valuestring);
-        return;
-    }
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "ta")) && cJSON_IsString(j) &&
-        j->valuestring[0] && strcmp(j->valuestring, dd.d[0].track) != 0)
+    j = cJSON_GetObjectItemCaseSensitive(node, "track");
+    if (!j) j = cJSON_GetObjectItemCaseSensitive(node, "ta");      // the old two-deck key
+    if (j && cJSON_IsString(j) && j->valuestring[0] && strcmp(j->valuestring, dd.d[0].track) != 0)
         dualdeck_load_track(0, j->valuestring);
-    if ((j = cJSON_GetObjectItemCaseSensitive(node, "tb")) && cJSON_IsString(j) &&
+    // B: its source, then its track (a track on B makes B a track deck by itself)
+    int bs = -1;
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "bsrc")) && cJSON_IsNumber(j) &&
+        j->valueint >= DD_B_NONE && j->valueint <= DD_B_TRACK) {
+        bs = j->valueint;
+        const int now = dd.b_req ? dd.b_req - 1 : dd.bsrc;
+        if (bs != now) dualdeck_set_b(bs);
+    }
+    if ((bs < 0 || bs == DD_B_TRACK) &&
+        (j = cJSON_GetObjectItemCaseSensitive(node, "tb")) && cJSON_IsString(j) &&
         j->valuestring[0] && strcmp(j->valuestring, dd.d[1].track) != 0)
         dualdeck_load_track(1, j->valuestring);
 }
 
-extern const machine_ui_t dualdeck_menu_ui;
-
 static int dd_inputs(machine_input_t *o, int max)
 {
     int n = 0;
-
-    // deck suffixed, not prefixed: these are the longest EDITABLE entries and
-    // the web matrix's grid view sizes its label column to them (Arlo 09-11)
-    // DJ filter / Crossfade / the four loop controls are CV MATRIX rows now
-    MI_ADD(mi("start/stop (focused deck)", 8));
-    MI_ADD(mi("loop (focused deck)", 9));
-    return n;
-}
-
-static int deck1_inputs(machine_input_t *o, int max)
-{
-    int n = 0;
+    // DJ filter / speed or crossfade / the loop controls are CV MATRIX rows
     MI_ADD(mi("start (hold: stop)", 8));
     MI_ADD(mi("loop", 9));
     return n;
 }
 
 extern const machine_ui_t deck1_menu_ui;
-// "Deck" — the same engine with ONE deck (merged 2026-12-19; the old
-// components/machine_deck is out of the build)
+// "Deck": one deck that can grow a second (a track or the line input on B)
 const machine_t machine_deck = {
     .name = "Deck",
     .start = deck1_start,
@@ -1740,10 +1800,12 @@ const machine_t machine_deck = {
     .process = dualdeck_process,
     .preset_save = dualdeck_preset_save,
     .preset_load = dualdeck_preset_load,
-    .inputs = deck1_inputs,
+    .inputs = dd_inputs,
     .ui = &deck1_menu_ui,
 };
 
+// The same machine starting with a track deck on B. Not in the registry since 12-24 (Deck grows its own B);
+// kept for the simulator's two-deck benches.
 const machine_t machine_dualdeck = {
     .name = "DoubleDecker",
     .start = dualdeck_start,
@@ -1752,5 +1814,5 @@ const machine_t machine_dualdeck = {
     .preset_save = dualdeck_preset_save,
     .preset_load = dualdeck_preset_load,
     .inputs = dd_inputs,
-    .ui = &dualdeck_menu_ui,
+    .ui = &deck1_menu_ui,
 };
