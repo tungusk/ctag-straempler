@@ -182,6 +182,17 @@ static void draw_big_bpm(void){
 
 static int v_bar_y(int i){ return i == 0 ? V_BAR_A : V_BAR_B; }
 
+// THE CUE TICK: a short white notch at the top and bottom of the bar where the track's cue sits (the playhead is
+// full height, so the two never read as each other). Clipped to [sx, sx+sw) like everything else in a slice.
+static void cue_tick(const dd_deck_t *v, int tx, int y, int h, int sx, int sw){
+    if (!v->cue || !v->file_frames || v->cue >= v->file_frames) return;
+    int a = tx > sx ? tx : sx;
+    int b = (tx + 3) < (sx + sw) ? (tx + 3) : (sx + sw);
+    if (b <= a) return;
+    TFT_fillRect(a, y, b - a, 6, (color_t){245, 245, 245});
+    TFT_fillRect(a, y + h - 6, b - a, 6, (color_t){245, 245, 245});
+}
+
 // black canvas + grey waveform, clipped to [x, x+w) so a playhead erase repaints it
 static void v_paint_slice(int i, int x, int w){
     dd_deck_t *v = &dd.d[i];
@@ -206,6 +217,9 @@ static void v_paint_slice(int i, int x, int w){
         int lr = (x + w) < (cwx + cww) ? (x + w) : (cwx + cww);
         if (lr > lx) TFT_fillRect(lx, by + V_TB_H / 2 - (s_grab ? 1 : 0), lr - lx, s_grab ? 3 : 1, (color_t){245, 245, 245});
     }
+    if (v->file_frames)
+        cue_tick(v, V_TB_X + V_TB_BW + 2 + (int)((uint64_t)v->cue * (V_TB_W - 2 * V_TB_BW - 6) / v->file_frames),
+                 by + V_TB_BW, V_TB_H - 2 * V_TB_BW, x, w);
 }
 
 // THE BOX IS THE LOOP: the fat border stops framing the whole track and shrinks
@@ -416,6 +430,7 @@ static void h_bar_slice(int i, int sx, int sw){
         if (x0 >= sx && x0 < sx + sw) TFT_fillRect(x0, by, 1, H_BAR_H, lc);
         if (x1 >= sx && x1 < sx + sw) TFT_fillRect(x1, by, 1, H_BAR_H, lc);
     }
+    if (v->file_frames) cue_tick(v, bx + (int)((uint64_t)v->cue * (bw - 3) / v->file_frames), by, H_BAR_H, sx, sw);
 }
 
 static void h_playhead(int i){
@@ -845,7 +860,7 @@ static int dd_live_handler(int it_id, int event, void *ev_data){
                 draw_chips(false);
                 break;
             }
-            if (s_sel == SEL_CUE){ if (!is_line(dd.focus & 1)) dualdeck_cue_toggle(dd.focus & 1); draw_chips(false); break; }
+            if (s_sel == SEL_CUE){ if (!is_line(dd.focus & 1)) dualdeck_cue_toggle(dd.focus & 1); s_bar_state[dd.focus & 1] = -1; s_last_hdr[dd.focus & 1][0] = 0; draw_chips(false); break; }
             if (s_sel == SEL_B){ bside_step(1); draw_chips(false); break; }
             const int f = dd.focus & 1;
             if (is_line(f)) break;
