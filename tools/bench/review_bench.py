@@ -382,7 +382,7 @@ def t_switch(mat, reps):
                  ("Slicer", slicer, (0.1, 1.5)),
                  ("Editor", lambda: None, (0.3, 1.0)),
                  ("Freesound", lambda: None, (0.3, 1.0))]
-    scenarios.append(("DoubleDecker", dualdeck, (0.1, 3.0)))
+    scenarios.append(("Deck", dualdeck, (0.1, 3.0)))        # two decks: Deck with a track on B (12-24)
 
     k = 0
     for r in range(reps):
@@ -539,16 +539,16 @@ def t_decks(mat, reps):
         if switch("Deck", test) == "Deck":
             set_params({"track": a, "auto_an": True}, settle=0.2)
             d = settle_rand(0.5, 4.0)
-            got = switch(["Synth", "DoubleDecker", "Keys"][r % 3], test)
+            got = switch(["Synth", "Tape", "Keys"][r % 3], test)
             LOG.say("decks: Deck analysing %s, left after %.1f s -> %s" % (a, d, got))
             HEALTH.check("decks-deck#%d" % (r + 1))
-        if switch("DoubleDecker", test) == "DoubleDecker":
-            set_params({"ta": b, "tb": c}, settle=0.3)
+        if switch("Deck", test) == "Deck":           # two decks: a track on B brings the second deck up
+            set_params({"track": b, "tb": c}, settle=0.3)
             time.sleep(random.uniform(0.2, 1.5))
-            set_params({"ta": a}, settle=0.2)       # re-load deck A mid-analysis (10.5)
+            set_params({"track": a}, settle=0.2)    # re-load deck 1 mid-analysis (10.5)
             d = settle_rand(0.3, 3.0)
-            got = switch(["Deck", "Synth", "Freesound"][r % 3], test)
-            LOG.say("decks: DoubleDecker analysing, left after %.1f s -> %s" % (d, got))
+            got = switch(["Tape", "Synth", "Freesound"][r % 3], test)
+            LOG.say("decks: two decks analysing, left after %.1f s -> %s" % (d, got))
             HEALTH.check("decks-dd#%d" % (r + 1))
     time.sleep(5)                                    # a leaked run would finish and stamp now
     stamped = {f["name"]: f.get("bpm") for f in get_json("/files", timeout=60)["files"]}
@@ -766,7 +766,7 @@ def t_lfn(mat, reboot):
 # Tape length, Deck/DoubleDecker tracks) and autosave keeps it: on 2026-09-16
 # Arlo found Keys holding the long-filename test sine. Put the patches back.
 RESTORE_KEYS = {"Keys": ["zones", "lvl"], "Synth": ["wave", "eng"], "Tape": ["lsel"],
-                "Deck": ["track", "auto_an"], "DoubleDecker": ["ta", "tb"],
+                "Deck": ["track", "tb", "bsrc", "auto_an"],
                 "Sampler": ["voices"], "Granular": ["sample"], "Tracker": ["file"]}
 
 

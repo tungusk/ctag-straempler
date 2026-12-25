@@ -21,15 +21,15 @@ ev() { curl -s -m 5 -X POST "http://$IP/remote/event?ev=$1" >/dev/null; }
 
 curl -s -m 5 "http://$IP/status" >/dev/null || { echo "device not answering"; exit 1; }
 
-for M in Sampler Slicer Drums Deck DoubleDecker \
+for M in Sampler Slicer Drums Deck \
          Tracker Freesound Synth Tape Editor; do
   echo "$M..."
   sw "$M"
-  case "$M" in Slicer|Tracker|Deck|DoubleDecker) sleep 25 ;; *) sleep 4 ;; esac  # scans/loads
-  case "$M" in DoubleDecker) B=dualdeck ;; *) B="$(echo "$M" | tr '[:upper:]' '[:lower:]')" ;; esac
+  case "$M" in Slicer|Tracker|Deck) sleep 25 ;; *) sleep 4 ;; esac  # scans/loads
+  B="$(echo "$M" | tr '[:upper:]' '[:lower:]')"
   shot "$B-live"
   case "$M" in
-    Sampler|Looper|Slicer|Drums|Deck|DoubleDecker|Tracker|Synth)
+    Sampler|Looper|Slicer|Drums|Deck|Tracker|Synth)
       ev long; sleep 1.5; shot "$B-setup"; ev long; sleep 1 ;;
   esac
 done
