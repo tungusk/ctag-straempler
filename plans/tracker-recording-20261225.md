@@ -56,7 +56,7 @@ out, and when you like it, save: the first save makes a new file, later saves up
    while your note sounds (as play over does today). So on the second pass you hear what you recorded on
    the first, and playing over a recorded note covers it. (Revised 12-25: a mute for the whole punch would
    have hidden your own take while looping.)
-7. **Undo.** One level: the pattern as it was before the last punch in. It is a small copy in PSRAM.
+7. **Undo and erase.** See the section below.
 
 ## Looping
 
@@ -77,9 +77,28 @@ The Tracker's loop stays exactly as it is, and recording rides on it.
   pass after; you hear your live voice in the meantime.
 - Samples ringing on across the wrap stays as it is (your verdict: a feature). Recorded notes ring across
   the same way.
-- One thing to decide (question 10): dropping the loop while punched in. With Loop Freeze off, the song
-  jumps to where it would have been had it never looped. Recording would carry on there, which is probably
-  not what you meant, so I would punch out when the loop is released.
+- **Decided (Arlo 12-25): releasing the loop punches out.** With Loop Freeze off the song jumps to where it
+  would have been had it never looped, and recording does not follow it there.
+
+## Undo and erase
+
+Arlo 12-25: "we'd also need ways to undo and erase notes." Proposal, smallest tools first:
+
+- **Play over it.** A note played onto a row that has one replaces it. Already part of recording.
+- **Hold to erase.** While punched in, HOLDING TR2 erases the picked channel's notes for as long as you hold,
+  as the playhead passes them. Let go and it stops. A short TR2 press is still punch in / out. This is the
+  drum-machine way: you rub out exactly the bit you hold through, in time, without stopping.
+- **Clear channel.** A Setup action: empties the picked channel inside the loop window, or in the current
+  pattern when no loop is on.
+- **Undo.** One step back, and the same action again brings it forward (so it is also a redo, and a way to
+  compare before and after). A step is one take (punch in to punch out), one erase hold, or one Clear
+  channel. It is a copy of the whole module's patterns in PSRAM (a 4-channel MOD's patterns are about 1 KB
+  each), so it does not matter how many patterns the take touched.
+- **Revert.** A Setup action that reloads the file from the card, dropping everything since the last save.
+- Not proposed for now: stepping to a single row while stopped and deleting that one note. That is the
+  start of a step editor, which is a bigger thing than a recorder.
+
+Where Undo lives is question 11.
 
 ## Saving
 
@@ -165,4 +184,7 @@ Things I know will be awkward:
 8. **Tempo of a new module.** A new module starts at the classic 125 bpm, speed 6, and the Tracker's clock
    sync does the rest. Fine?
 9. **8 channels.** One 8-channel MOD file, or a 4-channel MOD plus a sidecar for the CV channels?
-10. **Loop released while punched in.** Punch out automatically, or keep recording wherever the song goes?
+10. **Loop released while punched in.** ANSWERED 12-25: punch out when the loop is released.
+11. **Undo's control.** A Setup action is the easy place, but it is three moves away while you are playing.
+    The alternative on the panel is holding TR1 and TR2 together for a moment. Which, or both?
+12. **Hold TR2 to erase.** Is erase-while-held right, and is one step of undo (with redo) enough?
