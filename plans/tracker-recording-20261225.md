@@ -1,0 +1,138 @@
+# Tracker: recording into a MOD (spec draft, 2026-12-25)
+
+A draft to talk through. Nothing here is built. The parts marked "Arlo" are what you have already said; the
+rest is my proposal, and the open questions are collected at the end.
+
+## What you have said so far
+
+- Recording is MOD only. Play over can work on other formats, but edit and save are MOD only.
+- Punch in / out is the way to record.
+- Saving writes a NEW module the first time, so the original is never touched. After that the new module
+  can be re-saved with changes.
+- We need a way to start from zero on a new module.
+- Four channels is a good limitation to start with. When the recordable sequencer is built, lay the
+  groundwork for 8 channels, so the extra ones can drive the expander's outputs as a CV-only sequencer.
+- Earlier ideas, not decided: record CV1/CV2 and TR1/TR2; maybe sample into the slots.
+
+## What exists today
+
+- The Tracker plays MOD / XM / IT / S3M through libxmp. libxmp only plays; it has no writer.
+- Play over: K5 picks a channel (fully left = off). While one is picked, TR1 triggers that channel's
+  last-used sample, CV1 sets the pitch in semitones above the song's own note, and the song's channel is
+  muted while your note sounds. The encoder press is play / stop. You have not played this yet.
+- TR2 toggles the loop. With no channel picked, TR1 is play / stop (hold = restart).
+- The screen is the tracker roll: note and sample number per cell, the picked channel on a faint blue
+  background, rows inside the loop tinted green.
+- The renderer runs ahead of what you hear: about 70 ms while a channel is picked, 0.25 to 0.5 s otherwise.
+- Internal RAM on the Tracker is very tight (about 15 KB free while playing). Anything new lives in PSRAM.
+
+## The idea in one paragraph
+
+Recording is play over with the notes kept. You pick a channel with K5, loop a few bars, punch in, and play.
+Each trigger is written into the pattern at the row that was sounding, with the pitch you played and the
+sample you were playing. On the next pass of the loop the song plays your notes back from the pattern. Punch
+out, and when you like it, save: the first save makes a new file, later saves update that file.
+
+## Recording
+
+1. **Punch in / out.** While a channel is picked, TR2 becomes punch in / out, the same way TR1 becomes the
+   trigger. The loop is switched on before you pick the channel (K5 fully left gives TR2 back to the loop).
+   The picked channel's background and the button line go red while punched in; red means recording and
+   nothing else.
+2. **What a note is.** A trigger writes one cell: note, sample number, and nothing else. The pitch is what
+   play over already computes from CV1. The sample is the one play over is using (the channel's last one).
+3. **Where it lands.** On the row that was sounding when you hit it. A row at 125 bpm, speed 6 is 120 ms,
+   which is coarse, so I propose keeping the timing inside the row with the MOD's own note-delay effect
+   (EDx). That gives six steps a row, about 20 ms, and any other MOD player reads it the same way. A Setup
+   row would choose between "row" (hard quantize) and "tick" (as played).
+4. **Replace, not overdub, on the picked channel.** While punched in, the rows the playhead passes on that
+   channel are cleared and your notes go in. Punched out, nothing is touched. This is what a tape punch
+   does, and it means a bad pass is fixed by playing it again. Other channels are never changed.
+5. **Note ends.** A MOD has no note-off. One-shot samples just play out. For a looped sample I would write a
+   volume-zero command (C00) on the row where you let go of the gate.
+6. **What you hear while recording.** Your own voice, live, as in play over. The channel stays muted for
+   the whole punch, not per note, so nothing from the pattern doubles what you play.
+7. **Undo.** One level: the pattern as it was before the last punch in. It is a small copy in PSRAM.
+
+## Saving
+
+- **Save** in Setup. The first save of a loaded module writes a new file next to it in `usr/TRACKER`, named
+  from the original with a number (`VERK.MOD` gives `VERK_01.MOD`), and the Tracker then considers that file
+  the loaded one. Later saves write that same file. The original is never written.
+- The file is a plain 4-channel MOD (M.K.), so it opens in any tracker.
+- A non-MOD module (XM, IT, S3M) can be played over but not recorded: the punch does nothing and the button
+  line says so.
+- An unsaved edit is marked on the screen (a dot by the title). Loading another module with unsaved edits
+  asks once.
+
+## Starting from zero
+
+A module needs samples before a note means anything, so "from zero" has to say where the samples come from.
+Three ways, cheapest first:
+
+1. **New from this module.** Keeps the loaded module's samples and name, throws away the patterns, and
+   leaves one empty 64-row pattern. This is how a lot of tracker music started, and it needs almost nothing
+   new. I would build this first.
+2. **Samples from the card.** Pick a pool sample into a slot. A MOD sample is 8-bit mono and at most about
+   128 KB, so the import converts and trims. More work, and the Tracker's memory is tight.
+3. **Sampling into a slot from the line input.** Your idea from 12-21. The most fun and the most work; it
+   wants the Tape's recorder or the Editor behind it. Later.
+
+From zero also needs two small actions: **Add pattern** (an empty one at the end of the song) and
+**Duplicate pattern** (a copy of the current one at the end). Without them a new module is one pattern long.
+
+## Groundwork for 8 channels and CV out
+
+Not built now, but the recorder should be shaped for it:
+
+- The recorder writes into our own pattern grid (channels x rows x cells), and the grid's channel count is
+  a number, not a 4 baked into the code. libxmp's copy is updated from the grid, and the saver writes from
+  the grid.
+- Each channel has a kind: audio (goes to libxmp) or CV (goes to an output of the expander). A CV channel's
+  cell is the same cell: the note is the voltage (1 V / octave), a note start is the gate.
+- For the file, there is a neat option: an 8-channel MOD ("8CHN") is a real, old format that every player
+  reads. Channels 5 to 8 would carry the CV notes with an empty sample, so they are silent anywhere else and
+  the whole sequence stays in one file. The other option is a sidecar file next to a 4-channel MOD.
+
+## How it would be built
+
+Each step is checkable in the simulator before it goes on the unit.
+
+1. **The MOD writer.** Load a MOD, write it straight back out, and check the two render identically. This
+   proves the saver before anything edits.
+2. **The edit path.** Only the render task touches the module, so edits go to it as a short queue. Record a
+   note in a loop and hear it on the next pass.
+3. **Punch in / out on TR2, the red state, undo.**
+4. **Save as new, then re-save.**
+5. **New from this module, Add pattern, Duplicate pattern.**
+6. Later: samples from the card or the line input; 8 channels and CV.
+
+Things I know will be awkward:
+
+- A MOD can use the same pattern at several places in the song. Recording into it changes every place it
+  is used. That is how trackers behave, but it can surprise.
+- ProTracker's range is three octaves. libxmp plays more, other players may not. I would clamp to the three.
+- The Tracker has almost no internal RAM. The grid, the undo copy and the writer's buffer all go in PSRAM,
+  and the save runs on the UI task with the card lock, as the other machines' saves do.
+
+## Open questions
+
+1. **Punch control.** TR2 as punch in / out while a channel is picked, with the loop set beforehand. Or
+   would you rather keep TR2 on the loop and punch with something else (the encoder press, an armed state
+   in Setup)?
+2. **Replace or overdub.** I proposed replace on the picked channel while punched in. Do you also want an
+   overdub mode that only adds notes?
+3. **Timing.** Keep the feel with the note-delay effect, with a hard-quantize option? Or always snap to
+   the row?
+4. **Which sample.** Play over uses the channel's last sample. For recording, and certainly for an empty
+   module, you need to choose one. Options: a Setup row, CV2 as the sample picker, or the encoder on the
+   Live page stepping through samples while a channel is picked.
+5. **CV2.** You mentioned recording CV1 and CV2. If CV2 is not the sample picker, should it be the note's
+   volume?
+6. **Shared patterns.** Accept that a reused pattern changes everywhere, or have the first punch into a
+   reused pattern make a private copy for that spot in the song?
+7. **From zero.** Is "new from this module's samples" enough to begin with, or is loading samples from the
+   card needed on day one?
+8. **Tempo of a new module.** A new module starts at the classic 125 bpm, speed 6, and the Tracker's clock
+   sync does the rest. Fine?
+9. **8 channels.** One 8-channel MOD file, or a 4-channel MOD plus a sidecar for the CV channels?
