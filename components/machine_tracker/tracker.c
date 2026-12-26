@@ -116,7 +116,7 @@ extern int xmp_peek_c4rate(xmp_context);           // components/libxmp/xmp_peek
 static void ov_mute(void)
 {
     const int ch = trk.ov_chan;
-    const int want = (ch >= 0 && trk.ov_sound) ? ch : -1;
+    const int want = (ch >= 0 && (trk.ov_sound || (trk.rec && trk.rec_pass1) || trk.rec_erase)) ? ch : -1;
     if (want != s_ov_muted) {
         if (s_ov_muted >= 0) xmp_channel_mute(s_ctx, s_ov_muted, 0);
         if (want >= 0) xmp_channel_mute(s_ctx, want, 1);
@@ -126,9 +126,17 @@ static void ov_mute(void)
 static void ov_publish(const struct xmp_frame_info *fi)
 {
     const int ch = trk.ov_chan;
-    if (ch < 0 || !s_mod || ch >= s_mod->chn || ch >= XMP_MAX_CHANNELS) { trk.ov_ok = false; s_ov_key = -2; return; }
+    if (ch < 0 || !s_mod || ch >= s_mod->chn || ch >= XMP_MAX_CHANNELS) { trk.ov_ok = false; s_ov_key = -2; trk.rec_ov_smp = 0; return; }
     const struct xmp_channel_info *ci = &fi->channel_info[ch];
-    const int key = ci->note, smp = ci->sample, ins = ci->instrument;
+    int key = ci->note, smp = ci->sample, ins = ci->instrument;
+    // RECORDING: a sample picked on the screen plays from C-1 at 0 V (three octaves up to B-3, a MOD's whole
+    // range, in 3 V). With none picked it is the channel's own sample and note, as play over always was; a
+    // channel that has played nothing yet (an empty module) takes the first sample that holds sound.
+    const int want = trk.rec_ok ? trk.rec_smp : 0;
+    if (want > 0) { smp = ins = want - 1; key = 48; }
+    else if (trk.rec_ok && !trk.ov_ok && trk.rec_smp_mask && (key > 120 || smp >= s_mod->smp || ins >= s_mod->ins)) {
+        smp = ins = __builtin_ctz(trk.rec_smp_mask); key = 48;
+    }
     if (key == s_ov_key && smp == s_ov_smp && ch == s_ov_ch) return;
     s_ov_key = key; s_ov_smp = smp; s_ov_ch = ch;
     if (key > 120 || smp >= s_mod->smp || ins >= s_mod->ins) return;       // nothing played here yet: keep the last
@@ -145,6 +153,8 @@ static void ov_publish(const struct xmp_frame_info *fi)
     o->step0 = (float)xmp_peek_c4rate(s_ctx) / (float)TRK_RATE * powf(2.0f, semi / 12.0f);
     o->vol = sub ? (float)sub->vol / 64.0f : 1.0f;
     if (o->vol > 1.0f) o->vol = 1.0f;
+    o->key = (uint8_t)key; o->smp = (uint8_t)(ins + 1);
+    trk.rec_ov_smp = (uint8_t)(ins + 1);
     trk.ov_cur ^= 1;
     trk.ov_ok = true;
 }
@@ -226,26 +236,46 @@ static void *load_file_psram(const char *name, long *out_size)
     return buf;
 }
 
-static void do_load(void)
+static void rec_drop(void);
+static void rec_adopt(uint8_t *buf, long sz);
+static void vis_build(const struct xmp_module *m);
+
+// the module that is playing goes away (the audio task's play-over voice reads its sample memory: tell it to
+// stop, and give it two ticks)
+static void module_close(void)
 {
     trk.playing = false;
-    // the audio task's play-over voice reads the module's sample memory: tell it to stop, and give it two ticks
     trk.ov_ok = false; s_mod = NULL; s_ov_key = -2; s_ov_muted = -1;
     if (s_have_module) { vTaskDelay(2); xmp_end_player(s_ctx); xmp_release_module(s_ctx); s_have_module = false; }
     trk.state = TRK_LOADING;
     trk.loading = true;
     s_logged_play = false;
+}
+
+static bool module_open(uint8_t *buf, long sz);
+
+static void do_load(void)
+{
+    module_close();
+    rec_drop();
+    trk.rec_dirty = false; trk.rec_own = false; trk.rec_smp = 0;
 
     long sz = 0;
     void *buf = load_file_psram(trk.pending, &sz);
     if (!buf) { trk.state = TRK_FAIL; return; }
+    module_open(buf, sz);
+}
 
+// a module file in memory becomes the playing module. Takes buf over: libxmp keeps its own copy, and the
+// recorder keeps the file itself when it is a MOD it can edit (else it is freed here).
+static bool module_open(uint8_t *buf, long sz)
+{
     int r = xmp_load_module_from_memory(s_ctx, buf, sz);
-    heap_caps_free(buf);                        // libxmp keeps its own copy
     if (r != 0) {
+        heap_caps_free(buf);
         snprintf(trk.fail_why, sizeof(trk.fail_why), "load err %d", r);
         trk.state = TRK_FAIL;
-        return;
+        return false;
     }
 
     struct xmp_module_info mi;
@@ -306,11 +336,42 @@ static void do_load(void)
         }
         trk.total_steps = acc;
     }
-    // the screen's cell table: where a note starts, with its instrument and volume
-    trk.vis_ch = 0;
     trk.hist_n = 0;
-    if (mi.mod && trk.vis){
-        struct xmp_module *m = mi.mod;
+    vis_build(mi.mod);
+    rec_adopt(buf, sz);
+    trk.loop_engage = false;        // a fresh module starts in normal play
+    trk.loop_toggle_req = false;
+
+    int sr = xmp_start_player(s_ctx, TRK_RATE, 0);
+    if (sr < 0) {                    // left LOADED, play_buffer then read as 'ended' (#115)
+        xmp_release_module(s_ctx);
+        s_have_module = false;
+        rec_drop();
+        snprintf(trk.fail_why, sizeof(trk.fail_why), "start err %d", sr);
+        trk.state = TRK_FAIL;
+        return false;
+    }
+    apply_sound_mode();
+    trk.tf_cur = 1.0f;
+    // stack headroom after the (deepest) load path
+    ESP_LOGI(TAG, "loaded '%s' [%s] %dch; render stack low-water=%u B",
+             trk.title, trk.fmt, trk.channels, uxTaskGetStackHighWaterMark(NULL));
+    trk.dbg_lw = uxTaskGetStackHighWaterMark(NULL);
+
+    trk.wpos = trk.rpos = 0;
+    trk.loading = true;
+    trk.state = TRK_READY;
+    s_have_module = true;
+    trk.playing = true;                         // autoplay on load (deck feel)
+    return true;
+}
+
+// the screen's cell table: where a note starts, with its instrument and volume
+static void vis_build(const struct xmp_module *mm)
+{
+    trk.vis_ch = 0;
+    if (mm && trk.vis){
+        const struct xmp_module *m = mm;
         const int nch = m->chn > TRK_VIS_CH ? TRK_VIS_CH : m->chn;
         uint32_t used = 0;
         for (int p = 0; p < 256; p++){
@@ -340,29 +401,6 @@ static void do_load(void)
         }
         trk.vis_ch = nch;
     }
-    trk.loop_engage = false;        // a fresh module starts in normal play
-    trk.loop_toggle_req = false;
-
-    int sr = xmp_start_player(s_ctx, TRK_RATE, 0);
-    if (sr < 0) {                    // left LOADED, play_buffer then read as 'ended' (#115)
-        xmp_release_module(s_ctx);
-        s_have_module = false;
-        snprintf(trk.fail_why, sizeof(trk.fail_why), "start err %d", sr);
-        trk.state = TRK_FAIL;
-        return;
-    }
-    apply_sound_mode();
-    trk.tf_cur = 1.0f;
-    // stack headroom after the (deepest) load path
-    ESP_LOGI(TAG, "loaded '%s' [%s] %dch; render stack low-water=%u B",
-             trk.title, trk.fmt, trk.channels, uxTaskGetStackHighWaterMark(NULL));
-    trk.dbg_lw = uxTaskGetStackHighWaterMark(NULL);
-
-    trk.wpos = trk.rpos = 0;
-    trk.loading = true;
-    trk.state = TRK_READY;
-    s_have_module = true;
-    trk.playing = true;                         // autoplay on load (deck feel)
 }
 
 static void ring_flush(void)                    // drop buffered audio, refill
@@ -411,6 +449,364 @@ static void abs_to_or(uint32_t astep, int *order, int *row)
     if (trk.order_rows[o] && *row >= trk.order_rows[o]) *row = trk.order_rows[o] - 1;
 }
 
+// ---- RECORDING INTO A MOD (see tracker_priv.h and plans/tracker-recording-20261225.md) ----------------
+// Everything here runs in the RENDER task, except tracker_rec_request / tracker_rec_save (UI task).
+static uint8_t *s_img;                  // the MOD file as it will be saved (PSRAM); NULL = this module cannot be edited
+static long     s_img_sz;
+static int      s_img_npat;             // patterns the order list uses
+static int      s_img_hid;              // patterns in the file past those (-1: the file's size does not add up)
+static volatile bool s_img_busy;        // the UI task is writing the image out: nobody frees it
+static uint8_t *s_undo;                 // one channel of every pattern as it was (12 bytes a row: the file's cell, libxmp's event)
+static int      s_undo_ch = -1, s_undo_np;
+static uint32_t s_lstart, s_lend;       // the loop's window in absolute steps (the loop branch publishes it)
+static int      s_p1_pos, s_p1_row, s_p1_rows;      // where this take punched in, rows gone by since
+static int      s_lw_pat = -1, s_lw_row; static uint32_t s_lw_n;     // the cell a note was last written to, and when
+#define IMG_HDR 1084
+#define IMG_PAT 1024
+
+static void rec_say(const char *m) { strlcpy(trk.rec_msg, m, sizeof(trk.rec_msg)); trk.rec_msg_n++; }
+
+static void rec_drop(void)
+{
+    while (s_img_busy) vTaskDelay(1);
+    trk.rec_ok = false; trk.rec = false; trk.rec_pass1 = false; trk.rec_undo = false;
+    trk.rec_smp_mask = 0; trk.rec_qr = trk.rec_qw;
+    if (s_img) { heap_caps_free(s_img); s_img = NULL; }
+    if (s_undo) { heap_caps_free(s_undo); s_undo = NULL; }
+    s_undo_ch = -1; s_lw_pat = -1;
+}
+
+// keep the file if it is a plain 4-channel MOD (M.K. and its kin: 31 samples, 64-row patterns of four cells)
+static void rec_adopt(uint8_t *buf, long sz)
+{
+    rec_drop();
+    bool ok = s_mod && s_mod->chn == 4 && sz >= IMG_HDR + IMG_PAT &&
+              (!memcmp(buf + 1080, "M.K.", 4) || !memcmp(buf + 1080, "M!K!", 4) ||
+               !memcmp(buf + 1080, "FLT4", 4) || !memcmp(buf + 1080, "4CHN", 4));
+    int npat = 0;
+    long smp_bytes = 0;
+    uint32_t mask = 0;
+    if (ok) {
+        for (int i = 0; i < 128; i++) if (buf[952 + i] > npat) npat = buf[952 + i];
+        npat++;
+        if (npat > s_mod->pat || IMG_HDR + (long)npat * IMG_PAT > sz) ok = false;
+        for (int i = 0; i < 31; i++) {
+            const long words = ((long)buf[20 + 30 * i + 22] << 8) | buf[20 + 30 * i + 23];
+            smp_bytes += words * 2;
+            if (words > 1) mask |= 1u << i;
+        }
+    }
+    if (!ok) { heap_caps_free(buf); return; }
+    const long extra = sz - IMG_HDR - (long)npat * IMG_PAT - smp_bytes;
+    s_img = buf; s_img_sz = sz; s_img_npat = npat;
+    s_img_hid = extra < 0 ? -1 : (int)(extra / IMG_PAT);
+    trk.rec_smp_mask = mask;
+    trk.rec_ok = true;
+}
+
+static struct xmp_event *mod_ev(int pat, int row, int ch)
+{
+    if (!s_mod || pat < 0 || pat >= s_mod->pat || !s_mod->xxp || !s_mod->xxp[pat] || row < 0 || row >= s_mod->xxp[pat]->rows) return NULL;
+    const int ti = s_mod->xxp[pat]->index[ch];
+    if (ti < 0 || ti >= s_mod->trk || !s_mod->xxt || !s_mod->xxt[ti] || row >= s_mod->xxt[ti]->rows) return NULL;
+    return &s_mod->xxt[ti]->event[row];
+}
+static void vis_set(int pat, int row, int ch, int note, int ins)
+{
+    if (!trk.vis || pat < 0 || pat > 255 || ch >= trk.vis_ch || trk.vis_off[pat] == 0xFFFFFFFFu || row >= trk.vis_rows[pat]) return;
+    uint8_t *d = trk.vis + trk.vis_off[pat] + ((uint32_t)row * (uint32_t)trk.vis_ch + (uint32_t)ch) * 2;
+    d[0] = (uint8_t)note;
+    d[1] = (note >= 1 && note <= 120) ? (uint8_t)((3 << 6) | (ins % 63 + 1)) : 0;
+}
+// ProTracker's periods, C-1 .. B-3 = libxmp's keys 48 .. 83
+static const uint16_t k_per[36] = {
+    856, 808, 762, 720, 678, 640, 604, 570, 538, 508, 480, 453,
+    428, 404, 381, 360, 339, 320, 302, 285, 269, 254, 240, 226,
+    214, 202, 190, 180, 170, 160, 151, 143, 135, 127, 120, 113 };
+// one cell, in the file's image and in libxmp's copy. key 48..83 = a note with sample smp (from 1);
+// -1 = empty the cell; -2 = "volume 0" on a cell that holds no note (how a MOD ends a looped note)
+static void cell_write(int pat, int row, int ch, int key, int smp)
+{
+    if (!s_img || pat < 0 || pat >= s_img_npat || row < 0 || row > 63 || ch < 0 || ch > 3) return;
+    uint8_t *c = s_img + IMG_HDR + (long)pat * IMG_PAT + (row * 4 + ch) * 4;
+    struct xmp_event *e = mod_ev(pat, row, ch);
+    if (!e) return;
+    if (key == -1) {
+        if (!(c[0] | c[1] | c[2] | c[3])) return;
+        memset(c, 0, 4); memset(e, 0, sizeof(*e));
+        vis_set(pat, row, ch, 0, 0);
+    } else if (key == -2) {
+        if ((c[0] & 0x0F) | c[1]) return;
+        c[2] = (uint8_t)((c[2] & 0xF0) | 0x0C); c[3] = 0;
+        e->fxt = 0x0C; e->fxp = 0;                      // (libxmp's FX_VOLSET; MOD effects keep their numbers)
+        vis_set(pat, row, ch, 255, 0);
+    } else {
+        if (key < 48 || key > 83 || smp < 1 || smp > 31) return;
+        const int per = k_per[key - 48];
+        c[0] = (uint8_t)((smp & 0xF0) | (per >> 8)); c[1] = (uint8_t)(per & 0xFF);
+        c[2] = (uint8_t)((smp & 0x0F) << 4); c[3] = 0;
+        memset(e, 0, sizeof(*e));
+        e->note = (uint8_t)(key + 1); e->ins = (uint8_t)smp;
+        vis_set(pat, row, ch, key + 1, smp);
+    }
+    trk.rec_dirty = true;
+}
+static int pat_of(int pos) { return (s_mod && pos >= 0 && pos < s_mod->len) ? s_mod->xxo[pos] : -1; }
+
+// the step that plays after (pos, row), by the map (a pattern break or jump inside a pattern is not followed)
+static void rec_next(int *pos, int *row)
+{
+    if (*pos < 0 || *pos >= trk.n_orders) { *pos = 0; *row = 0; return; }
+    uint32_t a = trk.order_step0[*pos] + (uint32_t)*row + 1;
+    if (trk.loop_engage && s_lend > s_lstart) { if (a >= s_lend || a < s_lstart) a = s_lstart; }
+    else if (a >= trk.total_steps) a = 0;
+    abs_to_or(a, pos, row);
+}
+// the row a note played at cursor frame r belongs to: the nearest one (Arlo 12-25: "snap")
+static bool rec_locate(uint32_t r, int *pos, int *row)
+{
+    const uint32_t n = trk.hist_n;
+    if (!n || !trk.hist) return false;
+    const uint32_t lo = n > TRK_HIST ? n - TRK_HIST : 0;
+    for (uint32_t i = n; i-- > lo; ) {
+        const struct trk_hist *h = &trk.hist[i % TRK_HIST];
+        if ((int32_t)(r - h->w) < 0) continue;
+        *pos = h->pos; *row = h->row;
+        uint32_t len = 5292;                                            // a row at 125 bpm, speed 6
+        if (i + 1 < n) len = trk.hist[(i + 1) % TRK_HIST].w - h->w;
+        else if (i > lo) len = h->w - trk.hist[(i - 1) % TRK_HIST].w;
+        if (r - h->w > len / 2) {
+            if (i + 1 < n) { *pos = trk.hist[(i + 1) % TRK_HIST].pos; *row = trk.hist[(i + 1) % TRK_HIST].row; }
+            else rec_next(pos, row);
+        }
+        return true;
+    }
+    return false;
+}
+
+// the picked channel of every pattern, kept for one step back
+static bool rec_snapshot(int ch)
+{
+    if (!s_img || ch < 0 || ch > 3) return false;
+    if (!s_undo || s_undo_np != s_img_npat) {
+        if (s_undo) heap_caps_free(s_undo);
+        s_undo = heap_caps_malloc((size_t)s_img_npat * 64 * 12, MALLOC_CAP_SPIRAM);
+        s_undo_np = s_img_npat;
+    }
+    if (!s_undo) { trk.rec_undo = false; s_undo_ch = -1; return false; }
+    uint8_t *d = s_undo;
+    for (int p = 0; p < s_img_npat; p++) for (int r = 0; r < 64; r++, d += 12) {
+        memcpy(d, s_img + IMG_HDR + (long)p * IMG_PAT + (r * 4 + ch) * 4, 4);
+        const struct xmp_event *e = mod_ev(p, r, ch);
+        if (e) memcpy(d + 4, e, 8); else memset(d + 4, 0, 8);
+    }
+    s_undo_ch = ch; trk.rec_undo = true;
+    return true;
+}
+// ...and swapped with what is there now: back, and with the same press again, forward
+static void rec_undo_swap(void)
+{
+    if (!s_img || !s_undo || s_undo_ch < 0 || s_undo_np != s_img_npat) { rec_say("NOTHING"); return; }
+    uint8_t *d = s_undo, t[8];
+    for (int p = 0; p < s_img_npat; p++) for (int r = 0; r < 64; r++, d += 12) {
+        uint8_t *c = s_img + IMG_HDR + (long)p * IMG_PAT + (r * 4 + s_undo_ch) * 4;
+        memcpy(t, c, 4); memcpy(c, d, 4); memcpy(d, t, 4);
+        struct xmp_event *e = mod_ev(p, r, s_undo_ch);
+        if (e) { memcpy(t, e, 8); memcpy(e, d + 4, 8); memcpy(d + 4, t, 8); }
+    }
+    vis_build(s_mod);
+    trk.rec_dirty = true;
+    rec_say("UNDO");
+}
+static void rec_clear_cur(int ch)        // the row the renderer is on, and the one after
+{
+    int pos = trk.cur_pos, row = trk.cur_row;
+    cell_write(pat_of(pos), row, ch, -1, 0);
+    rec_next(&pos, &row);
+    cell_write(pat_of(pos), row, ch, -1, 0);
+}
+// CLEAR: the picked channel inside the loop's window, or in the pattern that is sounding
+static void rec_clear_chan(int ch)
+{
+    if (ch < 0 || ch > 3) return;
+    rec_snapshot(ch);
+    if (trk.loop_engage && s_lend > s_lstart) {
+        for (uint32_t a = s_lstart; a < s_lend; a++) { int o, r; abs_to_or(a, &o, &r); cell_write(pat_of(o), r, ch, -1, 0); }
+    } else {
+        int o = trk.cur_pos, r = 0;
+        trk_vis_now(&o, &r);
+        const int pat = pat_of(o);
+        for (r = 0; r < 64; r++) cell_write(pat, r, ch, -1, 0);
+    }
+    rec_say("CLEARED");
+}
+// NEW FROM THIS (the samples kept, one empty pattern), ADD PATTERN (an empty one at the end of the song) and
+// DUPLICATE (the sounding one, at the end): a new image is built and the module reopened from it.
+static void rec_restructure(int op)
+{
+    if (!s_img || s_img_hid < 0) { rec_say("CAN'T"); return; }
+    const int len = s_img[950], np = s_img_npat;
+    const long smp_off = IMG_HDR + (long)(np + s_img_hid) * IMG_PAT, smp_sz = s_img_sz - smp_off;
+    if (op != TRK_RQ_NEW && (np >= 100 || len >= 128 || len < 1)) { rec_say("FULL"); return; }
+    const int nnp = op == TRK_RQ_NEW ? 1 : np + 1;
+    const long nsz = IMG_HDR + (long)nnp * IMG_PAT + smp_sz;
+    uint8_t *nb = heap_caps_malloc((size_t)nsz, MALLOC_CAP_SPIRAM);
+    if (!nb) { rec_say("NO MEMORY"); return; }
+    int o = trk.cur_pos, r = 0, go = 0;
+    trk_vis_now(&o, &r);
+    memcpy(nb, s_img, IMG_HDR);
+    if (op == TRK_RQ_NEW) {
+        nb[950] = 1; memset(nb + 952, 0, 128); memset(nb + IMG_HDR, 0, IMG_PAT);
+    } else {
+        memcpy(nb + IMG_HDR, s_img + IMG_HDR, (size_t)np * IMG_PAT);
+        uint8_t *d = nb + IMG_HDR + (long)np * IMG_PAT;
+        const int src = pat_of(o);
+        if (op == TRK_RQ_DUPPAT && src >= 0 && src < np) memcpy(d, s_img + IMG_HDR + (long)src * IMG_PAT, IMG_PAT);
+        else memset(d, 0, IMG_PAT);
+        nb[952 + len] = (uint8_t)np; nb[950] = (uint8_t)(len + 1);
+        go = len;
+    }
+    memcpy(nb + 1080, nnp > 64 ? "M!K!" : "M.K.", 4);
+    memcpy(nb + IMG_HDR + (long)nnp * IMG_PAT, s_img + smp_off, (size_t)smp_sz);
+    const bool was = trk.playing, own = trk.rec_own;
+    module_close();
+    if (!module_open(nb, nsz)) return;                  // (adopts nb, frees the old image)
+    trk.rec_dirty = true;
+    trk.rec_own = op == TRK_RQ_NEW ? false : own;       // a new module is a new file
+    if (go > 0 && go < trk.n_orders) xmp_set_position(s_ctx, go);
+    trk.playing = was;
+    rec_say(op == TRK_RQ_NEW ? "NEW" : op == TRK_RQ_DUPPAT ? "PATTERN COPIED" : "PATTERN ADDED");
+}
+
+// every pass of the render loop: punches, rub-outs, the notes the audio task queued, what the UI asked for
+static void rec_tick(void)
+{
+    static bool was_rec, was_er;
+    if (!trk.rec_ok || !s_img || !s_have_module) {
+        trk.rec = false; trk.rec_pass1 = false; trk.rec_qr = trk.rec_qw; trk.rec_req = TRK_RQ_NONE; was_rec = was_er = false;
+        return;
+    }
+    const int ch = trk.ov_chan;
+    const bool rec = trk.rec && ch >= 0, er = trk.rec_erase && ch >= 0;
+    if (rec && !was_rec) {                               // PUNCH IN: a step to undo, and the first pass replaces
+        rec_snapshot(ch);
+        s_p1_pos = trk.cur_pos; s_p1_row = trk.cur_row; s_p1_rows = 0; s_lw_pat = -1;
+        trk.rec_pass1 = true;
+        rec_clear_cur(ch);
+    }
+    if (!rec) trk.rec_pass1 = false;
+    if (er && !was_er) { if (!rec) rec_snapshot(ch); rec_clear_cur(ch); }
+    was_rec = rec; was_er = er;
+    while (trk.rec_qr != trk.rec_qw) {
+        const struct trk_rq q = trk.rec_q[trk.rec_qr % 16];
+        trk.rec_qr++;
+        int pos, row;
+        if (!rec || !rec_locate(q.r, &pos, &row)) continue;
+        const int pat = pat_of(pos);
+        cell_write(pat, row, ch, q.kind ? -2 : q.key, q.smp);
+        if (!q.kind) { s_lw_pat = pat; s_lw_row = row; s_lw_n = trk.hist_n; }
+    }
+    const int rq = trk.rec_req;
+    if (rq != TRK_RQ_NONE) {
+        trk.rec_req = TRK_RQ_NONE;
+        trk.rec = false; trk.rec_pass1 = false; was_rec = false;
+        if (rq == TRK_RQ_UNDO) rec_undo_swap();
+        else if (rq == TRK_RQ_CLEAR) rec_clear_chan(ch);
+        else rec_restructure(rq);
+    }
+}
+// the renderer has come to a new row
+static void rec_row(int pos, int row)
+{
+    const int ch = trk.ov_chan;
+    if (!trk.rec_ok || !s_img || ch < 0) return;
+    const bool p1 = trk.rec && trk.rec_pass1;
+    if (!p1 && !trk.rec_erase) return;
+    int np = pos, nr = row;
+    rec_next(&np, &nr);
+    // a note played a touch early is written before the renderer gets to its row: leave that one be
+    const bool fresh = s_lw_pat >= 0 && trk.hist_n - s_lw_n <= 2;
+    int pat = pat_of(pos);
+    if (!(fresh && pat == s_lw_pat && row == s_lw_row)) cell_write(pat, row, ch, -1, 0);
+    if (p1) {
+        const uint32_t lim = (trk.loop_engage && s_lend > s_lstart) ? s_lend - s_lstart : trk.total_steps;
+        s_p1_rows++;
+        // the next row is where this take punched in: the first pass is over, from here on notes only add
+        if ((np == s_p1_pos && nr == s_p1_row) || (uint32_t)s_p1_rows >= lim) { trk.rec_pass1 = false; if (!trk.rec_erase) return; }
+    }
+    pat = pat_of(np);
+    if (!(fresh && pat == s_lw_pat && nr == s_lw_row)) cell_write(pat, nr, ch, -1, 0);
+}
+
+void tracker_rec_request(int rq) { if (trk.rec_ok) trk.rec_req = (uint8_t)rq; }
+
+// SAVE (UI task). The first save of a module makes a new file beside it (NAME_01.MOD ...); after that the
+// same file is written again. The original is never written.
+bool tracker_rec_save(void)
+{
+    if (!trk.rec_ok || !s_img || trk.state != TRK_READY || trk.load_req || trk.rec_req) { rec_say("CAN'T SAVE"); return false; }
+    s_img_busy = true;
+    char name[TRK_NAME_LEN], path[96], tmp[96];
+    struct stat stt;
+    bool ok = true;
+    if (trk.rec_own) strlcpy(name, trk.file, sizeof(name));
+    else {
+        char stem[TRK_NAME_LEN];
+        strlcpy(stem, trk.file, sizeof(stem));
+        char *dot = strrchr(stem, '.');
+        if (dot) *dot = 0;
+        int L = (int)strlen(stem);
+        if (L > 3 && stem[L - 3] == '_' && stem[L - 2] >= '0' && stem[L - 2] <= '9' && stem[L - 1] >= '0' && stem[L - 1] <= '9') stem[L - 3] = 0;
+        if (!stem[0]) strlcpy(stem, "NEW", sizeof(stem));
+        stem[24] = 0;
+        ok = false;
+        for (int k = 1; k < 100 && !ok; k++) {
+            char nm[64];
+            snprintf(nm, sizeof(nm), "%.24s_%02d.MOD", stem, k);
+            strlcpy(name, nm, sizeof(name));
+            snprintf(path, sizeof(path), TRK_DIR_VFS "/%s", name);
+            sd_lock_take();
+            ok = stat(path, &stt) != 0;
+            sd_lock_give();
+        }
+    }
+    snprintf(path, sizeof(path), TRK_DIR_VFS "/%s", name);
+    snprintf(tmp, sizeof(tmp), TRK_DIR_VFS "/RECSAVE.TMP");
+    long stage_n = 4096;
+    uint8_t *stage = NULL;
+    for (; ok && stage_n >= 512 && !(stage = heap_caps_malloc(stage_n, MALLOC_CAP_DMA)); stage_n /= 2) ;
+    FILE *f = NULL;
+    if (ok && stage) { sd_lock_take(); f = fopen(tmp, "wb"); sd_lock_give(); }
+    if (!f) ok = false;
+    for (long off = 0, k = 0; ok && off < s_img_sz; k++) {
+        long n = s_img_sz - off;
+        if (n > stage_n) n = stage_n;
+        memcpy(stage, s_img + off, (size_t)n);          // (the card's driver cannot read from PSRAM)
+        sd_lock_take();
+        ok = fwrite(stage, 1, (size_t)n, f) == (size_t)n;
+        sd_lock_give();
+        off += n;
+        if ((k & 7) == 7) vTaskDelay(1);
+    }
+    if (f) { sd_lock_take(); if (fclose(f) != 0) ok = false; sd_lock_give(); }
+    if (stage) heap_caps_free(stage);
+    if (ok) {
+        sd_lock_take();
+        remove(path);
+        ok = rename(tmp, path) == 0;
+        sd_lock_give();
+    }
+    if (ok) {
+        strlcpy(trk.file, name, sizeof(trk.file));
+        strlcpy(s_cur_file, name, sizeof(s_cur_file));
+        trk.rec_own = true; trk.rec_dirty = false;
+        machine_state_dirty();                          // the module to come back to is the new file
+        rec_say("SAVED");
+    } else rec_say("SAVE FAILED");
+    s_img_busy = false;
+    return ok;
+}
+
 static void render_task(void *pv)
 {
     s_ctx = xmp_create_context();
@@ -443,6 +839,7 @@ static void render_task(void *pv)
 
     while (s_rd.run) {
         if (trk.load_req) { trk.load_req = false; do_load(); continue; }
+        rec_tick();
 
         // a scrub (encoder) request exits loop mode; the reposition itself is
         // applied on a row boundary in the play path below so it doesn't click
@@ -485,6 +882,7 @@ static void render_task(void *pv)
                 trk.loop_engage = true;
             } else {
                 trk.loop_engage = false;
+                trk.rec = false;                    // (Arlo 12-25: "punch out when the loop is released")
                 if (!trk.loop_freeze) {
                     // keeps-running: jump to where linear playback would be now
                     int elapsed_ms = (int)((int64_t)(trk.wpos - loop_anchor_w) * 1000 / TRK_RATE);
@@ -529,6 +927,7 @@ static void render_task(void *pv)
                     trk.tf_cur += 0.05f * (1.0f / trk.speed_mult - trk.tf_cur);
                 }
                 xmp_set_tempo_factor(s_ctx, trk.tf_cur);
+                ov_mute();                          // (the loop never called it: a looped channel was not muted under the voice)
                 xmp_play_frame(s_ctx);
                 xmp_get_frame_info(s_ctx, &fi);
                 ring_write((const int16_t *)fi.buffer, fi.buffer_size / 4);
@@ -593,6 +992,7 @@ static void render_task(void *pv)
                 if (len < 1) len = 1;                              // (the old clamp pulled the start back)
                 uint32_t lend = lstart + (uint32_t)len;
                 if (lend > total) lend = total;
+                s_lstart = lstart; s_lend = lend;   // (the recorder's view of the window)
                 int lo, lr;
                 abs_to_or(lstart, &lo, &lr);
                 trk.loop_start_ord = lo;
@@ -727,12 +1127,14 @@ static void render_task(void *pv)
                 last_norm_row = fi.row;
             }
 
-            if (trk.hist && (fi.pos != trk.cur_pos || fi.row != trk.cur_row || trk.hist_n == 0)) {      // a new row: log where it starts
+            const bool newrow = fi.pos != trk.cur_pos || fi.row != trk.cur_row;
+            if (trk.hist && (newrow || trk.hist_n == 0)) {      // a new row: log where it starts
                 const uint32_t n = trk.hist_n;
                 trk.hist[n % TRK_HIST].w = trk.wpos; trk.hist[n % TRK_HIST].pos = (uint16_t)fi.pos; trk.hist[n % TRK_HIST].row = (uint16_t)fi.row;
                 trk.hist_n = n + 1;
             }
             trk.cur_pos = fi.pos; trk.cur_pat = fi.pattern; trk.cur_row = fi.row;
+            if (newrow) rec_row(fi.pos, fi.row);
             trk.time_ms = fi.time; trk.total_ms = fi.total_time; trk.cur_bpm = fi.bpm;
             trk.ph_row = fi.row; trk.ph_frame = fi.frame; trk.ph_speed = fi.speed;
             ov_publish(&fi);
@@ -750,6 +1152,7 @@ static void render_task(void *pv)
 
     trk.ov_ok = false; s_mod = NULL; vTaskDelay(2);
     if (s_have_module) { xmp_end_player(s_ctx); xmp_release_module(s_ctx); }
+    rec_drop();
     xmp_free_context(s_ctx);
     worker_exit(&s_rd);
 }
@@ -880,6 +1283,25 @@ static void tracker_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE
     if (oc >= 0) e1 = TG_NONE;                       // PLAY OVER: TR1 is the trigger (the encoder press plays / stops)
     if (e1 == TG_REL_SHORT) trk.playing = !trk.playing;
     else if (e1 == TG_REL_LONG) trk.restart_req = true;
+    // RECORDING: with a channel picked on a module that can be edited, TR2 is the punch (a tap) and the rub-out
+    // (held). The loop is set before the channel is picked (K5 fully left gives TR2 back to it).
+    {
+        static int rec_ch = -1;
+        static bool er_press;                           // this press rubbed out: letting go is not a punch
+        const bool rk = oc >= 0 && trk.rec_ok && trk.state == TRK_READY;
+        if (rk) {
+            const bool er = tg2.held > 11025 && trk.playing;        // a quarter of a second
+            if (er) er_press = true;
+            if (e2 == TG_REL_SHORT && !er_press) {
+                if (trk.rec) trk.rec = false;
+                else if (trk.playing) { trk.rec = true; rec_ch = oc; }
+            }
+            if (e2 == TG_REL_SHORT || e2 == TG_REL_LONG) er_press = false;
+            trk.rec_erase = er;
+            e2 = TG_NONE;
+        } else { trk.rec_erase = false; er_press = false; }
+        if (trk.rec && (!rk || !trk.playing || oc != rec_ch)) trk.rec = false;
+    }
     if (e2 == TG_PRESS || e2 == TG_REL_LONG) trk.loop_toggle_req = true;
     trk.tr_held = (uint8_t)((tg1.held > 6600 && oc < 0 ? 1 : 0) | (tg2.held > 6600 ? 2 : 0));
 
@@ -1088,19 +1510,43 @@ static void tracker_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHINE
     {   // THE PLAY-OVER VOICE. Mono, linear interpolation, the sample's own forward loop. A sample with a loop
         // sounds while the gate is held; one without plays out (a trigger pulse must not cut a drum short).
         static struct { struct trk_ovs s; bool on, rel; uint32_t ip; float fr, env; } ov;
+        // a take with no sample picked keeps the sample and the note the channel had at the punch: the notes it
+        // records play back on that channel, and "the channel's last note" must not chase them
+        static struct trk_ovs latch; static bool was_rec;
+        const bool recn = trk.rec;
+        if (recn && !was_rec) latch = trk.ov_slot[trk.ov_cur];
+        was_rec = recn;
         const bool gate = !(io->trig_level & 1);
+        bool trig = false;
         if (!trk.ov_ok || trk.ov_chan < 0) ov.on = false;          // the module is going away, or K5 let go
         else if (io->trig_rising & 1) {
-            ov.s = trk.ov_slot[trk.ov_cur];
+            ov.s = (recn && !trk.rec_smp) ? latch : trk.ov_slot[trk.ov_cur];
             ov.on = true; ov.rel = false; ov.ip = 0; ov.fr = 0.0f; ov.env = 0.0f;
+            trig = true;
         }
         if (ov.on) {
             int semis = (s_cvm[0] - 877 + 24) / 49;                // CV1, 1 V/oct above the jack's idle (Synth's scale)
             if (semis < 0) semis = 0;
             if (semis > 60) semis = 60;
+            if (recn) {                                            // in a take: a MOD's three octaves, folded, so what sounds is what is written
+                int key = (int)ov.s.key + semis;
+                while (key > 83) key -= 12;
+                while (key < 48) key += 12;
+                semis = key - (int)ov.s.key;
+                if (trig && recn) {
+                    const uint32_t w = trk.rec_qw;
+                    if (w - trk.rec_qr < 16) { trk.rec_q[w % 16] = (struct trk_rq){ trk.rpos, (uint8_t)key, ov.s.smp, 0 }; trk.rec_qw = w + 1; }
+                }
+            }
             float step = ov.s.step0 * powf(2.0f, (float)semis / 12.0f);
             if (step > 16.0f) step = 16.0f;
-            if (ov.s.loop && !gate) ov.rel = true;
+            if (ov.s.loop && !gate && !ov.rel) {
+                ov.rel = true;
+                if (recn) {                                        // a looped sample let go: the pattern needs to hear that too
+                    const uint32_t w = trk.rec_qw;
+                    if (w - trk.rec_qr < 16) { trk.rec_q[w % 16] = (struct trk_rq){ trk.rpos, 0, 0, 1 }; trk.rec_qw = w + 1; }
+                }
+            }
             const float g = ov.s.vol * 0.3f;
             for (int fno = 0; fno < frames && ov.on; fno++) {
                 const uint32_t i0 = ov.ip;
@@ -1187,6 +1633,14 @@ static void tracker_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "amiga"))) trk.amiga = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "show_text"))) trk.show_text = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "loop_freeze"))) trk.loop_freeze = cJSON_IsTrue(j);
+    // the recorder's screen items, for the web page and the bench (not saved): the sample, and one action
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "rsmp")) && cJSON_IsNumber(j)) trk.rec_smp = (uint8_t)(j->valueint < 0 ? 0 : j->valueint > 31 ? 31 : j->valueint);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "rcmd")) && cJSON_IsString(j)) {
+        static const char *const k_cmd[] = { "", "undo", "clear", "new", "addpat", "duppat" };
+        if (!strcmp(j->valuestring, "save")) tracker_rec_save();
+        else if (!strcmp(j->valuestring, "revert")) { if (trk.file[0]) tracker_request_load(trk.file); }
+        else for (int k = 1; k < 6; k++) if (!strcmp(j->valuestring, k_cmd[k])) tracker_rec_request(k);
+    }
     // "clk_src" / "ppb" (pre-core-clock presets) are ignored: the clock is a
     // module-wide setting now and a preset must not silently repoint it
     // file restore happens in start() (needs the render task up) — stash it

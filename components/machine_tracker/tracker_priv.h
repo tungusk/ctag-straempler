@@ -182,7 +182,31 @@ typedef struct {
     volatile bool ov_sound;        // the voice is sounding (audio task writes; the renderer mutes on it)
     volatile bool ov_ok;           // ov_slot[ov_cur] is playable (renderer writes; false = the voice must stop)
     volatile int  ov_cur;
-    struct trk_ovs { const uint8_t *d; int len, lps, lpe; bool b16, loop; float step0, vol; } ov_slot[2];
+    struct trk_ovs { const uint8_t *d; int len, lps, lpe; bool b16, loop; float step0, vol; uint8_t key, smp; } ov_slot[2];
+                                   // (key: the note step0 plays, libxmp's key number; smp: the sample's number, from 1)
+
+    // RECORDING INTO A MOD (plans/tracker-recording-20261225.md; Arlo 12-25: "lets try to build this thing").
+    // Play over with the notes kept. Only a 4-channel MOD can be edited: its FILE IMAGE stays in PSRAM, a note
+    // is four bytes patched in that image plus the same cell in libxmp's copy, and Save writes the image out,
+    // so everything that was not touched goes back to the card bit for bit. TR2 (while a channel is picked):
+    // a tap punches in / out, a hold rubs the channel out as the playhead passes. The first pass of a take
+    // replaces what the channel held, later passes add. Notes snap to the row. The AUDIO task owns rec and
+    // rec_erase and queues the notes; the RENDER task is the only one that edits (it owns libxmp).
+    volatile bool rec_ok;          // the loaded module can be edited
+    volatile bool rec;             // punched in
+    volatile bool rec_erase;       // TR2 held: rubbing out
+    volatile bool rec_pass1;       // the first pass of this take: replacing (renderer)
+    volatile bool rec_dirty;       // edits that are not on the card yet
+    volatile bool rec_undo;        // there is a step to take back (or to bring forward again)
+    volatile bool rec_own;         // the loaded file is one the recorder made: Save writes it. Else Save makes a new file
+    volatile uint8_t rec_req;      // UI -> renderer, TRK_RQ_*
+    volatile uint8_t rec_smp;      // the sample to play and record: 0 = the channel's own (and its note), 1..31 = that one, 0 V = C-1
+    volatile uint8_t rec_ov_smp;   // the sample the voice holds now (from 1; 0 = none)
+    volatile uint32_t rec_smp_mask;// samples that hold sound (bit n = sample n + 1)
+    char rec_msg[16];              // the last thing the recorder said (the screen shows it for a moment)
+    volatile uint32_t rec_msg_n;   // ...counted up each time
+    struct trk_rq { uint32_t r; uint8_t key, smp, kind; } rec_q[16];      // notes played (kind 0) and let go (1), by cursor frame
+    volatile uint32_t rec_qw, rec_qr;
 
     float out_gain;                // declick ramp (0..1)
     volatile uint32_t dbg_stk, dbg_lw;  // render task: stack granted, least stack ever left free (bytes)
@@ -201,3 +225,6 @@ int  tracker_list_modules(char (**out)[TRK_NAME_LEN]);   // browser list
 void tracker_request_load(const char *name);
 void tracker_toggle_play(void);
 bool trk_vis_now(int *order, int *row);       // the row that is SOUNDING (false: nothing logged yet)
+enum { TRK_RQ_NONE = 0, TRK_RQ_UNDO, TRK_RQ_CLEAR, TRK_RQ_NEW, TRK_RQ_ADDPAT, TRK_RQ_DUPPAT };
+void tracker_rec_request(int rq);             // UI task: ask the renderer for one of the above
+bool tracker_rec_save(void);                  // UI task: write the image to the card (a new file the first time)

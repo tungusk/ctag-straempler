@@ -195,15 +195,23 @@ static void draw_scroll(bool force){
     // the channel K5 picked to play over: its whole column on a faint blue (Arlo 12-22: "a faint blue bg on the
     // track instead of the single underline")
     const int oc = trk.ov_chan < nch ? trk.ov_chan : -1;
+    // ...and on RED while it is being recorded (a take, or TR2 held to rub it out): red is recording, only that
+    const bool recc = oc >= 0 && (trk.rec || trk.rec_erase);
     {
         static int s_ovm = -3;
-        if (oc != s_ovm){ s_ovm = oc; force = true; }
+        const int k = oc | (recc ? 256 : 0);
+        if (k != s_ovm){ s_ovm = k; force = true; }
     }
     // THE LINES MOVE AT MOST EVERY THIRD TICK (about eight times a second). A fast IT module steps sixteen rows a
     // second; repainting fifteen busy lines for each cost 12 ms of every 50 on the unit, for a blur nobody reads.
     if (s_vis_wait) s_vis_wait--;
-    if (!force && (st == s_vis_step || s_vis_wait)) return;
-    s_vis_step = st; s_vis_wait = 2;
+    static bool s_was_edit;                               // an editable module's cells change under the scroll: look every time
+    const bool edit = trk.rec_ok && oc >= 0;
+    if (!force && !edit && !s_was_edit && (st == s_vis_step || s_vis_wait)) return;
+    if (!force && (edit || s_was_edit) && st != s_vis_step && s_vis_wait) return;
+    s_was_edit = edit;
+    if (st != s_vis_step) s_vis_wait = 2;
+    s_vis_step = st;
     // the loop's window, in steps
     int la = -1, ll = 0;
     if (trk.loop_engage && trk.loop_len > 0 && trk.loop_start_ord >= 0 && trk.loop_start_ord < trk.n_orders){
@@ -237,7 +245,8 @@ static void draw_scroll(bool force){
         // (the whole row height: a note name's box is a pixel taller than the cell and left its colour in the gap)
         TFT_fillRect(VIS_X, y, VIS_W, rh, (color_t){0, 0, 0});
         if (mid || lp) TFT_fillRect(VIS_X, y, VIS_W, lp && !text ? rh : rh - 1, band);
-        const color_t pick = { (uint8_t)(band.r + 6), (uint8_t)(band.g + 14), (uint8_t)(band.b + 40) };
+        const color_t pick = recc ? (color_t){ (uint8_t)(band.r + 70), (uint8_t)(band.g / 2), (uint8_t)(band.b / 2) }
+                                  : (color_t){ (uint8_t)(band.r + 6), (uint8_t)(band.g + 14), (uint8_t)(band.b + 40) };
         if (oc >= 0) TFT_fillRect(VIS_X + oc * cw, y, w, rh, pick);       // (the full row height: one unbroken column)
         if (!c) continue;
         // THE OLD TRACKER LOOK (Arlo 12-21: "they dont need to be on a colored background to represent a note. i
@@ -277,15 +286,22 @@ static void draw_scroll(bool force){
 }
 
 static void draw_title(void){
-    if (strcmp(trk.title, s_title) == 0) return;
+    static int8_t s_dirty = -1;
+    const int8_t dirty = trk.rec_dirty ? 1 : 0;
+    if (strcmp(trk.title, s_title) == 0 && dirty == s_dirty) return;
+    s_dirty = dirty;
     strlcpy(s_title, trk.title, sizeof(s_title));
     Font f = cfont;
     TFT_setFont(DEJAVU24_FONT, NULL);
     int bh = TFT_getfontheight();
     _bg = TFT_BLACK; CLEAR_RECT(0, TITLE_Y, _width, bh + 4);
     _fg = TFT_WHITE;
-    char nm[24]; snprintf(nm, sizeof(nm), "%.22s", trk.title[0] ? trk.title : "(untitled)");
+    char nm[24]; snprintf(nm, sizeof(nm), "%.20s", trk.title[0] ? trk.title : "(untitled)");
     TFT_print(nm, 8, TITLE_Y);
+    if (dirty) {                                          // edits that are not on the card yet: a dot after the name
+        const int dx = 8 + TFT_getStringWidth(nm) + 8;
+        if (dx < _width - 12) TFT_fillRect(dx, TITLE_Y + bh / 2 - 3, 7, 7, BTNLINE_WAIT);
+    }
     cfont = f;
 }
 
@@ -301,17 +317,70 @@ static void nudge_note(int dir){
     s_nudge_tick = tk;
 }
 
+// ---- THE RECORDER'S ITEMS (Arlo 12-25: undo as "a screen item", on the encoder; the list PLAY / UNDO / CLEAR /
+// SMP / SAVE: "yes that list is good"). They stand in the header, in place of the module's type, while a channel
+// is picked on a module that can be edited. The turn walks them and stops at the ends, the press does the one
+// that is selected. On SMP the press grabs the turn, which then steps through the samples that hold sound (and
+// "the channel's own", shown dim); press again lets go.
+enum { IT_PLAY = 0, IT_UNDO, IT_CLEAR, IT_SMP, IT_SAVE, IT_N };
+static int  s_item = IT_PLAY, s_item_key = -1;
+static bool s_item_grab, s_saving;
+static bool items_on(void){ return trk.rec_ok && trk.ov_chan >= 0 && trk.state == TRK_READY; }
+static void draw_items(bool force){
+    static bool s_on;
+    const bool on = items_on();
+    if (on != s_on){ s_on = on; force = true; if (!on){ s_item = IT_PLAY; s_item_grab = false; s_type[0] = 1; s_type[1] = 0; } }
+    if (!on) return;
+    const int smp = trk.rec_smp ? trk.rec_smp : trk.rec_ov_smp;
+    const int key = s_item | (s_item_grab ? 8 : 0) | (trk.playing ? 16 : 0) | (trk.rec_undo ? 32 : 0) | (trk.rec_dirty ? 64 : 0)
+                  | (s_saving ? 128 : 0) | (trk.rec_smp ? 256 : 0) | (smp << 9);
+    if (!force && key == s_item_key) return;
+    s_item_key = key;
+    Font f = cfont;
+    TFT_setFont(DEF_SMALL_FONT, NULL);
+    static const uint8_t k_w[IT_N] = { 40, 40, 46, 56, 46 };
+    char sm[10]; snprintf(sm, sizeof(sm), "SMP %02X", smp & 63);
+    const char *t[IT_N] = { trk.playing ? "STOP" : "PLAY", "UNDO", "CLEAR", sm, s_saving ? "SAVING" : "SAVE" };
+    const bool lit[IT_N] = { true, trk.rec_undo, true, trk.rec_smp != 0, trk.rec_dirty };
+    const int h = TFT_getfontheight() + 4;
+    int x = _width - 8;
+    for (int k = 0; k < IT_N; k++) x -= k_w[k];
+    for (int k = 0; k < IT_N; k++){
+        const bool sel = k == s_item;
+        const color_t box = sel && s_item_grab ? (color_t){70, 215, 115} : (color_t){235, 235, 235};
+        TFT_fillRect(x, HDR_Y - 1, k_w[k] - 1, h, sel ? box : (color_t){0, 0, 0});
+        _bg = sel ? box : TFT_BLACK;
+        _fg = sel ? TFT_BLACK : !lit[k] ? (color_t){96, 102, 120} : k == IT_PLAY && trk.playing ? BTNLINE_STOP : TFT_WHITE;
+        TFT_print((char *)t[k], x + (k_w[k] - 1 - TFT_getStringWidth((char *)t[k])) / 2, HDR_Y + 1);
+        x += k_w[k];
+    }
+    _bg = TFT_BLACK; _fg = TFT_WHITE;
+    cfont = f;
+}
+// the SMP item's turn: "the channel's own" (0), then each sample that holds sound
+static void item_smp_step(int dir){
+    int v = trk.rec_smp;
+    for (int k = 0; k < 32; k++){
+        v = (v + (dir > 0 ? 1 : 31)) % 32;
+        if (v == 0 || (trk.rec_smp_mask >> (v - 1)) & 1) break;
+    }
+    trk.rec_smp = (uint8_t)v;
+}
+
 // header right: the module's type and channel count. Status line: where in the song, and the tempo (the
 // EXTERNAL one, tagged EXT, while the module follows a locked clock). Transport and loop are the button line's.
 static void draw_info(void){
     TFT_setFont(DEFAULT_FONT, NULL);
     int fh = TFT_getfontheight();
     char ty[48], st[48];
+    static uint32_t s_msg_n, s_msg_tick;
+    if (trk.rec_msg_n != s_msg_n) { s_msg_n = trk.rec_msg_n; s_msg_tick = xTaskGetTickCount(); }
     if (trk.state == TRK_FAIL){
         ty[0] = 0;
         snprintf(st, sizeof(st), "FAIL: %.36s", trk.fail_why);
     } else {
         snprintf(ty, sizeof(ty), "%.19s  %d ch", trk.fmt[0] ? trk.fmt : "(no module)", trk.channels);
+        if (items_on()) ty[0] = 0;                        // the recorder's items stand there
         char bs[16];
         if (trk.sync && clock_core()->clk.locked && clock_core()->clk.bpm > 0)
             snprintf(bs, sizeof(bs), "%d bpm EXT", (int)(clock_core()->clk.bpm / TRK_PPB_EFF() + 0.5f));
@@ -319,7 +388,9 @@ static void draw_info(void){
             snprintf(bs, sizeof(bs), "%d bpm", trk.mod_bpm);
         int o = trk.cur_pos, r = trk.cur_row;
         trk_vis_now(&o, &r);
-        if (s_nudge_val != 0 && xTaskGetTickCount() - s_nudge_tick < pdMS_TO_TICKS(800))
+        if (s_msg_n && trk.rec_msg[0] && xTaskGetTickCount() - s_msg_tick < pdMS_TO_TICKS(1800))
+            snprintf(st, sizeof(st), "%.15s   pat %02d/%02d   %s", trk.rec_msg, o, trk.num_pat, bs);
+        else if (s_nudge_val != 0 && xTaskGetTickCount() - s_nudge_tick < pdMS_TO_TICKS(800))
             snprintf(st, sizeof(st), "NUDGE %+d   pat %02d/%02d   %s", s_nudge_val, o, trk.num_pat, bs);
         else if (trk.loop_engage)
             snprintf(st, sizeof(st), "pat %02d/%02d   loop @ %02d:%02d   %s", o, trk.num_pat, trk.loop_start_ord, trk.loop_start_row, bs);
@@ -328,7 +399,8 @@ static void draw_info(void){
     }
     if (strcmp(ty, s_type) != 0){
         strcpy(s_type, ty);
-        _bg = TFT_BLACK; CLEAR_RECT(90, HDR_Y, _width - 90, fh + 2);
+        _bg = TFT_BLACK; CLEAR_RECT(70, HDR_Y - 1, _width - 70, fh + 3);
+        s_item_key = -1;                                  // (the items share the place)
         _fg = (color_t){120, 200, 255};
         if (ty[0]) TFT_print(ty, _width - 8 - TFT_getStringWidth(ty), HDR_Y);
     }
@@ -454,6 +526,8 @@ static void btn_line(bool force){
     char len[8];
     if (trk.retrig_div > 0) snprintf(len, sizeof(len), "1/%d", trk.retrig_div); else snprintf(len, sizeof(len), "%d", trk.loop_len);
     if (trk.state != TRK_READY)        { snprintf(b, sizeof(b), "-"); }
+    else if (items_on() && trk.rec_erase) { snprintf(b, sizeof(b), "ERASE"); cb = BTNLINE_REC; badge = true; }
+    else if (items_on())               { snprintf(b, sizeof(b), "REC"); if (trk.rec) { cb = BTNLINE_REC; badge = true; } }
     else if (trk.loop_engage && (held & 2)) { snprintf(b, sizeof(b), "let go: OUT"); cb = BTNLINE_WAIT; }
     else if (trk.loop_engage)          { snprintf(b, sizeof(b), "%s %s", trk.retrig_div > 0 ? "RETRIG" : "LOOP", len); badge = true; cb = BTNLINE_WAIT; }
     else                               { snprintf(b, sizeof(b), "LOOP %s", len); }
@@ -478,6 +552,7 @@ static void live_full_redraw(void){
     s_skip_clear = true;                 // the screen is already black
     s_title[0] = 0; draw_title();
     s_type[0] = 0; s_stat[0] = 0; draw_info();
+    draw_items(true);
     draw_map(true);
     s_mid_mode = -1; s_vis_step = -2; draw_mid(true);
     kstrip_reset(&s_ks); draw_knobs();
@@ -495,6 +570,7 @@ static int tracker_live_handler(int it_id, int event, void *ev_data){
             if (event == EV_TIMER_REPEATING_FAST) ui_fast_tick_request(40);      // the scroll and the meters animate
             draw_title();
             draw_info();
+            draw_items(false);
             draw_map(false);
             draw_mid(false);
             draw_knobs();
@@ -517,6 +593,21 @@ static int tracker_live_handler(int it_id, int event, void *ev_data){
             }
             break;
         case EV_SHORT_PRESS:
+            if (items_on()){                              // the recorder's items: the press does the selected one
+                switch (s_item){
+                    case IT_UNDO:  tracker_rec_request(TRK_RQ_UNDO); break;
+                    case IT_CLEAR: tracker_rec_request(TRK_RQ_CLEAR); break;
+                    case IT_SMP:   s_item_grab = !s_item_grab; break;
+                    case IT_SAVE:
+                        s_saving = true; draw_items(true);           // (the write takes a second or two: say so first)
+                        tracker_rec_save();
+                        s_saving = false;
+                        break;
+                    default: trk.playing = !trk.playing; break;
+                }
+                draw_items(false);
+                break;
+            }
             // playing over a channel, TR1 is the trigger and the press is play / stop (modules load from Setup)
             if (trk.ov_chan >= 0 && trk.state == TRK_READY) { trk.playing = !trk.playing; break; }
             refresh_mods(); s_load_ret = M_TRACKER_LIVE;
@@ -526,6 +617,12 @@ static int tracker_live_handler(int it_id, int event, void *ev_data){
         // otherwise the existing pattern scrub. Loop mode keeps its behaviour
         // (CV6 covers position there; a nudge would be undone at re-seat).
         case EV_FWD:
+            if (items_on()){
+                if (s_item_grab && s_item == IT_SMP) item_smp_step(+1);
+                else if (s_item < IT_N - 1) s_item++;
+                draw_items(false);
+                break;
+            }
             if (trk.sync && clock_core()->clk.locked && !trk.loop_engage && trk.playing){
                 trk.nudge_req++;
                 nudge_note(+1);
@@ -536,6 +633,12 @@ static int tracker_live_handler(int it_id, int event, void *ev_data){
             }
             break;
         case EV_BWD:
+            if (items_on()){
+                if (s_item_grab && s_item == IT_SMP) item_smp_step(-1);
+                else if (s_item > 0) s_item--;
+                draw_items(false);
+                break;
+            }
             if (trk.sync && clock_core()->clk.locked && !trk.loop_engage && trk.playing){
                 trk.nudge_req--;
                 nudge_note(-1);
@@ -567,6 +670,11 @@ static const setup_item_t trk_setup_items[] = {
     {"Resonance",   ST_RANGE},    // the filter's (K8); was a knob
     {"Speed",       ST_TOGGLE},   // half / x1 / double (K5 picks the play-over channel; Arlo 12-25: "can be a menu item")
     {"CV Matrix",   ST_ACTION},   // -> M_TRACKER_MATRIX
+    // the recorder's (a MOD only): a new module from this one's samples, a pattern more, back to the card's copy
+    {"New From This", ST_ACTION},
+    {"Add Pattern",   ST_ACTION},
+    {"Copy Pattern",  ST_ACTION},
+    {"Revert",        ST_ACTION},
 };
 
 static void trk_setup_render(int i, char *v, size_t n){
@@ -584,6 +692,9 @@ static void trk_setup_render(int i, char *v, size_t n){
             if (cvmtx_src(&trk.mtx, TRKM_SPEED) >= 0) snprintf(v, n, "CV%d", cvmtx_src(&trk.mtx, TRKM_SPEED) + 1);
             else snprintf(v, n, "%s", trk.speed_cv < 1024 ? "half" : trk.speed_cv > 3072 ? "double" : "x1");
             break;
+        case 11: snprintf(v, n, "%s", trk.rec_ok ? "samples kept" : "MOD only"); break;
+        case 12: case 13: snprintf(v, n, "%s", trk.rec_ok ? "at the end" : "MOD only"); break;
+        case 14: snprintf(v, n, "%s", !trk.rec_ok ? "MOD only" : trk.rec_dirty ? "drop edits" : "no edits"); break;
     }
 }
 
@@ -624,11 +735,18 @@ static int tracker_matrix_handler(int it_id, int event, void *ev_data)
 static int trk_setup_action(int i){
     if (i == 10) return M_TRACKER_MATRIX;   // the assignable CV matrix
     if (i == 0){ refresh_mods(); s_load_ret = M_TRACKER_SETUP; return M_TRACKER_LOAD; }
+    if (i >= 11 && i <= 14 && trk.rec_ok){
+        if (i == 11) tracker_rec_request(TRK_RQ_NEW);
+        else if (i == 12) tracker_rec_request(TRK_RQ_ADDPAT);
+        else if (i == 13) tracker_rec_request(TRK_RQ_DUPPAT);
+        else if (trk.rec_dirty && trk.file[0]) tracker_request_load(trk.file);
+        return M_TRACKER_LIVE;
+    }
     return 0;
 }
 
 static setup_menu_t trk_setup = {
-    .items = trk_setup_items, .n = 11, .title = "Tracker Setup",
+    .items = trk_setup_items, .n = 15, .title = "Tracker Setup",
     .aff_label = "Machine", .aff_target = M_MORE, .live_target = M_TRACKER_LIVE,
     .render = trk_setup_render, .adjust = trk_setup_adj, .action = trk_setup_action,
 };
@@ -639,6 +757,7 @@ static int tracker_setup_handler(int it_id, int event, void *ev_data){
 }
 
 // ---- Load browser -----------------------------------------------------------
+static bool s_load_ask;         // the loaded module has edits that are not saved: the first press only says so
 static void load_redraw(void){
     TFT_resetclipwin();
     TFT_fillScreen(TFT_BLACK);
@@ -670,17 +789,21 @@ static void load_redraw(void){
     }
     _fg = (color_t){90, 90, 90};
     TFT_setFont(DEF_SMALL_FONT, NULL);
-    char *hint = "turn:browse  press:load  hold:cancel";
+    char *hint = s_load_ask ? "UNSAVED EDITS   press again: load anyway" : "turn:browse  press:load  hold:cancel";
+    if (s_load_ask) _fg = BTNLINE_WAIT;
     TFT_print(hint, _width / 2 - TFT_getStringWidth(hint) / 2, _height - TFT_getfontheight() - 1);
     TFT_setFont(DEFAULT_FONT, NULL);
 }
 
 static int tracker_load_handler(int it_id, int event, void *ev_data){
     switch(event){
-        case EV_ENTERED_MENU: load_redraw(); break;
-        case EV_FWD: if (s_n_mods){ s_mod_idx = (s_mod_idx + 1) % s_n_mods; load_redraw(); } break;
-        case EV_BWD: if (s_n_mods){ s_mod_idx = (s_mod_idx + s_n_mods - 1) % s_n_mods; load_redraw(); } break;
+        case EV_ENTERED_MENU: s_load_ask = false; load_redraw(); break;
+        case EV_FWD: if (s_n_mods){ s_load_ask = false; s_mod_idx = (s_mod_idx + 1) % s_n_mods; load_redraw(); } break;
+        case EV_BWD: if (s_n_mods){ s_load_ask = false; s_mod_idx = (s_mod_idx + s_n_mods - 1) % s_n_mods; load_redraw(); } break;
         case EV_SHORT_PRESS:
+            if (trk.rec_dirty && !s_load_ask && s_n_mods && strcmp(s_mods[s_mod_idx], trk.file) != 0){
+                s_load_ask = true; load_redraw(); break;
+            }
             // pressing the already-loaded track just exits (no reload); a
             // different track loads. Either way we leave the browser.
             if (s_n_mods && strcmp(s_mods[s_mod_idx], trk.file) != 0)

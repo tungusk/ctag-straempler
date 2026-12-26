@@ -3,6 +3,69 @@
 A draft to talk through. Nothing here is built. The parts marked "Arlo" are what you have already said; the
 rest is my proposal, and the open questions are collected at the end.
 
+## Status, 2026-12-26: first build is on the unit
+
+Arlo answered the remaining questions on 12-25 ("lets try to build this thing") and the recorder was built
+that night. What is decided and what was built differ from the draft below in a few places; where they do,
+this section wins.
+
+**Decided**
+
+- TR2 is the punch while a channel is picked: yes.
+- Replace on the first pass, add after. No separate overdub mode for now.
+- Timing: always snap to the row. (The note-delay idea in the draft is dropped.)
+- CV2: unused. (It had no job on the Tracker before either; it can be given one in the CV matrix.)
+- Shared patterns: accepted, "it is a tracker". Later option he named: map the take to new patterns and put
+  them in the list.
+- From zero: "new from this module". Tempo of a new module: 125, speed 6.
+- 8 channels later: one 8-channel MOD file.
+- Releasing the loop punches out; hold TR2 to erase; undo is a screen item; one step of undo is enough; the
+  item list PLAY / UNDO / CLEAR / SMP / SAVE is good.
+
+**Built** (firmware `components/machine_tracker`, bench `tracker_rec_test` in hostsim)
+
+- Only a plain 4-channel MOD can be edited. Its file is kept in memory as it is on the card; a note is four
+  bytes changed in that copy (and the same cell in the player's copy), and Save writes the copy out. So
+  nothing that was not touched can change. There is no separate MOD writer.
+- K5 picks the channel. TR1 plays, CV1 is the pitch. TR2 tap = punch in / out (only while playing), TR2 held
+  a quarter of a second = erase while held, whether punched in or not. Stopping, or moving K5, punches out.
+- The first pass clears the channel as it goes (and the channel is silent for that pass); from the row where
+  you punched in, later passes only add. A note on a row that has one replaces it.
+- A looped sample that is let go writes "volume 0" on that row, if the row holds no note.
+- In a take, the pitch is folded by octaves into the MOD's three octaves (C-1 to B-3), so what sounds is
+  what is written. Outside a take play over ranges freely, as before.
+- SMP: with none picked it is the channel's own sample and note, held as they were at the punch. With one
+  picked, 0 V is C-1 and 1 V is C-2. A channel that has played nothing takes the first sample with sound.
+- Undo: one step, the same press again redoes. A step is a take, an erase hold outside a take, or Clear.
+  New / Add pattern / Copy pattern drop the undo.
+- Clear: the picked channel inside the loop, or in the sounding pattern with no loop.
+- Save: `NAME_01.MOD` (next free number) the first time, that file again afterwards. Written to a temporary
+  file first. "New from this" always makes a new file on its next save.
+- Setup rows: New From This, Add Pattern, Copy Pattern (the sounding one, to the end), Revert.
+- Screen: the items in the header in place of the module type; the picked channel's column and the TR2 word
+  go red in a take or an erase; an amber dot after the title for unsaved edits; the status line says
+  SAVED / UNDO / CLEARED and so on for a moment; the module browser asks once before dropping unsaved edits.
+- Web / bench: `POST /remote/params {"rcmd":"save|undo|clear|new|addpat|duppat|revert"}` and `{"rsmp":n}`.
+- Fixed on the way: a looped channel was never muted under the play-over voice (the loop's render path did
+  not call the mute).
+
+**Checked**
+
+- Simulator bench GREEN: notes on the rows played with the right pitch and sample; second pass keeps the
+  first; a take across the pattern's end replaces the old note; erase removes only what it is held over;
+  undo / redo; clear; a picked sample; a take inside a loop; add / copy / new; and the saved files compared
+  byte for byte (an untouched save equals the original; other channels and the samples never change).
+- The older play-over bench and the loop-knob bench still pass.
+- Unit (12-26, NOGOOD.MOD playing, 361 KB): the Tracker starts and plays after the flash, a save through
+  REST wrote `NOGOOD_01.MOD`, downloaded and compared identical to the original, no starve, no reset.
+- NOT done on the unit: a punch, a note, erase, undo, the items on the encoder. Nobody has heard a take.
+
+**Known limits**
+
+- A pattern break or jump inside a pattern is not followed when the recorder guesses "the next row".
+- A MOD with more than 100 patterns or 128 positions cannot take another pattern.
+- Internal RAM on the Tracker is tight; the save needs at least 512 bytes of it for its staging buffer.
+
 ## What you have said so far
 
 - Recording is MOD only. Play over can work on other formats, but edit and save are MOD only.
