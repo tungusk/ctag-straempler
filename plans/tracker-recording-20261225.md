@@ -98,7 +98,26 @@ Arlo 12-25: "we'd also need ways to undo and erase notes." Proposal, smallest to
 - Not proposed for now: stepping to a single row while stopped and deleting that one note. That is the
   start of a step editor, which is a bigger thing than a recorder.
 
-Where Undo lives is question 11.
+**Decided (Arlo 12-25):** hold TR2 to erase is good. Undo is NOT a TR1+TR2 hold and not buried in Setup:
+"maybe click the encoder... maybe make it a screen item. right now encoder scroll is untapped."
+
+### Screen items on the encoder (proposal from that)
+
+What the encoder does on the Live page today: a turn steps the song by a pattern (or nudges the timing when
+clock-locked), and with a channel picked the press is play / stop. A pattern step drops the loop, so while a
+channel is picked the turn is of little use. That makes it free for this, the same way the Deck's header
+chips work:
+
+- While a channel is picked, a row of small items sits in the header and the turn walks them. The press
+  does the selected one. The walk stops at the ends.
+- Items, left to right: **PLAY** (play / stop; where the selection rests, so the press does what it does
+  today), **UNDO** (white when there is something to undo; pressed again it redoes), **CLEAR** (Clear
+  channel, as above), **SMP nn** (the sample you record with; press, then the turn steps through the
+  module's samples, press again to leave), **SAVE** (white when there are unsaved edits).
+- With no channel picked (K5 fully left) the items are hidden and the encoder is exactly as it is now.
+- Revert stays in Setup: it throws work away, so it should not be one click from PLAY.
+
+This would also answer question 4 (how the sample is chosen).
 
 ## Saving
 
@@ -185,6 +204,7 @@ Things I know will be awkward:
    sync does the rest. Fine?
 9. **8 channels.** One 8-channel MOD file, or a 4-channel MOD plus a sidecar for the CV channels?
 10. **Loop released while punched in.** ANSWERED 12-25: punch out when the loop is released.
-11. **Undo's control.** A Setup action is the easy place, but it is three moves away while you are playing.
-    The alternative on the panel is holding TR1 and TR2 together for a moment. Which, or both?
-12. **Hold TR2 to erase.** Is erase-while-held right, and is one step of undo (with redo) enough?
+11. **Undo's control.** ANSWERED 12-25: a screen item reached with the encoder (see "Screen items on the
+    encoder"). Still to confirm: the item list and order, and that the items only show while a channel is
+    picked.
+12. **Hold TR2 to erase.** ANSWERED 12-25: yes. Still open: is one step of undo (with redo) enough?
