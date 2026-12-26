@@ -118,18 +118,19 @@ static inline bool dd_window(dd_deck_t *v, uint32_t *st, uint32_t *len)
     return false;
 }
 
-// (re)compute the track-loop window: whole beats from the downbeat. An
-// unstamped track still wraps (at the raw file end) — decks loop by design.
+// (re)compute the track-loop window: whole beats from the CUE (the first downbeat until the player sets one,
+// Arlo 12-25). An unstamped track still wraps (at the raw file end) — decks loop by design.
 static void dd_tl_update(dd_deck_t *v)
 {
     if (!dd.tloop || !v->file_frames || v->grid_offset >= v->file_frames) { v->tl_len = 0; return; }
-    uint32_t span = v->file_frames - v->grid_offset;
+    const uint32_t st = dd_cue(v);
+    uint32_t span = v->file_frames - st;
     if (v->track_bpm > 20.0f) {
         double beat = dd_beat_d(v);
         uint32_t n = (uint32_t)((double)span / beat);   // whole beats only
         if (n) span = (uint32_t)((double)n * beat + 0.5);   // trim the partial tail
     }
-    v->tl_start = v->grid_offset;
+    v->tl_start = st;
     v->tl_len = span;
 }
 
@@ -1662,7 +1663,7 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
                     v->file_frames && ff_now + 1 >= v->file_frames && !v->seek_req) {
                     if (!dd.tloop) v->playing = false;   // Track Loop off: stop, parked at the cue
                     v->loading = true;
-                    v->seek_to = (v->grid_offset < v->file_frames) ? v->grid_offset : 0;
+                    v->seek_to = dd_cue(v);
                     v->seek_req = true;
                     v->phase_int = 0;
                 }
@@ -1737,7 +1738,7 @@ static void dualdeck_process(int32_t out[MACHINE_BLOCK],
         v->ui_llen = v->rm_at ? v->rm_len : v->loop_len_fr;
         // keep the track-loop window in step with the sidecar stamp (no I/O)
         uint32_t sig = (v->grid_offset << 1) ^ ((uint32_t)(v->track_bpm * 100) << 3) ^
-                       v->file_frames ^ (dd.tloop ? 0x80000000u : 0);
+                       v->file_frames ^ (v->cue * 2654435761u) ^ (dd.tloop ? 0x80000000u : 0);
         if (sig != s_tl_sig[i]) { s_tl_sig[i] = sig; dd_tl_update(v); }
     }
 }
