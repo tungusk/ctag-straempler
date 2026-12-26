@@ -58,7 +58,14 @@ this section wins.
 - The older play-over bench and the loop-knob bench still pass.
 - Unit (12-26, NOGOOD.MOD playing, 361 KB): the Tracker starts and plays after the flash, a save through
   REST wrote `NOGOOD_01.MOD`, downloaded and compared identical to the original, no starve, no reset.
-- NOT done on the unit: a punch, a note, erase, undo, the items on the encoder. Nobody has heard a take.
+- Unit bench over REST, 12-26 (Arlo set K5, triggers and CV sent remotely, each step saved and the file
+  downloaded): a take of four notes landed on channel 1 with the right pitches and sample and nothing else
+  changed; undo / redo; hold-to-erase removed two notes and did not punch in; clear emptied one pattern's
+  channel; add and copy pattern grew the file by 1024 bytes each with samples and old patterns the same.
+- Found there: with a channel picked, every web request costs a few starved audio blocks (a screenshot ~36,
+  a re-save ~8, a status read 1-2), because the play-over lead is only ~46 ms. Not judged by ear.
+- Found there: punching out clears one row past the punch-out row (it took an effect-only cell with it).
+- NOT done on the unit: the items on the encoder, the Setup rows, an audio capture. Nobody has heard a take.
 
 **Known limits**
 
