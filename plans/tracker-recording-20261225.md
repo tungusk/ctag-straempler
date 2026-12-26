@@ -45,14 +45,41 @@ out, and when you like it, save: the first save makes a new file, later saves up
    which is coarse, so I propose keeping the timing inside the row with the MOD's own note-delay effect
    (EDx). That gives six steps a row, about 20 ms, and any other MOD player reads it the same way. A Setup
    row would choose between "row" (hard quantize) and "tick" (as played).
-4. **Replace, not overdub, on the picked channel.** While punched in, the rows the playhead passes on that
-   channel are cleared and your notes go in. Punched out, nothing is touched. This is what a tape punch
-   does, and it means a bad pass is fixed by playing it again. Other channels are never changed.
+4. **Replace on the first pass, add after that.** From the punch in until the playhead comes back round to
+   where you punched, the rows it passes on that channel are cleared and your notes go in. After that first
+   pass nothing more is cleared: further passes only add, and a note played onto a row that already has one
+   takes its place. Without this a loop would wipe your take on every pass. Punched out, nothing is touched.
+   Other channels are never changed. (Revised 12-25 after Arlo asked how looping is handled.)
 5. **Note ends.** A MOD has no note-off. One-shot samples just play out. For a looped sample I would write a
    volume-zero command (C00) on the row where you let go of the gate.
-6. **What you hear while recording.** Your own voice, live, as in play over. The channel stays muted for
-   the whole punch, not per note, so nothing from the pattern doubles what you play.
+6. **What you hear while recording.** Your own voice, live, as in play over, and the channel is muted only
+   while your note sounds (as play over does today). So on the second pass you hear what you recorded on
+   the first, and playing over a recorded note covers it. (Revised 12-25: a mute for the whole punch would
+   have hidden your own take while looping.)
 7. **Undo.** One level: the pattern as it was before the last punch in. It is a small copy in PSRAM.
+
+## Looping
+
+The Tracker's loop stays exactly as it is, and recording rides on it.
+
+- The loop is a window of rows over the whole song: it starts where the song was when you hit TR2, K7 sets
+  its length, K6 slides it, and it can cross from one pattern into the next. It wraps on a row and follows
+  the clock. None of that changes.
+- A recorded note belongs to a pattern and a row, not to the loop. So the loop is only the thing that brings
+  the playhead back round: you can lengthen it, slide it or drop it while punched in and the notes stay
+  where they were played.
+- Recording without a loop works too. The notes go in as the song plays through, and you hear them the next
+  time the song reaches that spot.
+- A new empty module is one 64-row pattern (four bars), and a module repeats from its end by itself, so it
+  loops with no loop engaged.
+- At the wrap: a note played slightly early for the first row of the loop is written to that first row. The
+  renderer has usually drawn that row already (it runs about 70 ms ahead), so the pattern plays it from the
+  pass after; you hear your live voice in the meantime.
+- Samples ringing on across the wrap stays as it is (your verdict: a feature). Recorded notes ring across
+  the same way.
+- One thing to decide (question 10): dropping the loop while punched in. With Loop Freeze off, the song
+  jumps to where it would have been had it never looped. Recording would carry on there, which is probably
+  not what you meant, so I would punch out when the loop is released.
 
 ## Saving
 
@@ -117,7 +144,9 @@ Things I know will be awkward:
 
 ## Open questions
 
-1. **Punch control.** TR2 as punch in / out while a channel is picked, with the loop set beforehand. Or
+1. **Punch control.** TR2 as punch in / out while a channel is picked, with the loop set beforehand (to
+   change or drop the loop you turn K5 fully left, which gives TR2 back to it; K6 and K7 still move and
+   size the loop while a channel is picked). Or
    would you rather keep TR2 on the loop and punch with something else (the encoder press, an armed state
    in Setup)?
 2. **Replace or overdub.** I proposed replace on the picked channel while punched in. Do you also want an
@@ -136,3 +165,4 @@ Things I know will be awkward:
 8. **Tempo of a new module.** A new module starts at the classic 125 bpm, speed 6, and the Tracker's clock
    sync does the rest. Fine?
 9. **8 channels.** One 8-channel MOD file, or a 4-channel MOD plus a sidecar for the CV channels?
+10. **Loop released while punched in.** Punch out automatically, or keep recording wherever the song goes?
