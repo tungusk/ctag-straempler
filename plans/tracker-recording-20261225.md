@@ -191,7 +191,7 @@ Things I know will be awkward:
    overdub mode that only adds notes?
 3. **Timing.** Keep the feel with the note-delay effect, with a hard-quantize option? Or always snap to
    the row?
-4. **Which sample.** Play over uses the channel's last sample. For recording, and certainly for an empty
+4. **Which sample.** ANSWERED 12-25 by the SMP screen item (approved with the item list). Was: play over uses the channel's last sample. For recording, and certainly for an empty
    module, you need to choose one. Options: a Setup row, CV2 as the sample picker, or the encoder on the
    Live page stepping through samples while a channel is picked.
 5. **CV2.** You mentioned recording CV1 and CV2. If CV2 is not the sample picker, should it be the note's
@@ -205,6 +205,5 @@ Things I know will be awkward:
 9. **8 channels.** One 8-channel MOD file, or a 4-channel MOD plus a sidecar for the CV channels?
 10. **Loop released while punched in.** ANSWERED 12-25: punch out when the loop is released.
 11. **Undo's control.** ANSWERED 12-25: a screen item reached with the encoder (see "Screen items on the
-    encoder"). Still to confirm: the item list and order, and that the items only show while a channel is
-    picked.
-12. **Hold TR2 to erase.** ANSWERED 12-25: yes. Still open: is one step of undo (with redo) enough?
+    encoder"). The item list PLAY / UNDO / CLEAR / SMP / SAVE: "yes that list is good".
+12. **Hold TR2 to erase.** ANSWERED 12-25: yes, and "one undo is enough".
