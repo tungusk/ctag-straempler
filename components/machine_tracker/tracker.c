@@ -525,6 +525,13 @@ static const uint16_t k_per[36] = {
     856, 808, 762, 720, 678, 640, 604, 570, 538, 508, 480, 453,
     428, 404, 381, 360, 339, 320, 302, 285, 269, 254, 240, 226,
     214, 202, 190, 180, 170, 160, 151, 143, 135, 127, 120, 113 };
+// An effect that steers the whole song (position jump, pattern break, speed / tempo, pattern loop and delay)
+// is not the channel's to lose: a take, an erase or Clear leaves it in its cell and changes only the note.
+static bool fx_song(const uint8_t *c)
+{
+    const int fx = c[2] & 0x0F;
+    return fx == 0x0B || fx == 0x0D || fx == 0x0F || (fx == 0x0E && ((c[3] >> 4) == 0x6 || (c[3] >> 4) == 0xE));
+}
 // one cell, in the file's image and in libxmp's copy. key 48..83 = a note with sample smp (from 1);
 // -1 = empty the cell; -2 = "volume 0" on a cell that holds no note (how a MOD ends a looped note)
 static void cell_write(int pat, int row, int ch, int key, int smp)
@@ -535,19 +542,27 @@ static void cell_write(int pat, int row, int ch, int key, int smp)
     if (!e) return;
     if (key == -1) {
         if (!(c[0] | c[1] | c[2] | c[3])) return;
-        memset(c, 0, 4); memset(e, 0, sizeof(*e));
+        if (fx_song(c)) {
+            if (!(c[0] | c[1] | (c[2] & 0xF0))) return;
+            const uint8_t ft = e->fxt, fp = e->fxp;
+            c[0] = c[1] = 0; c[2] &= 0x0F;
+            memset(e, 0, sizeof(*e)); e->fxt = ft; e->fxp = fp;
+        } else { memset(c, 0, 4); memset(e, 0, sizeof(*e)); }
         vis_set(pat, row, ch, 0, 0);
     } else if (key == -2) {
-        if ((c[0] & 0x0F) | c[1]) return;
+        if ((c[0] & 0x0F) | c[1] | fx_song(c)) return;
         c[2] = (uint8_t)((c[2] & 0xF0) | 0x0C); c[3] = 0;
         e->fxt = 0x0C; e->fxp = 0;                      // (libxmp's FX_VOLSET; MOD effects keep their numbers)
         vis_set(pat, row, ch, 255, 0);
     } else {
         if (key < 48 || key > 83 || smp < 1 || smp > 31) return;
         const int per = k_per[key - 48];
+        const bool keep = fx_song(c);
+        const uint8_t ft = e->fxt, fp = e->fxp;
         c[0] = (uint8_t)((smp & 0xF0) | (per >> 8)); c[1] = (uint8_t)(per & 0xFF);
-        c[2] = (uint8_t)((smp & 0x0F) << 4); c[3] = 0;
+        c[2] = (uint8_t)(((smp & 0x0F) << 4) | (keep ? (c[2] & 0x0F) : 0)); if (!keep) c[3] = 0;
         memset(e, 0, sizeof(*e));
+        if (keep) { e->fxt = ft; e->fxp = fp; }
         e->note = (uint8_t)(key + 1); e->ins = (uint8_t)smp;
         vis_set(pat, row, ch, key + 1, smp);
     }
@@ -555,10 +570,22 @@ static void cell_write(int pat, int row, int ch, int key, int smp)
 }
 static int pat_of(int pos) { return (s_mod && pos >= 0 && pos < s_mod->len) ? s_mod->xxo[pos] : -1; }
 
-// the step that plays after (pos, row), by the map (a pattern break or jump inside a pattern is not followed)
+// the step that plays after (pos, row): by the map, or inside a loop its window; outside a loop a position
+// jump (Bxx) or a pattern break (Dxx) on the row is followed, as ProTracker reads them, left to right
 static void rec_next(int *pos, int *row)
 {
     if (*pos < 0 || *pos >= trk.n_orders) { *pos = 0; *row = 0; return; }
+    const int pat = pat_of(*pos);
+    if (!(trk.loop_engage && s_lend > s_lstart) && s_img && pat >= 0 && pat < s_img_npat && *row >= 0 && *row < 64) {
+        int np = -1, nr = -1;
+        for (int c = 0; c < 4; c++) {
+            const uint8_t *q = s_img + IMG_HDR + (long)pat * IMG_PAT + (*row * 4 + c) * 4;
+            const int fx = q[2] & 0x0F;
+            if (fx == 0x0B) { np = q[3]; nr = 0; }
+            else if (fx == 0x0D) { if (np < 0) np = *pos + 1; nr = (q[3] >> 4) * 10 + (q[3] & 0x0F); if (nr > 63) nr = 0; }
+        }
+        if (np >= 0) { *pos = np < trk.n_orders ? np : 0; *row = nr; return; }
+    }
     uint32_t a = trk.order_step0[*pos] + (uint32_t)*row + 1;
     if (trk.loop_engage && s_lend > s_lstart) { if (a >= s_lend || a < s_lstart) a = s_lstart; }
     else if (a >= trk.total_steps) a = 0;
