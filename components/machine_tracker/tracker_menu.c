@@ -50,14 +50,31 @@ static void refresh_mods(void){
 #define MAP_X    8
 #define MAP_W    (_width - 16)
 #define MAP_Y    70
+// THE SONG MAP LIVES IN THE SOUNDING ROW (Arlo 12-26: the green bar is "too contrasty against the tracker roll";
+// "the density shading ... is not important, but the loop selection info is. could we build the bar into the
+// highlighted current line"; then "can we make it a box like it was before? use the whole line? put it in the bg
+// color"). The sounding row IS the bar: its band is the song's length, the loop selection a box of the row's
+// full height in the transport's colour behind the notes, the playhead a white line. The notes of that row are
+// printed without their own background so the box shows through. The roll takes the old bar's place and gains
+// a row.
+// Set to 0 for the separate bar above the roll, as it was.
+#define MAP_IN_ROW 1
+#define MAP_SEL_MIN 8          // the loop's box is never narrower than this
 #define MAP_H    14
 #define MAP_HEAD 3
 #define LOOP_MIN_W 6         // a 4-step loop in a 1000-step song is ~1px: floor it
 #define VIS_X    8
 #define VIS_W    (_width - 16)
+#if MAP_IN_ROW
+#define VIS_Y    76
+#define VIS_H    99           // nine rows of note names, or twenty-four of plain blocks
+#define VIS_TROWS 9
+#else
 #define VIS_Y    87
 #define VIS_H    88           // eight rows of note names, or twenty-two of plain blocks
-#define VIS_MAXR 22
+#define VIS_TROWS 8
+#endif
+#define VIS_MAXR 25
 #define MET_Y    (VIS_Y + VIS_H + 2)
 #define MET_H    3            // (the channel meters stood here; Arlo 12-21: "do hide the level meters". Now: the
                               //  mark under the channel K5 picked to play over)
@@ -152,6 +169,7 @@ static void map_paint(int sx, int sw){
     }
 }
 static void draw_map(bool force){
+    if (MAP_IN_ROW) return;
     int la = 0, lb = 0;
     if (trk.loop_engage) loop_px(&la, &lb);
     const int sig = (trk.playing ? 1 : 0) | (trk.loop_engage ? 2 : 0) | (trk.state << 2) | (la << 6) | (lb << 16) | (trk.n_orders << 26);
@@ -207,8 +225,17 @@ static void draw_scroll(bool force){
     if (s_vis_wait) s_vis_wait--;
     static bool s_was_edit;                               // an editable module's cells change under the scroll: look every time
     const bool edit = trk.rec_ok && oc >= 0;
-    if (!force && !edit && !s_was_edit && (st == s_vis_step || s_vis_wait)) return;
-    if (!force && (edit || s_was_edit) && st != s_vis_step && s_vis_wait) return;
+    bool strip = false;                                   // the map in the sounding row has something new to show
+    if (MAP_IN_ROW && trk.total_steps){
+        static int s_strip_sig = -1;
+        int a = 0, b = 0;
+        if (trk.loop_engage) loop_px(&a, &b);
+        const int sig = (trk.playing ? 1 : 0) | (a << 1) | (b << 11) | (map_x_of((uint32_t)(st < 0 ? 0 : st)) << 21);
+        const int sig2 = sig ^ (trk.loop_len * 7919);
+        strip = sig2 != s_strip_sig; s_strip_sig = sig2;
+    }
+    if (!force && !strip && !edit && !s_was_edit && (st == s_vis_step || s_vis_wait)) return;
+    if (!force && !strip && (edit || s_was_edit) && st != s_vis_step && s_vis_wait) return;
     s_was_edit = edit;
     if (st != s_vis_step) s_vis_wait = 2;
     s_vis_step = st;
@@ -224,9 +251,23 @@ static void draw_scroll(bool force){
     TFT_setFont(DEF_SMALL_FONT, NULL);
     const int fh = TFT_getfontheight();
     const bool text = cw >= 22;
-    const int rh = text ? VIS_H / 8 : 4, rows = VIS_H / rh, midr = text ? 3 : rows / 2;
+    const int rh = text ? VIS_H / VIS_TROWS : 4, rows = VIS_H / rh, midr = text ? (VIS_TROWS - 1) / 2 : rows / 2;
     static int8_t s_text = -1;
     if ((int)text != s_text) { s_text = text; force = true; TFT_fillRect(0, VIS_Y, _width, VIS_H, TFT_BLACK); }
+    // the sounding row as the song map: the loop selection's box and the playhead, in pixels
+    int bxa = -1, bxb = -1, bxh = -1;
+    if (MAP_IN_ROW && text && trk.total_steps){
+        bxh = map_x_of((uint32_t)(st < 0 ? 0 : st));
+        // the window while a loop runs; with none, where TR2 would put one (from the playhead, Length long)
+        if (trk.loop_engage) loop_px(&bxa, &bxb);
+        else if (trk.loop_len > 0) { bxa = bxh; bxb = map_x_of((uint32_t)(st < 0 ? 0 : st) + (uint32_t)trk.loop_len); }
+        if (bxa >= 0){
+            const int lim = MAP_X + MAP_W - 1;
+            if (bxb < bxa + MAP_SEL_MIN) bxb = bxa + MAP_SEL_MIN;
+            if (bxb > lim) { bxb = lim; if (bxa > bxb - MAP_SEL_MIN) bxa = bxb - MAP_SEL_MIN; }
+        }
+        if (bxh > MAP_X + MAP_W - 3) bxh = MAP_X + MAP_W - 3;
+    }
     for (int i = 0; i < rows; i++){
         int rs = st + i - midr;
         const bool lp = la >= 0 && rs >= la && rs < la + ll;      // a row of the loop's window
@@ -236,19 +277,33 @@ static void draw_scroll(bool force){
         {   // most rows are empty, and an empty row scrolling onto an empty row is nothing to draw
             uint32_t h = 2166136261u ^ (uint32_t)(mid ? 1 : 0) ^ (uint32_t)(in ? 2 : 0) ^ (uint32_t)(lp ? 4 : 0);
             if (c) for (int k = 0; k < nch * 2; k++) h = (h ^ c[k]) * 16777619u;
+            if (mid && bxh >= 0) h = (h ^ (uint32_t)(bxa * 131 + bxb * 977 + bxh * 7919 + (trk.loop_engage ? 1 : 0) + (trk.playing ? 2 : 0))) * 16777619u;
             if (!force && h == s_vis_line[i]) continue;
             s_vis_line[i] = h;
         }
         // the sounding row's band (darker, Arlo 12-21); the rows a loop holds, a faint green just off black
         // (Arlo: "can we subtle highlight looped rows in the scroll")
-        const color_t band = mid ? (lp ? (color_t){20, 38, 26} : (color_t){24, 26, 34}) : lp ? (color_t){0, 20, 8} : (color_t){0, 0, 0};
+        // (12-26, Arlo: "we need to drop the green bg loop highlight in the rest of the scroll area" — the loop is
+        //  the box in the sounding row now. With the separate bar, MAP_IN_ROW 0, the rows keep their tint.)
+        const bool lpt = lp && !MAP_IN_ROW;
+        const color_t band = mid ? (lpt ? (color_t){20, 38, 26} : (color_t){24, 26, 34}) : lpt ? (color_t){0, 20, 8} : (color_t){0, 0, 0};
         // (the whole row height: a note name's box is a pixel taller than the cell and left its colour in the gap)
         TFT_fillRect(VIS_X, y, VIS_W, rh, (color_t){0, 0, 0});
-        if (mid || lp) TFT_fillRect(VIS_X, y, VIS_W, lp && !text ? rh : rh - 1, band);
+        if (mid || lpt) TFT_fillRect(VIS_X, y, VIS_W, lpt && !text ? rh : rh - 1, band);
         const color_t pick = recc ? (color_t){ (uint8_t)(band.r + 70), (uint8_t)(band.g / 2), (uint8_t)(band.b / 2) }
                                   : (color_t){ (uint8_t)(band.r + 6), (uint8_t)(band.g + 14), (uint8_t)(band.b + 40) };
         if (oc >= 0) TFT_fillRect(VIS_X + oc * cw, y, w, rh, pick);       // (the full row height: one unbroken column)
+        const bool mapr = mid && bxh >= 0;
+        if (mapr){
+            const color_t tc = trk.playing ? (color_t){70, 215, 115} : (color_t){70, 130, 210};
+            // a running loop: the transport's colour at half; a loop not yet set: a quarter, just off the band
+            const int k = trk.loop_engage ? 50 : 24;
+            if (bxa >= 0) TFT_fillRect(bxa, y, bxb - bxa, rh - 1, (color_t){ (uint8_t)(tc.r * k / 100 + 6), (uint8_t)(tc.g * k / 100 + 6), (uint8_t)(tc.b * k / 100 + 8) });
+            TFT_fillRect(bxh, y, 2, rh - 1, (color_t){255, 255, 255});
+        }
         if (!c) continue;
+        const uint8_t ft0 = font_transparent;
+        if (mapr) font_transparent = 1;
         // THE OLD TRACKER LOOK (Arlo 12-21: "they dont need to be on a colored background to represent a note. i
         // want to make it look like an og tracker"): letters on black. The note in white, the sample number after
         // it (hex, where the column has the room) in that instrument's colour, dim dots for an empty cell. The sounding row is the same, brighter, on its band.
@@ -274,10 +329,11 @@ static void draw_scroll(bool force){
                 _fg = (color_t){110, 116, 136};
                 TFT_print("==", x + 1, y + (rh - 1 - fh) / 2);
             } else {                                          // nothing here: dots (Arlo 12-21)
-                _fg = (color_t){70, 76, 96};
+                _fg = mapr ? (color_t){120, 126, 146} : (color_t){70, 76, 96};
                 TFT_print("...", x + 1, y + (rh - 1 - fh) / 2);
             }
         }
+        font_transparent = ft0;
     }
     _bg = TFT_BLACK;
     cfont = f0;
