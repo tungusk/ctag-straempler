@@ -466,8 +466,10 @@ static int      s_lw_pat = -1, s_lw_row; static uint32_t s_lw_n;     // the cell
 
 static void rec_say(const char *m) { strlcpy(trk.rec_msg, m, sizeof(trk.rec_msg)); trk.rec_msg_n++; }
 
+static struct { int pat, row, ch; uint8_t img[4], ev[8]; } s_ah = { -1, 0, 0, {0}, {0} };
 static void rec_drop(void)
 {
+    s_ah.pat = -1;
     while (s_img_busy) vTaskDelay(1);
     trk.rec_ok = false; trk.rec = false; trk.rec_pass1 = false; trk.rec_undo = false;
     trk.rec_smp_mask = 0; trk.rec_qr = trk.rec_qw;
@@ -618,12 +620,38 @@ static void rec_undo_swap(void)
     trk.rec_dirty = true;
     rec_say("UNDO");
 }
+// The row AFTER the one the renderer is on is emptied early, so the player never reads the old note. If the
+// take (or the erase) ends before the renderer gets there, that row was not part of it: what it held is kept
+// here and put back.
+static void clear_ahead(int pat, int row, int ch)
+{
+    s_ah.pat = -1;
+    if (!s_img || pat < 0 || pat >= s_img_npat || row < 0 || row > 63 || ch < 0 || ch > 3) return;
+    const uint8_t *c = s_img + IMG_HDR + (long)pat * IMG_PAT + (row * 4 + ch) * 4;
+    const struct xmp_event *e = mod_ev(pat, row, ch);
+    if (!e || !(c[0] | c[1] | c[2] | c[3])) return;
+    memcpy(s_ah.img, c, 4); memcpy(s_ah.ev, e, 8);
+    s_ah.row = row; s_ah.ch = ch; s_ah.pat = pat;
+    cell_write(pat, row, ch, -1, 0);
+}
+static void ahead_restore(void)
+{
+    if (s_ah.pat < 0) return;
+    const int pat = s_ah.pat;
+    s_ah.pat = -1;
+    if (!s_img || pat >= s_img_npat) return;
+    uint8_t *c = s_img + IMG_HDR + (long)pat * IMG_PAT + (s_ah.row * 4 + s_ah.ch) * 4;
+    struct xmp_event *e = mod_ev(pat, s_ah.row, s_ah.ch);
+    if (!e || (c[0] | c[1] | c[2] | c[3])) return;      // a note was played onto it since: that one stays
+    memcpy(c, s_ah.img, 4); memcpy(e, s_ah.ev, 8);
+    vis_build(s_mod);
+}
 static void rec_clear_cur(int ch)        // the row the renderer is on, and the one after
 {
     int pos = trk.cur_pos, row = trk.cur_row;
     cell_write(pat_of(pos), row, ch, -1, 0);
     rec_next(&pos, &row);
-    cell_write(pat_of(pos), row, ch, -1, 0);
+    clear_ahead(pat_of(pos), row, ch);
 }
 // CLEAR: the picked channel inside the loop's window, or in the pattern that is sounding
 static void rec_clear_chan(int ch)
@@ -697,6 +725,7 @@ static void rec_tick(void)
     if (!rec) trk.rec_pass1 = false;
     if (er && !was_er) { if (!rec) rec_snapshot(ch); rec_clear_cur(ch); }
     was_rec = rec; was_er = er;
+    if (!(rec && trk.rec_pass1) && !er) ahead_restore();
     while (trk.rec_qr != trk.rec_qw) {
         const struct trk_rq q = trk.rec_q[trk.rec_qr % 16];
         trk.rec_qr++;
@@ -710,6 +739,7 @@ static void rec_tick(void)
     if (rq != TRK_RQ_NONE) {
         trk.rec_req = TRK_RQ_NONE;
         trk.rec = false; trk.rec_pass1 = false; was_rec = false;
+        ahead_restore();
         if (rq == TRK_RQ_UNDO) rec_undo_swap();
         else if (rq == TRK_RQ_CLEAR) rec_clear_chan(ch);
         else rec_restructure(rq);
@@ -721,7 +751,8 @@ static void rec_row(int pos, int row)
     const int ch = trk.ov_chan;
     if (!trk.rec_ok || !s_img || ch < 0) return;
     const bool p1 = trk.rec && trk.rec_pass1;
-    if (!p1 && !trk.rec_erase) return;
+    if (!p1 && !trk.rec_erase) { ahead_restore(); return; }
+    s_ah.pat = -1;                                       // the renderer got to it inside the take: it is the take's
     int np = pos, nr = row;
     rec_next(&np, &nr);
     // a note played a touch early is written before the renderer gets to its row: leave that one be
@@ -735,7 +766,7 @@ static void rec_row(int pos, int row)
         if ((np == s_p1_pos && nr == s_p1_row) || (uint32_t)s_p1_rows >= lim) { trk.rec_pass1 = false; if (!trk.rec_erase) return; }
     }
     pat = pat_of(np);
-    if (!(fresh && pat == s_lw_pat && nr == s_lw_row)) cell_write(pat, nr, ch, -1, 0);
+    if (!(fresh && pat == s_lw_pat && nr == s_lw_row)) clear_ahead(pat, nr, ch);
 }
 
 void tracker_rec_request(int rq) { if (trk.rec_ok) trk.rec_req = (uint8_t)rq; }

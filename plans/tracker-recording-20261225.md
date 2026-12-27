@@ -64,7 +64,9 @@ this section wins.
   channel; add and copy pattern grew the file by 1024 bytes each with samples and old patterns the same.
 - Found there: with a channel picked, every web request costs a few starved audio blocks (a screenshot ~36,
   a re-save ~8, a status read 1-2), because the play-over lead is only ~46 ms. Not judged by ear.
-- Found there: punching out clears one row past the punch-out row (it took an effect-only cell with it).
+- Found there: punching out cleared one row past the punch-out row (it took an effect-only cell with it).
+  Fixed the same day: the row emptied early is put back if the take or the erase ends before reaching it;
+  the simulator bench has a case for each.
 - NOT done on the unit: the items on the encoder, the Setup rows, an audio capture. Nobody has heard a take.
 
 **Known limits**
