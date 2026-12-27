@@ -1285,7 +1285,12 @@ static esp_err_t tracker_start(void)
     static const uint32_t trk_stacks[] = { 16384, 12288, 10240 };
     bool task_ok = false;
     for (int i = 0; i < 3 && !task_ok; i++) {
-        task_ok = worker_spawn(&s_rd, render_task, "trk_render", trk_stacks[i], NULL, 5, NULL);
+        // ON THE AUDIO CORE (12-27). Left to the scheduler, the task stayed on whichever core it started on. On
+        // core 0 it sat behind the UI (11), WiFi and the web server: its 10 ms wait ran to 20-50 ms and one render
+        // call took up to 90 ms during a screenshot, more than the 46 ms a picked channel keeps ahead, so every
+        // web request dropped audio (70-250 blocks a screenshot). Here only the audio task (about a tenth of the
+        // core) is above it: the same requests cost nothing.
+        task_ok = worker_spawn_core(&s_rd, render_task, "trk_render", trk_stacks[i], NULL, 5, NULL, 1);
         if (task_ok) {
             trk.dbg_stk = trk_stacks[i];
             if (i > 0)

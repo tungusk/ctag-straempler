@@ -74,7 +74,7 @@ this section wins.
 - Since 12-26 a position jump (Bxx) or pattern break (Dxx) is followed when the recorder works out the next
   row (not inside a loop, which is a window of rows). And a cell's song-steering effect (jump, break, speed /
   tempo, pattern loop, pattern delay) stays when a take, an erase or Clear empties or overwrites the cell.
-  Simulator case: `tracker_rec_test CARD brk` + `tracker_rec_brk_check.py`. Built, NOT yet flashed.
+  Simulator case: `tracker_rec_test CARD brk` + `tracker_rec_brk_check.py`. Flashed 12-26 (6bed07a); not yet tried by a played take on the unit.
 - A MOD with more than 100 patterns or 128 positions cannot take another pattern.
 - Internal RAM on the Tracker is tight; the save needs at least 512 bytes of it for its staging buffer.
 

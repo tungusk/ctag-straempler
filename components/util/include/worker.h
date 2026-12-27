@@ -50,6 +50,22 @@ static inline bool worker_spawn(worker_t *w, TaskFunction_t fn, const char *name
     return true;
 }
 
+// The same, held on one core. For a task that must not sit behind the UI and WiFi on core 0.
+static inline bool worker_spawn_core(worker_t *w, TaskFunction_t fn, const char *name,
+                                     uint32_t stack, void *arg, UBaseType_t prio,
+                                     TaskHandle_t *out, BaseType_t core)
+{
+    if (w->alive) return false;
+    w->run = true;
+    w->alive = true;
+    if (xTaskCreatePinnedToCore(fn, name, stack, arg, prio, out, core) != pdPASS) {
+        w->run = false;
+        w->alive = false;
+        return false;
+    }
+    return true;
+}
+
 // The task's last line. Never returns.
 static inline void worker_exit(worker_t *w)
 {
