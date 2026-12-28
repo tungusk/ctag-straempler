@@ -429,7 +429,7 @@ static void ft_setup_val(int i, char *v, size_t n)
         case 12: snprintf(v, n, "%s", ft.rv_mode == RV_OFF ? "Off" : reverb_mode_name(ft.rv_mode)); break;
         case 13: snprintf(v, n, "%d%%", ft.rv_lv); break;
         case 14: snprintf(v, n, "%s", ft.speed == 0 ? "Half" : ft.speed == 2 ? "Double" : "Normal"); break;
-        case 15: snprintf(v, n, "%+d%%", ft.pitch); break;
+        case 15: if (ft.pitch) snprintf(v, n, "%+d%%", ft.pitch); else snprintf(v, n, "0%%"); break;
         case 16: snprintf(v, n, "%s", ft.click == 0 ? "Off" : ft.click == 1 ? "Record" : "Always"); break;
         case 17: snprintf(v, n, "%s", ft.countin ? "1 bar" : "Off"); break;
         case 18: snprintf(v, n, "%s", ft.mixdown ? "running" : "to usr/REC"); break;

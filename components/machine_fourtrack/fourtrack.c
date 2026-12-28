@@ -240,11 +240,11 @@ static bool do_loop(void)                 // false: the last change has not take
 // more write a burst, into usr/LOOPS/FTnn_U.TMP. Taking the take back writes the records home again, last first
 // (a loop's passes overlap), and puts the lengths back.
 #define FT_UREC   (512 + FT_CHUNK * 2)      // a record: a sector of header, then the frames
-#define FT_UMAX   8192                      // records (about 6 minutes of one track); past it the take cannot be taken back
+#define FT_UMAX   16384                     // records (about 12 minutes of one track, 6 of a pair); past it the take cannot be taken back
 static FILE *s_uf; static int s_ufd = -1; static uint32_t s_un; static bool s_uvalid;      // (opened as the tracks are, used through its descriptor) static bool s_uvalid;
 static uint8_t *s_ustage;                  // FT_UREC bytes, internal
 static uint32_t s_len0[FT_TRACKS];         // the lengths before the journalled take
-static uint32_t s_lenidle[FT_TRACKS];      // the lengths whenever nothing is recording (what the next take starts from)
+static uint32_t s_lenpre[FT_TRACKS]; static bool s_latched;      // the lengths when the reader first saw this record asked for, with the last take all on the card
 static void undo_path(char *p, size_t n) { snprintf(p, n, "/sdcard/usr/LOOPS/FT%02d_U.TMP", s_song); }
 static void undo_drop(void)
 {
@@ -260,7 +260,7 @@ static void undo_begin(void)
     s_uf = fopen(p, "w+b"); s_ufd = s_uf ? fileno(s_uf) : -1;
     sd_lock_give();
     s_uvalid = s_ufd >= 0;
-    memcpy(s_len0, s_lenidle, sizeof(s_len0));
+    memcpy(s_len0, s_lenpre, sizeof(s_len0));
 }
 static void undo_note(int k, uint32_t wf, uint32_t n, const int16_t *ring, uint32_t rd)
 {
@@ -281,7 +281,9 @@ static void undo_take(void)
     if (!ft.undo_ok || !s_uvalid || s_ufd < 0) return;
     ft.undo_ok = false; ft.loading = true;
     bool touched[FT_TRACKS] = { false };
-    for (uint32_t i = s_un; i-- > 0 && s_rd.run; ) {
+    uint32_t i = s_un;
+    while (i > 0 && s_rd.run) {
+        i--;
         sd_lock_take();
         const bool ok = lseek(s_ufd, (off_t)i * FT_UREC, SEEK_SET) >= 0 && read(s_ufd, s_ustage, FT_UREC) == FT_UREC;
         sd_lock_give();
@@ -291,10 +293,23 @@ static void undo_take(void)
         put_frames(k, wf, n); touched[k] = true;
         if (!(i & 15)) vTaskDelay(1);                     // (a long take is thousands of these: let the page draw)
     }
-    for (int k = 0; k < FT_TRACKS; k++) {
-        if (ft.tr[k].len != s_len0[k]) { ft.tr[k].len = s_len0[k]; touched[k] = true; }
-        if (touched[k]) { patch_hdr(k); ft.tr[k].scan = 0; if (ft.tr[k].pk) memset(ft.tr[k].pk, 0, FT_PKN); }
+    // (the machine was left half way: the lengths stay, so nothing that was not put back is cut off)
+    for (int k = 0; k < FT_TRACKS && i == 0; k++) {
+        if (ft.tr[k].len != s_len0[k] && s_f[k]) {
+            ft.tr[k].len = s_len0[k]; touched[k] = true;
+            // the file itself goes back to its old size: a header that says "no audio" is read as "unfinished, go by the size"
+            char p[64]; track_path(k, p, sizeof(p));
+            patch_hdr(k);
+            sd_lock_take();
+            fclose(s_f[k]);
+            if (truncate(p, (off_t)(s_hdr[k] + s_len0[k] * 2)) != 0) ft.io_err++;
+            s_f[k] = fopen(p, "r+b");
+            sd_lock_give();
+            if (!s_f[k]) { ft.tr[k].open = false; ft.tr[k].len = 0; ft.io_err++; }
+        }
     }
+    for (int k = 0; k < FT_TRACKS; k++)
+        if (touched[k]) { patch_hdr(k); ft.tr[k].scan = 0; if (ft.tr[k].pk) memset(ft.tr[k].pk, 0, FT_PKN); }
     undo_drop();
     ft.song_gen++;
     do_seek(ft.pos);
@@ -394,10 +409,14 @@ static void reader_task(void *pv)
         }
         if (ft.undo_req) { ft.undo_req = false; if (!ft.playing && !ft.arm_play && !ft.rec_on && !ft.rec_wait && ft.rd_rn == ft.rn && !ft.rec_fin) undo_take(); did = true; }
         if (ft.seek_req) { ft.seek_req = false; do_seek(ft.seek_to); did = true; }
-        if (!ft.rec_on && !ft.rec_wait && !ft.rec_fin && ft.rd_rn == ft.rn) for (int k = 0; k < FT_TRACKS; k++) s_lenidle[k] = ft.tr[k].len;      // the lengths a take would start from
         if (ft.loop_req) { ft.loop_req = false; if (do_loop()) did = true; }      // (a deferred one must not keep this task from sleeping)
         // a record was asked for: the file must exist and reach the playhead (silence up to it)
-        if (ft.rec_wait && !ft.rec_on) {
+        if (!ft.rec_wait && !ft.rec_on) s_latched = false;
+        if (ft.rec_wait && !ft.rec_on && !s_latched && ft.rd_rn == ft.rn && !ft.rec_fin) {      // before the file is made or padded
+            for (int k = 0; k < FT_TRACKS; k++) s_lenpre[k] = ft.tr[k].len;
+            s_latched = true;
+        }
+        if (ft.rec_wait && !ft.rec_on && s_latched) {
             const bool pair = ft.rec_src == FT_SRC_ST;
             const int k0 = pair ? (ft.sel & 2) : (ft.sel & 3), k1 = pair ? k0 + 1 : k0;
             bool ready = true;
@@ -414,7 +433,7 @@ static void reader_task(void *pv)
                 }
             }
             // ready: the audio task starts the take (once the last take is all on the card)
-            if (ready && ft.rec_wait && !ft.prep_req && ft.rd_rn == ft.rn && !ft.rec_fin) { undo_begin(); ft.rec_trk = k0; ft.rec_pair = pair; ft.prep_req = true; }
+            if (ready && ft.rec_wait && !ft.prep_req && ft.rd_rn == ft.rn && !ft.rec_fin) { undo_begin(); s_latched = false; ft.rec_trk = k0; ft.rec_pair = pair; ft.prep_req = true; }
         }
         if (drain_rec()) did = true;
         if (ft.rec_fin && ft.rd_rn == ft.rn && !ft.rec_on) { ft.rec_fin = false; patch_hdr(ft.rec_trk); if (ft.rec_pair) patch_hdr(ft.rec_trk + 1); ft.undo_ok = s_uvalid; ft.song_gen++; did = true; }
@@ -459,7 +478,7 @@ static esp_err_t fourtrack_start(void)
     ft.undo2 = heap_caps_malloc(FT_RECRING * sizeof(int16_t), MALLOC_CAP_SPIRAM);
     s_ustage = heap_caps_malloc(FT_UREC, MALLOC_CAP_DMA);
     if (!ft.undo1 || !ft.undo2 || !s_ustage) { free(ft.undo1); free(ft.undo2); free(s_ustage); ft.undo1 = ft.undo2 = NULL; s_ustage = NULL; }
-    ft.undo_ok = false; ft.undo_req = false;
+    ft.undo_ok = false; ft.undo_req = false; s_latched = false;
     s_stage = heap_caps_malloc(FT_CHUNK * sizeof(int16_t), MALLOC_CAP_DMA);
     ft.song = 1; ft.bars = 4; ft.bpm10 = 1200; ft.monitor = true; ft.sync = true; ft.src = FT_SRC_LR; ft.rec_trk = -1;
     ft.echo = 3; ft.echo_fb = 35; ft.echo_lv = 70; ft.rv_mode = RV_PLATE; ft.rv_lv = 60;
