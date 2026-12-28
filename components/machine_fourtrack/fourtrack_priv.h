@@ -31,7 +31,7 @@
 #define FT_NMARK    32
 #define FT_HDR      512                   // our own files: the audio starts on a card sector, so whole-sector reads and writes go straight through
 
-enum { FT_SRC_L = 0, FT_SRC_R, FT_SRC_LR, FT_SRC_TRACKS, FT_SRC_N };
+enum { FT_SRC_L = 0, FT_SRC_R, FT_SRC_LR, FT_SRC_TRACKS, FT_SRC_ST, FT_SRC_N };   // ST: left onto the odd track of the selected pair, right onto the even
 enum { FTM_LEVEL = 0, FTM_PAN, FTM_SEND, FTM_TONE, FTM_N };       // the selected track's strip: K5..K8
 #define FT_PKSH     11                    // one peak per 2048 frames (46 ms)
 #define FT_PKN      16384                 // 12.7 minutes of peaks a track
@@ -62,7 +62,7 @@ typedef struct {
 
 typedef struct {
     int16_t *ring[FT_TRACKS];             // PSRAM
-    int16_t *recring;                     // PSRAM
+    int16_t *recring, *recring2;          // PSRAM (the second one is the even track of a stereo take)
     ft_track_t tr[FT_TRACKS];
 
     // transport (audio task)
@@ -70,6 +70,7 @@ typedef struct {
     volatile bool arm_play;               // Sync: start asked for, waits for the beat
     volatile uint32_t pn;                 // playback count (tape frames)
     volatile uint32_t frac;               // ...and the fraction of a frame past it, Q16 (the tape speed is not always 1)
+    volatile int8_t   pitch;              // fine speed, -12..+12 %: a Portastudio's pitch knob
     volatile uint8_t  speed;              // 0 half, 1 normal, 2 double: plays AND records at that speed, as a tape does
     volatile uint32_t pos;                // file frame under the playhead
     volatile uint32_t wfill;              // playback-order frames the reader has delivered
@@ -92,13 +93,14 @@ typedef struct {
     volatile bool rec_out, rec_out_arm;   // rec_out: fading out of the take; _arm: waits for the beat first
     float rg;                             // record gain: 0..1 over FT_FADE frames at a punch
     volatile int  rec_trk;
+    volatile bool rec_pair;               // this take is stereo: rec_trk and rec_trk + 1
     volatile uint32_t rn, rd_rn;          // record ring: written by the audio task / drained by the reader
     struct { uint32_t rn, f; } mark[FT_NMARK];
     volatile uint32_t mark_w, mark_r;
     uint32_t rec_expect, rec_pn0;
     volatile bool rec_fin;                // a take ended: the reader patches the header once it has drained
     volatile uint32_t rec_drop;           // frames lost to a full record ring
-    uint32_t poshist[FT_HIST]; int16_t oldhist[FT_HIST];
+    uint32_t poshist[FT_HIST]; int16_t oldhist[FT_HIST], oldhist2[FT_HIST];
 
     // settings
     volatile int  song;                   // 1..99
@@ -136,3 +138,5 @@ extern const char *const fourtrack_mtx_labels[FTM_N];
 uint32_t fourtrack_song_len(void);
 extern const char *const fourtrack_echo_names[FT_NECHO];
 void fourtrack_set_reverb(int mode, int level);
+static inline bool ft_is_rec(int k) { return ft.rec_on && (k == ft.rec_trk || (ft.rec_pair && k == ft.rec_trk + 1)); }
+static inline bool ft_is_wait(int k) { return ft.rec_wait && (ft.src == FT_SRC_ST ? (k >> 1) == ((ft.sel & 3) >> 1) : k == (ft.sel & 3)); }

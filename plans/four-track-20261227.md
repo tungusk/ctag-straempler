@@ -19,6 +19,8 @@ through a small mixer; one records at a time.
 - **Record** from the line input (left, right, or both mixed) or as a **bounce** of the other tracks as
   they sound (level, tone and effects included, to mono). **Replace** writes over what is on the track;
   **Mix** adds to it (sound on sound). Recording is in place: there is no undo.
+- **Stereo pair** (Record > Stereo pair): left onto the odd track and right onto the even track of the
+  selected pair (1+2 or 3+4), in one pass. If both were panned centre they are panned apart.
 - **Punch** in and out while the tape rolls, with a 3 ms crossfade at both ends. A record from a stop rolls
   the tape with it. With Sync on and a clock, play, punch in and punch out wait for the next beat.
 - **Loop** a stretch of whole bars. While it loops, each pass plays what the last one recorded, so Replace
@@ -29,6 +31,7 @@ through a small mixer; one records at a time.
   Runs on, the tape just carries on.
 - **Tape speed** (Setup): Half / Normal / Double. It plays and records at that speed, as a tape does, so a
   part recorded at half speed comes back an octave up and twice as fast at normal.
+  **Pitch** is the fine control, -12 to +12 %.
 - **Tempo**: with Sync on and a clock locked, a bar is four of the clock's beats; otherwise the song's own
   Tempo (Setup) gives the bar. A recording always plays at the speed it was made: nothing is stretched.
 - **Mixer**, per track: level, pan, tone (one knob: low-pass to the left of noon, high-pass to the right),
@@ -83,7 +86,7 @@ exactly; level and pan; start, punch in and punch out on the beat; the count-in;
 the right level; a plain WAV from elsewhere plays, overdubs and keeps its length; a stereo file is refused
 and unchanged; clear; the song comes back after a restart.
 
-Also there: First Take = Loops; a half-speed take holds the mean of each two input frames where they were
+Also there: a stereo take lands left and right on a pair, frame for frame; First Take = Loops; a half-speed take holds the mean of each two input frames where they were
 heard, double speed plays the file two frames a frame and records each input frame twice; a silent Mix punch
 on a rolling tape changes nothing. A read-only review by a second agent found nine things the simulator
 cannot show (it runs tasks one at a time); all but one are fixed: stale audio under a punch-in, the reader
@@ -106,8 +109,7 @@ so the amber WAIT can last a while.
 
 ## Left for later, or to decide
 
-- Stereo in one pass (the stereo input onto two tracks at once).
-- Fine varispeed (a Portastudio's pitch knob); only half and double exist.
+- Tape speed and Pitch are Setup rows; neither is on a knob or a CV yet.
 - A web card. The Remote tab's generic settings form works; `{"do":"play"|"rec"|"home"|"loop"|"clear"}`
   through `/remote/params` drives the transport.
 - Does it take the Looper's place in the list? The Looper is still in the code, hidden.
