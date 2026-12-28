@@ -408,6 +408,7 @@ static const setup_item_t ft_setup_items[] = {
     {"Count-In",   ST_TOGGLE},    // one bar of clicks before a record from a stop
     {"Mixdown",    ST_ACTION},    // the whole song to a stereo take in usr/REC
     {"Clear Track",ST_ACTION},
+    {"Undo Take",  ST_ACTION},    // put back what the last take replaced
 };
 static void ft_setup_val(int i, char *v, size_t n)
 {
@@ -433,6 +434,7 @@ static void ft_setup_val(int i, char *v, size_t n)
         case 17: snprintf(v, n, "%s", ft.countin ? "1 bar" : "Off"); break;
         case 18: snprintf(v, n, "%s", ft.mixdown ? "running" : "to usr/REC"); break;
         case 19: snprintf(v, n, "track %d", ft.sel + 1); break;
+        case 20: snprintf(v, n, "%s", ft.undo_ok ? "ready" : "-"); break;
         default: v[0] = 0; break;
     }
 }
@@ -471,10 +473,11 @@ static int ft_setup_action(int i)
         return M_FOURTRACK_LIVE;
     }
     if (i == 19) { ft.clear_trk = ft.sel; ft.clear_req = true; return M_FOURTRACK_LIVE; }
+    if (i == 20) { ft.undo_req = true; return M_FOURTRACK_LIVE; }
     return 0;
 }
 static setup_menu_t ft_setup = {
-    .items = ft_setup_items, .n = 20, .title = "4Track Setup", .aff_label = "Machine", .aff_target = M_MORE,
+    .items = ft_setup_items, .n = 21, .title = "4Track Setup", .aff_label = "Machine", .aff_target = M_MORE,
     .live_target = M_FOURTRACK_LIVE, .render = ft_setup_val, .adjust = ft_setup_adj, .action = ft_setup_action,
 };
 static int setup_handler(int it_id, int event, void *ev_data) { (void)it_id; (void)ev_data; return setup_menu_event(&ft_setup, event); }

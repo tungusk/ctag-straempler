@@ -62,6 +62,8 @@ typedef struct {
 
 typedef struct {
     int16_t *ring[FT_TRACKS];             // PSRAM
+    int16_t *undo1, *undo2;               // PSRAM: what each recorded frame replaced (NULL: no undo)
+    volatile bool undo_ok, undo_req;      // the last take can be taken back; take it back
     int16_t *recring, *recring2;          // PSRAM (the second one is the even track of a stereo take)
     ft_track_t tr[FT_TRACKS];
 

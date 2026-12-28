@@ -18,7 +18,7 @@ through a small mixer; one records at a time.
 
 - **Record** from the line input (left, right, or both mixed) or as a **bounce** of the other tracks as
   they sound (level, tone and effects included, to mono). **Replace** writes over what is on the track;
-  **Mix** adds to it (sound on sound). Recording is in place: there is no undo.
+  **Mix** adds to it (sound on sound). Recording is in place; Undo Take takes the last take back.
 - **Stereo pair** (Record > Stereo pair): left onto the odd track and right onto the even track of the
   selected pair (1+2 or 3+4), in one pass. If both were panned centre they are panned apart.
 - **Punch** in and out while the tape rolls, with a 3 ms crossfade at both ends. A record from a stop rolls
@@ -26,6 +26,9 @@ through a small mixer; one records at a time.
 - **Loop** a stretch of whole bars. While it loops, each pass plays what the last one recorded, so Replace
   is "try again until it is right" and Mix is a layered loop. The loop can be laid, moved and resized while
   the tape rolls. Shortest loop: one second.
+- **Undo Take** (Setup, last row; `do: undo` over REST; a button on the web card): puts back what the last
+  take replaced, and the track's old length. One level, the last take only (a loop's passes are one take),
+  only while stopped, gone after a song change or a Clear. A take longer than about 6 minutes cannot be undone.
 - **First take** (Setup, default Loops): on an empty song, the first take punched out becomes the loop,
   rounded to whole bars, and the tape rolls on round it, ready for the next track: a looper's way in. Set to
   Runs on, the tape just carries on.
@@ -98,6 +101,10 @@ start past a file's end, and the record source being read live during a take; al
 an empty track far into a long song first fills the file with silence up to there (about 20 MB at 4 minutes),
 so the amber WAIT can last a while.
 
+Undo costs one more card write per recorded burst (the old audio comes from the audio task, not from the card),
+into `usr/LOOPS/FTnn_U.TMP`. That is unmeasured on the unit: if the D counter moves during takes, this is the
+first suspect. After an undo the file keeps its longer size on the card; the WAV header carries the true length.
+
 ## Not checked: needs the unit
 
 1. That it runs at all on the hardware: the reader's stack, memory (about 1.5 MB of PSRAM with the echo and
@@ -120,6 +127,6 @@ so the amber WAIT can last a while.
 - A web card. The Remote tab's generic settings form works; `{"do":"play"|"rec"|"home"|"loop"|"clear"}`
   through `/remote/params` drives the transport.
 - Does it take the Looper's place in the list? The Looper is still in the code, hidden.
-- A track cannot be moved or copied to another track, and there is no undo. A bounce is the way round both.
+- A track cannot be moved or copied to another track, and undo is one level. A bounce is the way round both.
 - The sums inside the mixer still hard-clip at full scale before the master's soft limiter: four loud tracks
   at full level will distort. A bounce clips the same way.

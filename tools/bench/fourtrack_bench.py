@@ -132,6 +132,12 @@ params(spd=1)
 r, _ = v1()
 check(r and 2.2 * 44100 < r["len"][3] < 4.5 * 44100, f"track 4 is about 3 s of tape ({r and r['len'][3] / 44100:.1f} s)")
 
+print("4b. take that last take back")
+params(do="undo"); time.sleep(3.0)
+r, _ = v1()
+check(r and r["len"][3] == 0 and r["E"] == 0, f"undo emptied track 4 again ({r and r['len'][3]} frames)")
+params(sel=3, src=2, do="rec"); time.sleep(4.0); params(do="rec"); time.sleep(0.5); params(do="play"); time.sleep(1.5)
+
 print("5. all four playing for 12 s under web traffic (status reads and screenshots)")
 params(do="home"); time.sleep(1.0)
 before, _ = v1()
