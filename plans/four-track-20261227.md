@@ -24,6 +24,11 @@ through a small mixer; one records at a time.
 - **Loop** a stretch of whole bars. While it loops, each pass plays what the last one recorded, so Replace
   is "try again until it is right" and Mix is a layered loop. The loop can be laid, moved and resized while
   the tape rolls. Shortest loop: one second.
+- **First take** (Setup, default Loops): on an empty song, the first take punched out becomes the loop,
+  rounded to whole bars, and the tape rolls on round it, ready for the next track: a looper's way in. Set to
+  Runs on, the tape just carries on.
+- **Tape speed** (Setup): Half / Normal / Double. It plays and records at that speed, as a tape does, so a
+  part recorded at half speed comes back an octave up and twice as fast at normal.
 - **Tempo**: with Sync on and a clock locked, a bar is four of the clock's beats; otherwise the song's own
   Tempo (Setup) gives the bar. A recording always plays at the speed it was made: nothing is stretched.
 - **Mixer**, per track: level, pan, tone (one knob: low-pass to the left of noon, high-pass to the right),
@@ -65,7 +70,8 @@ recording.
 - Line-input takes are written 600 frames (13.6 ms) earlier than the playhead: the round trip through the
   output and input. **That figure is a guess and has to be measured on the unit** (record the output back
   into the input: the copy should sit exactly on the original).
-- Our own files start their audio at byte 512, so reads and writes are whole card sectors.
+- Our own files start their audio at byte 512, so reads and writes are whole card sectors. All of it goes
+  through the file descriptor, not stdio, so a 4 KB read is one card command and not dozens.
 - Track pictures come from what the reader reads anyway, plus a quiet scan of each track while stopped.
 
 ## Checked in the simulator (`~/claude09/hostsim/out/fourtrack_test`, GREEN)
@@ -76,6 +82,15 @@ blocks compared); Replace keeps the last pass and Mix sums every pass; a bounce 
 exactly; level and pan; start, punch in and punch out on the beat; the count-in; the echo one beat later at
 the right level; a plain WAV from elsewhere plays, overdubs and keeps its length; a stereo file is refused
 and unchanged; clear; the song comes back after a restart.
+
+Also there: First Take = Loops; a half-speed take holds the mean of each two input frames where they were
+heard, double speed plays the file two frames a frame and records each input frame twice; a silent Mix punch
+on a rolling tape changes nothing. A read-only review by a second agent found nine things the simulator
+cannot show (it runs tasks one at a time); all but one are fixed: stale audio under a punch-in, the reader
+never sleeping while a loop change waited, echo settings lost after leaving the machine, card reads through
+stdio's small buffer, and four narrow races around song changes and cancelled records. Left: recording onto
+an empty track far into a long song first fills the file with silence up to there (about 20 MB at 4 minutes),
+so the amber WAIT can last a while.
 
 ## Not checked: needs the unit
 
@@ -92,7 +107,7 @@ and unchanged; clear; the song comes back after a restart.
 ## Left for later, or to decide
 
 - Stereo in one pass (the stereo input onto two tracks at once).
-- Varispeed, as on a Portastudio's pitch knob.
+- Fine varispeed (a Portastudio's pitch knob); only half and double exist.
 - A web card. The Remote tab's generic settings form works; `{"do":"play"|"rec"|"home"|"loop"|"clear"}`
   through `/remote/params` drives the transport.
 - Does it take the Looper's place in the list? The Looper is still in the code, hidden.

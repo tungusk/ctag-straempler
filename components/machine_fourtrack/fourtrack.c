@@ -24,6 +24,7 @@
 static const char *TAG = "4TRK";
 ft_state_t ft;
 static worker_t s_rd;
+static uint8_t s_e, s_fb; static float s_bar;      // what the echo was last told (start() forgets them: the delay is new each time)
 static int16_t *s_stage;                  // FT_CHUNK frames, internal DMA-capable RAM (the card cannot read into PSRAM)
 static FILE *s_f[FT_TRACKS];
 static ft_map_t s_rmap;                   // the map in force at ft.wfill (the reader's)
@@ -59,7 +60,25 @@ static void pk_note(int k, uint32_t f, const int16_t *d, uint32_t n, bool fresh)
 }
 
 // ---- the card (reader task only) ---------------------------------------------
-static void track_path(int k, char *p, size_t n) { snprintf(p, n, "/sdcard/usr/LOOPS/FT%02d_%d.WAV", ft.song, k + 1); }
+static int s_song = 1;                   // the song whose files are open (ft.song is the UI's wish; the reader follows it in open_song)
+static void track_path(int k, char *p, size_t n) { snprintf(p, n, "/sdcard/usr/LOOPS/FT%02d_%d.WAV", s_song, k + 1); }
+// All bulk card traffic goes through the file descriptor, never stdio: a FILE's small buffer would cut every
+// 4 KB read into dozens of single-sector ones. (The FILE is only how the file gets opened and closed.)
+static bool rd_at(int k, uint32_t off, void *buf, uint32_t bytes, uint32_t *got)
+{
+    const int fd = fileno(s_f[k]);
+    *got = 0;
+    if (lseek(fd, (off_t)off, SEEK_SET) < 0) return false;
+    while (*got < bytes) { const ssize_t r = read(fd, (uint8_t *)buf + *got, bytes - *got); if (r <= 0) break; *got += (uint32_t)r; }
+    return true;
+}
+static bool wr_at(int k, uint32_t off, const void *buf, uint32_t bytes)
+{
+    const int fd = fileno(s_f[k]);
+    if (lseek(fd, (off_t)off, SEEK_SET) < 0) return false;
+    for (uint32_t done = 0; done < bytes; ) { const ssize_t r = write(fd, (const uint8_t *)buf + done, bytes - done); if (r <= 0) return false; done += (uint32_t)r; }
+    return true;
+}
 
 static uint32_t s_hdr[FT_TRACKS];         // where each file's audio starts (ours: FT_HDR; a file from elsewhere: wherever its data chunk is)
 
@@ -84,10 +103,10 @@ static void patch_hdr(int k)
     const uint32_t data = ft.tr[k].len * 2;
     sd_lock_take();
     le32(b, s_hdr[k] - 8 + data);
-    if (fseek(s_f[k], 4, SEEK_SET) != 0 || fwrite(b, 1, 4, s_f[k]) != 4) ft.io_err++;
+    if (!wr_at(k, 4, b, 4)) ft.io_err++;
     le32(b, data);
-    if (fseek(s_f[k], (long)s_hdr[k] - 4, SEEK_SET) != 0 || fwrite(b, 1, 4, s_f[k]) != 4) ft.io_err++;
-    fflush(s_f[k]); fsync(fileno(s_f[k]));      // the take is on the card now, not in a buffer
+    if (!wr_at(k, s_hdr[k] - 4, b, 4)) ft.io_err++;
+    fsync(fileno(s_f[k]));                // the take is on the card now
     sd_lock_give();
 }
 static void close_all(void)
@@ -98,15 +117,16 @@ static void close_all(void)
     }
 }
 // find the audio in a WAV: true when it is mono 16-bit 44.1 kHz PCM
-static bool parse_wav(FILE *f, long sz, uint32_t *hdr, uint32_t *frames)
+static bool parse_wav(int k, long sz, uint32_t *hdr, uint32_t *frames)
 {
     uint8_t *h = (uint8_t *)s_stage;
-    if (fseek(f, 0, SEEK_SET) != 0) return false;
-    const size_t got = fread(h, 1, FT_CHUNK * 2, f);
+    uint32_t got = 0;
+    if (!rd_at(k, 0, h, FT_CHUNK * 2, &got)) return false;
     if (got < 44 || memcmp(h, "RIFF", 4) || memcmp(h + 8, "WAVE", 4)) return false;
     bool fmt_ok = false;
     for (size_t o = 12; o + 8 <= got; ) {
         const uint32_t cs = rd32(h + o + 4);
+        if (cs > 0x7FFFFFF0u) return false;                           // a broken size must not send this round for ever
         if (!memcmp(h + o, "fmt ", 4) && o + 24 <= got)
             fmt_ok = h[o + 8] == 1 && h[o + 9] == 0 && h[o + 10] == 1 && rd32(h + o + 12) == 44100 && h[o + 22] == 16;
         else if (!memcmp(h + o, "data", 4)) {
@@ -124,6 +144,7 @@ static bool parse_wav(FILE *f, long sz, uint32_t *hdr, uint32_t *frames)
 static void open_song(void)
 {
     close_all();
+    s_song = ft.song;
     for (int k = 0; k < FT_TRACKS; k++) {
         char p[64]; track_path(k, p, sizeof(p));
         ft.tr[k].len = 0; ft.tr[k].scan = 0; ft.tr[k].bad = false; s_hdr[k] = FT_HDR;
@@ -131,11 +152,11 @@ static void open_song(void)
         sd_lock_take();
         FILE *f = fopen(p, "r+b");
         if (f) {
-            long sz = 0;
-            if (fseek(f, 0, SEEK_END) == 0) sz = ftell(f);
+            s_f[k] = f;
+            const long sz = (long)lseek(fileno(f), 0, SEEK_END);
             uint32_t hd = 0, fr = 0;
-            if (parse_wav(f, sz, &hd, &fr)) { s_hdr[k] = hd; ft.tr[k].len = fr; s_f[k] = f; ft.tr[k].open = true; }
-            else { fclose(f); ft.tr[k].bad = true; ESP_LOGW(TAG, "%s is not a mono 16-bit 44.1k WAV: left alone", p); }
+            if (sz > 0 && parse_wav(k, sz, &hd, &fr)) { s_hdr[k] = hd; ft.tr[k].len = fr; ft.tr[k].open = true; }
+            else { s_f[k] = NULL; fclose(f); ft.tr[k].bad = true; ESP_LOGW(TAG, "%s is not a mono 16-bit 44.1k WAV: left alone", p); }
         }
         sd_lock_give();
     }
@@ -151,17 +172,18 @@ static bool make_track(int k)
     sd_lock_take();
     mkdir("/sdcard/usr/LOOPS", 0777);
     FILE *f = fopen(p, "w+b");
-    bool ok = f && fwrite(h, 1, FT_HDR, f) == FT_HDR;
+    s_f[k] = f;
+    bool ok = f && wr_at(k, 0, h, FT_HDR);
     sd_lock_give();
-    if (!ok) { if (f) { sd_lock_take(); fclose(f); sd_lock_give(); } ft.io_err++; ESP_LOGE(TAG, "cannot make %s", p); return false; }
-    s_f[k] = f; s_hdr[k] = FT_HDR; ft.tr[k].len = 0; ft.tr[k].open = true;
+    if (!ok) { s_f[k] = NULL; if (f) { sd_lock_take(); fclose(f); sd_lock_give(); } ft.io_err++; ESP_LOGE(TAG, "cannot make %s", p); return false; }
+    s_hdr[k] = FT_HDR; ft.tr[k].len = 0; ft.tr[k].open = true;
     return true;
 }
 // write n frames from the stage at file frame `at`
 static bool put_frames(int k, uint32_t at, uint32_t n)
 {
     sd_lock_take();
-    bool ok = fseek(s_f[k], (long)(s_hdr[k] + (uint64_t)at * 2), SEEK_SET) == 0 && fwrite(s_stage, 2, n, s_f[k]) == n;
+    bool ok = wr_at(k, s_hdr[k] + at * 2, s_stage, n * 2);
     sd_lock_give();
     if (!ok) { ft.io_err++; return false; }
     if (at + n > ft.tr[k].len) ft.tr[k].len = at + n;
@@ -183,15 +205,15 @@ static void do_seek(uint32_t to)
     ft.pend_valid = false;
     ft.cur = (ft_map_t){ .n0 = 0, .f0 = to, .loop = ft.loop_on, .a = ft.loop_a, .b = ft.loop_b };
     s_rmap = ft.cur;
-    ft.pn = 0; ft.play_pn0 = 0; ft.wfill = 0; ft.pos = ft_map(&ft.cur, 0);
+    ft.pn = 0; ft.frac = 0; ft.play_pn0 = 0; ft.wfill = 0; ft.pos = ft_map(&ft.cur, 0);
 }
 
-static void do_loop(void)
+static bool do_loop(void)                 // false: the last change has not taken hold yet, ask again next tick
 {
     const bool on = ft.rq_loop; const uint32_t a = ft.rq_a, b = ft.rq_b;
     ft.loop_on = on; ft.loop_a = a; ft.loop_b = b;
-    if (!ft.playing || ft.loading) { do_seek(ft.pos); return; }      // stopped: simply start over from here
-    if (ft.pend_valid) { ft.loop_req = true; return; }               // the last change has not taken hold yet: next round
+    if (!ft.playing || ft.loading) { do_seek(ft.pos); return true; } // stopped: simply start over from here
+    if (ft.pend_valid) { ft.loop_req = true; return false; }
     const uint32_t nx = ft.pn + FT_GUARD;
     const uint32_t fx = ft_map(&ft.cur, nx);
     ft_map_t nm = { .n0 = nx, .f0 = fx, .loop = on, .a = a, .b = b };
@@ -208,6 +230,7 @@ static void do_loop(void)
     // the reader's own map from wfill on
     if ((int32_t)(ft.wfill - nx) >= 0) s_rmap = nm;
     else s_rmap = ft.cur;                  // still filling the stretch before nx under the old map (switches below)
+    return true;
 }
 
 // drain the record ring into the track's file
@@ -237,7 +260,7 @@ static bool drain_rec(void)
 
 static bool fill_rings(void)
 {
-    if ((int32_t)(ft.wfill - ft.pn) >= FT_LEAD) return false;
+    if ((int32_t)(ft.wfill - ft.pn) >= (ft.speed == 2 ? FT_LEAD2 : FT_LEAD)) return false;
     const uint32_t w = ft.wfill;
     if (ft.pend_valid && (int32_t)(w - ft.pend.n0) >= 0) s_rmap = ft.pend;
     else if (!ft.pend_valid) s_rmap = ft.cur;
@@ -252,7 +275,7 @@ static bool fill_rings(void)
         if (s_f[k] && f < ft.tr[k].len) {
             uint32_t want = ft.tr[k].len - f; if (want > n) want = n;
             sd_lock_take();
-            if (fseek(s_f[k], (long)(s_hdr[k] + (uint64_t)f * 2), SEEK_SET) == 0) got = (uint32_t)fread(s_stage, 2, want, s_f[k]);
+            if (rd_at(k, s_hdr[k] + f * 2, s_stage, want * 2, &got)) got /= 2; else got = 0;
             sd_lock_give();
         }
         if (got) pk_note(k, f, s_stage, got, false);
@@ -290,7 +313,7 @@ static void reader_task(void *pv)
             did = true;
         }
         if (ft.seek_req) { ft.seek_req = false; do_seek(ft.seek_to); did = true; }
-        if (ft.loop_req) { ft.loop_req = false; do_loop(); did = true; }
+        if (ft.loop_req) { ft.loop_req = false; if (do_loop()) did = true; }      // (a deferred one must not keep this task from sleeping)
         // a record was asked for: the file must exist and reach the playhead (silence up to it)
         if (ft.rec_wait && !ft.rec_on) {
             const int k = ft.sel;
@@ -303,7 +326,7 @@ static void reader_task(void *pv)
                 }
                 ft.song_gen++;
                 did = true;
-            } else if (!ft.prep_req) { ft.rec_trk = k; ft.prep_req = true; }      // ready: the audio task starts the take
+            } else if (!ft.prep_req && ft.rd_rn == ft.rn && !ft.rec_fin) { ft.rec_trk = k; ft.prep_req = true; }      // (and the last take is all on the card)      // ready: the audio task starts the take
         }
         if (drain_rec()) did = true;
         if (ft.rec_fin && ft.rd_rn == ft.rn && !ft.rec_on) { ft.rec_fin = false; patch_hdr(ft.rec_trk); ft.song_gen++; did = true; }
@@ -315,7 +338,7 @@ static void reader_task(void *pv)
                     uint32_t want = ft.tr[k].len - ft.tr[k].scan; if (want > FT_CHUNK) want = FT_CHUNK;
                     sd_lock_take();
                     uint32_t got = 0;
-                    if (fseek(s_f[k], (long)(s_hdr[k] + (uint64_t)ft.tr[k].scan * 2), SEEK_SET) == 0) got = (uint32_t)fread(s_stage, 2, want, s_f[k]);
+                    if (rd_at(k, s_hdr[k] + ft.tr[k].scan * 2, s_stage, want * 2, &got)) got /= 2; else got = 0;
                     sd_lock_give();
                     if (!got) { ft.tr[k].scan = ft.tr[k].len; break; }
                     pk_note(k, ft.tr[k].scan, s_stage, got, false);
@@ -347,9 +370,10 @@ static esp_err_t fourtrack_start(void)
     ft.echo = 3; ft.echo_fb = 35; ft.echo_lv = 70; ft.rv_mode = RV_PLATE; ft.rv_lv = 60;
     ft.rv_ok = reverb_init(&ft.rv) == ESP_OK;
     if (ft.rv_ok) { reverb_set_mode(&ft.rv, ft.rv_mode); reverb_set_mix(&ft.rv, 0.6f); }
+    s_e = 0; s_fb = 255; s_bar = 0;
     ft.dly_ok = fxdelay_init(&ft.dly) == ESP_OK;
     if (ft.dly_ok) { fxdelay_set_mix(&ft.dly, 1.0f); fxdelay_set_feedback(&ft.dly, 0.35f); fxdelay_set_damp(&ft.dly, 0.4f); }
-    ft.click = 1; ft.countin = false;
+    ft.click = 1; ft.countin = false; ft.autoloop = true; ft.speed = 1;
     ft.loading = true;
     cvmtx_init(&ft.mtx, fourtrack_mtx_labels, FTM_N, ft_mtx_defaults);
     if (!ok || !ft.recring || !s_stage || !worker_spawn(&s_rd, reader_task, "ft_reader", 8192, NULL, 6, NULL)) {
@@ -418,7 +442,8 @@ static const uint8_t ft_bar_ladder[6] = { 1, 2, 4, 8, 16, 32 };
 
 static int16_t  s_raw[FT_TRACKS][MACHINE_BLOCK / 2];
 static float    s_strip[FT_TRACKS][MACHINE_BLOCK / 2], s_rgv[MACHINE_BLOCK / 2];
-static uint32_t s_posf[MACHINE_BLOCK / 2], s_pnf[MACHINE_BLOCK / 2];
+// the tape frames that passed the head in this block (two per output frame at double speed)
+static struct { uint8_t f; int16_t old; uint32_t pn, pos; } s_x[MACHINE_BLOCK + 4];
 static bool     s_adv[MACHINE_BLOCK / 2];
 static int16_t  s_send16[MACHINE_BLOCK];
 static int32_t  s_echo[MACHINE_BLOCK], s_dry[MACHINE_BLOCK];
@@ -506,10 +531,13 @@ static void fourtrack_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHI
         else if (ft.rec_on) { if (ft.rec_out || ft.rec_out_arm) { } else if (quant && ft.playing) ft.rec_out_arm = true; else ft.rec_out = true; }
         else { ft.rec_wait = true; if (!ft.playing) ft.arm_play = true; }                     // record from a stop: roll the tape too
     }
+    if (ft.prep_req && !ft.rec_wait) ft.prep_req = false;            // the record was called off while the file was being made
     if (ft.rec_out_arm && (beat || !quant)) { ft.rec_out_arm = false; ft.rec_out = true; }
     if (ft.prep_req && (beat || !quant || !ft.playing)) {             // the reader has the file ready (and the beat has come)
         ft.prep_req = false;
-        if (ft.rec_wait) { ft.rec_wait = false; ft.rec_out = false; ft.rec_out_arm = false; ft.rec_expect = 0xFFFFFFFFu; ft.rec_pn0 = ft.pn; ft.rg = ft.playing ? 0.0f : 1.0f; ft.rec_on = true; }      // (from a stop there is nothing to fade from)
+        if (ft.rec_wait) { ft.rec_wait = false; ft.rec_out = false; ft.rec_out_arm = false; ft.rec_expect = 0xFFFFFFFFu; ft.rec_pn0 = ft.pn; ft.rg = ft.playing ? 0.0f : 1.0f;
+                           ft.take_first = !ft.playing && ft.pos == 0 && !ft.loop_on && fourtrack_song_len() == 0;
+                           ft.rec_on = true; }      // (from a stop there is nothing to fade from)
     }
     // (a record from a stop rolls only once its file is ready, so the take has its first frame)
     static float s_ck_env, s_ck_ph, s_ck_w;      // the click: a short decaying tone, higher on the bar
@@ -527,24 +555,36 @@ static void fourtrack_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHI
 
     const int rk = ft.rec_on ? ft.rec_trk : -1;
     const int src = ft.src;
-    const uint32_t lat = src == FT_SRC_TRACKS ? 0 : FT_LAT;
+    const uint32_t step = ft.speed == 0 ? 32768u : ft.speed == 2 ? 131072u : 65536u;      // tape frames per output frame, Q16
+    const uint32_t lat = src == FT_SRC_TRACKS ? 0 : (uint32_t)(((uint64_t)FT_LAT * step) >> 16);   // the round trip, in tape frames
     bool starved = false;
-    uint32_t pn = ft.pn, pos = ft.pos;
+    uint32_t pn = ft.pn, pos = ft.pos, frac = ft.frac;
     float rg = ft.rg;
+    int nx = 0;
 
-    // 1. the tape: where each frame of this block sits, and what the four tracks hold there
+    // 1. the tape: what the four tracks hold under the head for each frame of this block, and which tape frames passed it
     for (int f = 0; f < frames; f++) {
         s_adv[f] = false;
         if (ft.playing && !ft.loading) {
-            if (ft.pend_valid && (int32_t)(pn - ft.pend.n0) >= 0) { ft.cur = ft.pend; ft.pend_valid = false; }
-            if ((int32_t)(ft.wfill - pn) <= 0) starved = true;        // the card is behind: hold here
+            if ((int32_t)(ft.wfill - pn) <= 2) starved = true;        // the card is behind: hold here
             else {
-                pos = ft_map(&ft.cur, pn);
-                ft.poshist[pn & (FT_HIST - 1)] = pos;
-                for (int k = 0; k < FT_TRACKS; k++) s_raw[k][f] = ft.ring[k][pn & RMASK];
-                if (rk >= 0) ft.oldhist[pn & (FT_HIST - 1)] = s_raw[rk][f];
-                s_adv[f] = true; s_posf[f] = pos; s_pnf[f] = pn;
-                pn++;
+                for (int k = 0; k < FT_TRACKS; k++) {
+                    const int a = ft.ring[k][pn & RMASK];
+                    s_raw[k][f] = frac ? (int16_t)(a + ((((int)ft.ring[k][(pn + 1) & RMASK] - a) * (int)frac) >> 16)) : (int16_t)a;
+                }
+                s_adv[f] = true;
+                frac += step;
+                while (frac >= 65536u) {
+                    frac -= 65536u;
+                    if (ft.pend_valid && (int32_t)(pn - ft.pend.n0) >= 0) { ft.cur = ft.pend; ft.pend_valid = false; }
+                    pos = ft_map(&ft.cur, pn);
+                    ft.poshist[pn & (FT_HIST - 1)] = pos;
+                    // (kept whether or not a take is running: a punch-in reaches back `lat` frames for what was there)
+                    const int16_t old = ft.ring[rk >= 0 ? rk : (ft.sel & 3)][pn & RMASK];
+                    ft.oldhist[pn & (FT_HIST - 1)] = old;
+                    s_x[nx].f = (uint8_t)f; s_x[nx].old = old; s_x[nx].pn = pn; s_x[nx].pos = pos; nx++;
+                    pn++;
+                }
                 if (rk >= 0) { if (!ft.rec_out) { rg += 1.0f / FT_FADE; if (rg > 1.0f) rg = 1.0f; } else { rg -= 1.0f / FT_FADE; if (rg < 0.0f) rg = 0.0f; } }
             }
         }
@@ -606,7 +646,6 @@ static void fourtrack_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHI
     static int s_tail;                    // blocks the effects still ring after the last send
     if (any_send) s_tail = 12000; else if (s_tail > 0) s_tail--;
     if (ft.dly_ok && ft.echo) {           // (kept in step even while nothing is sent: the time is right when the first send arrives)
-        static uint8_t s_e, s_fb; static float s_bar;
         if (s_e != ft.echo || s_bar != bar) { s_e = ft.echo; s_bar = bar; fxdelay_set_time_ms(&ft.dly, ft_echo_beats[ft.echo % FT_NECHO] * bar * 0.25f * 1000.0f / FT_RATE); }
         if (s_fb != ft.echo_fb) { s_fb = ft.echo_fb; fxdelay_set_feedback(&ft.dly, (float)ft.echo_fb / 100.0f); }
     }
@@ -619,33 +658,46 @@ static void fourtrack_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHI
         if (ft.rv_ok && ft.rv_mode != RV_OFF) reverb_send_i32(&ft.rv, out, s_send16, frames);
     }
 
-    // 4. the record head
+    // 4. the record head: one sample for every tape frame that passed. At half speed two input frames make one
+    //    (their mean); at double speed one input frame makes two.
     if (rk >= 0) {
+        static float s_acc; static int s_cnt;
+        int x = 0;
         for (int f = 0; f < frames; f++) {
-            if (!s_adv[f]) continue;
-            const uint32_t n = s_pnf[f];
-            if (n - ft.play_pn0 < lat) continue;      // (the take lands `lat` before the punch: where the player heard it)
-            float v; uint32_t fp; int old;
-            if (src == FT_SRC_TRACKS) {   // a bounce: the other tracks as they sound in the mix, effects and all, to mono
-                v = 0;
-                for (int k = 0; k < FT_TRACKS; k++) if (k != rk) v += s_strip[k][f];
-                v += (float)(((out[f * 2] >> 16) - s_dry[f * 2]) + ((out[f * 2 + 1] >> 16) - s_dry[f * 2 + 1])) * 0.5f;
-                fp = s_posf[f]; old = s_raw[rk][f];
-            } else {
-                const int inl = in ? (int)(in[f * 2] >> 16) : 0, inr = in ? (int)(in[f * 2 + 1] >> 16) : 0;
-                v = src == FT_SRC_L ? (float)inl : src == FT_SRC_R ? (float)inr : (float)(inl + inr) * 0.5f;
-                fp = ft.poshist[(n - lat) & (FT_HIST - 1)]; old = ft.oldhist[(n - lat) & (FT_HIST - 1)];
-            }
-            const float g = s_rgv[f];
-            v = ft.mix ? (float)old + v * g : (float)old * (1.0f - g) + v * g;
-            const int16_t sv = (int16_t)sat16(v);
-            if (ft.rn - ft.rd_rn >= FT_RECRING - 1 || (fp != ft.rec_expect && ft.mark_w - ft.mark_r >= FT_NMARK)) ft.rec_drop++;
-            else {
-                if (fp != ft.rec_expect) { ft.mark[ft.mark_w % FT_NMARK].rn = ft.rn; ft.mark[ft.mark_w % FT_NMARK].f = fp; ft.mark_w++; }
-                ft.recring[ft.rn & QMASK] = sv; ft.rn++; ft.rec_expect = fp + 1;
+            const int inl = in ? (int)(in[f * 2] >> 16) : 0, inr = in ? (int)(in[f * 2 + 1] >> 16) : 0;
+            s_acc += src == FT_SRC_L ? (float)inl : src == FT_SRC_R ? (float)inr : (float)(inl + inr) * 0.5f; s_cnt++;
+            if (x >= nx || s_x[x].f != f) continue;
+            const float vin = s_acc / (float)s_cnt;
+            s_acc = 0; s_cnt = 0;
+            for (; x < nx && s_x[x].f == f; x++) {
+                const uint32_t n = s_x[x].pn;
+                if (n - ft.play_pn0 < lat) continue;      // (the take lands `lat` before the punch: where the player heard it)
+                float v; uint32_t fp; int old;
+                if (src == FT_SRC_TRACKS) {   // a bounce: the other tracks as they sound in the mix, effects and all, to mono
+                    v = 0;
+                    for (int k = 0; k < FT_TRACKS; k++) if (k != rk) v += s_strip[k][f];
+                    v += (float)(((out[f * 2] >> 16) - s_dry[f * 2]) + ((out[f * 2 + 1] >> 16) - s_dry[f * 2 + 1])) * 0.5f;
+                    fp = s_x[x].pos; old = s_x[x].old;
+                } else { v = vin; fp = ft.poshist[(n - lat) & (FT_HIST - 1)]; old = ft.oldhist[(n - lat) & (FT_HIST - 1)]; }
+                const float g = s_rgv[f];
+                v = ft.mix ? (float)old + v * g : (float)old * (1.0f - g) + v * g;
+                const int16_t sv = (int16_t)sat16(v);
+                if (ft.rn - ft.rd_rn >= FT_RECRING - 1 || (fp != ft.rec_expect && ft.mark_w - ft.mark_r >= FT_NMARK)) ft.rec_drop++;
+                else {
+                    if (fp != ft.rec_expect) { ft.mark[ft.mark_w % FT_NMARK].rn = ft.rn; ft.mark[ft.mark_w % FT_NMARK].f = fp; ft.mark_w++; }
+                    ft.recring[ft.rn & QMASK] = sv; ft.rn++; ft.rec_expect = fp + 1;
+                }
             }
         }
-        if (ft.rec_out && rg <= 0.0f) { ft.rec_on = false; ft.rec_out = false; ft.rec_fin = true; }      // faded out: the take is over
+        if (ft.rec_out && rg <= 0.0f) {   // faded out: the take is over
+            ft.rec_on = false; ft.rec_out = false; ft.rec_fin = true;
+            if (ft.take_first && ft.autoloop && ft.src != FT_SRC_TRACKS) {
+                // the first take sets the loop: its length to the nearest whole bar, and the tape keeps rolling round it
+                int nb = (int)((float)pos / bar + 0.5f); if (nb < 1) nb = 1; if (nb > 64) nb = 64;
+                ft.bars = (uint8_t)nb; ft.la_bar = 0; set_loop(true); machine_state_dirty();
+            }
+            ft.take_first = false;
+        }
     }
     ft.rg = ft.rec_on ? rg : 0.0f;
 
@@ -664,7 +716,7 @@ static void fourtrack_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHI
     if (ft.monitor && in && ft.mixdown != 3) for (int i = 0; i < MACHINE_BLOCK; i++) out[i] = sat16((float)(out[i] >> 16) + (float)(in[i] >> 16)) << 16;
     // the master bends into full scale instead of flat-topping (exactly linear below about -3 dB)
     for (int i = 0; i < MACHINE_BLOCK; i++) out[i] = (int32_t)fx_softclip1((float)(out[i] >> 16)) << 16;
-    if (!ft.loading) { ft.pn = pn; ft.pos = pos; }
+    if (!ft.loading) { ft.pn = pn; ft.pos = pos; ft.frac = frac; }
     if (starved) ft.dbg_starve++;
 }
 
@@ -681,6 +733,8 @@ static cJSON *fourtrack_preset_save(void)
     cJSON_AddNumberToObject(o, "bpm10", ft.bpm10);
     cJSON_AddNumberToObject(o, "sel", ft.sel);
     cJSON_AddNumberToObject(o, "labar", ft.la_bar);
+    cJSON_AddBoolToObject(o, "aloop", ft.autoloop);
+    cJSON_AddNumberToObject(o, "spd", ft.speed);
     cJSON_AddNumberToObject(o, "click", ft.click); cJSON_AddBoolToObject(o, "cin", ft.countin);
     cJSON_AddNumberToObject(o, "echo", ft.echo); cJSON_AddNumberToObject(o, "efb", ft.echo_fb); cJSON_AddNumberToObject(o, "elv", ft.echo_lv);
     cJSON_AddNumberToObject(o, "rv", ft.rv_mode); cJSON_AddNumberToObject(o, "rlv", ft.rv_lv);
@@ -714,6 +768,8 @@ static void fourtrack_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "bpm10")) && cJSON_IsNumber(j)) ft.bpm10 = (uint16_t)clampi(j->valueint, 400, 2400);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "sel")) && cJSON_IsNumber(j)) ft.sel = clampi(j->valueint, 0, FT_TRACKS - 1);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "click")) && cJSON_IsNumber(j)) ft.click = (uint8_t)clampi(j->valueint, 0, 2);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "spd")) && cJSON_IsNumber(j)) ft.speed = (uint8_t)clampi(j->valueint, 0, 2);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "aloop"))) ft.autoloop = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "cin"))) ft.countin = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "labar")) && cJSON_IsNumber(j)) ft.la_bar = (uint16_t)clampi(j->valueint, 0, 9999);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "echo")) && cJSON_IsNumber(j)) ft.echo = (uint8_t)clampi(j->valueint, 0, FT_NECHO - 1);

@@ -24,8 +24,9 @@
 #define FT_LEAD     22050                 // the reader keeps this far ahead of the playhead
 #define FT_CHUNK    2048                  // frames per card burst
 #define FT_RECRING  131072                // record ring (3 s)
-#define FT_HIST     1024
-#define FT_LAT      600                   // output + input delay in frames (13.6 ms), NOT YET MEASURED on the unit
+#define FT_HIST     2048
+#define FT_LAT      600                   // output + input delay in output frames (13.6 ms), NOT YET MEASURED on the unit
+#define FT_LEAD2    30000                 // ...and this far at double speed
 #define FT_GUARD    8192                  // a loop change takes hold this far ahead of the playhead (186 ms)
 #define FT_NMARK    32
 #define FT_HDR      512                   // our own files: the audio starts on a card sector, so whole-sector reads and writes go straight through
@@ -67,7 +68,9 @@ typedef struct {
     // transport (audio task)
     volatile bool playing, loading;       // loading: the reader is refilling after a seek; the voice waits
     volatile bool arm_play;               // Sync: start asked for, waits for the beat
-    volatile uint32_t pn;                 // playback count
+    volatile uint32_t pn;                 // playback count (tape frames)
+    volatile uint32_t frac;               // ...and the fraction of a frame past it, Q16 (the tape speed is not always 1)
+    volatile uint8_t  speed;              // 0 half, 1 normal, 2 double: plays AND records at that speed, as a tape does
     volatile uint32_t pos;                // file frame under the playhead
     volatile uint32_t wfill;              // playback-order frames the reader has delivered
     ft_map_t cur, pend;                   // the map in force, and the one that takes over at pend.n0
@@ -108,6 +111,8 @@ typedef struct {
     reverb_t rv; fxdelay_t dly; bool rv_ok, dly_ok;
     volatile bool sync, monitor;
     volatile uint8_t click;               // the metronome: 0 off, 1 while recording, 2 whenever the tape rolls
+    volatile bool autoloop;               // the first take of an empty song, punched out, becomes the loop (a looper's way in)
+    bool take_first;                      // this take began at the song's start with nothing else on the tape
     volatile bool countin;                // a record from a stop counts one bar in first
     volatile int32_t count;               // frames of count-in left (0 = none running)
     volatile uint8_t mixdown;             // 0 idle, 1 asked for, 2 winding back, 3 running (the core records the output to a REC take)
