@@ -26,9 +26,9 @@
 #define FT_RECRING  131072                // record ring (3 s)
 #define FT_HIST     1024
 #define FT_LAT      600                   // output + input delay in frames (13.6 ms), NOT YET MEASURED on the unit
-#define FT_GUARD    4096                  // a loop change takes hold this far ahead of the playhead (93 ms)
+#define FT_GUARD    8192                  // a loop change takes hold this far ahead of the playhead (186 ms)
 #define FT_NMARK    32
-#define FT_HDR      44
+#define FT_HDR      512                   // our own files: the audio starts on a card sector, so whole-sector reads and writes go straight through
 
 enum { FT_SRC_L = 0, FT_SRC_R, FT_SRC_LR, FT_SRC_TRACKS, FT_SRC_N };
 enum { FTM_LEVEL = 0, FTM_PAN, FTM_SEND, FTM_TONE, FTM_N };       // the selected track's strip: K5..K8
@@ -56,6 +56,7 @@ typedef struct {
     uint8_t          *pk;                 // PSRAM: peaks, FT_PKN (0 = silent or not read yet)
     volatile uint32_t scan;               // the reader has peaks up to this frame
     volatile bool     open;               // the file exists and is open
+    volatile bool     bad;                // a file is there but is not mono 16-bit 44.1 kHz WAV: left alone, the track stays shut
 } ft_track_t;
 
 typedef struct {

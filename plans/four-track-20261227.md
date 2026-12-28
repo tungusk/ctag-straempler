@@ -1,43 +1,101 @@
-# Looper into a four-track card recorder: first page
+# 4Track: a four-track card recorder
 
-Written 2026-12-27 after Arlo's "thinking about trying to change it into a 4-track card recorder". Nothing is
-built. This is what was measured, a first shape, and what has to be decided before building.
+Started 2026-12-27 from Arlo's "thinking about trying to change [the Looper] into a 4-track card recorder",
+then his answers the same evening: four-track recording to the card, tempo sync optional; both loops and
+long takes, overdubbing, bouncing; four mono tracks with panning, "closer in spirit to what fourtrack
+recording is like (on the tape machines of yore)"; a new machine is fine; looping is part of it either way.
+Later: "bonus if it has cool reel-to-reel graphics, fx", and to look at the 90s Portastudios.
 
-## Can the card do it? Measured on the unit, 12-27
+**State: built as a new machine, "4Track" (`components/machine_fourtrack`), and bench-tested in the simulator
+only. The unit was off the network all evening, so it has never been flashed, and nothing has been heard.**
+The Looper is untouched and still hidden.
 
-The worry was reading and writing the card at once. Test: the Sampler playing two long stereo files from the
-card (24 MB and 48 MB, whole length, so really streaming) while the module's output was recorded to the card
-for 60 s.
+## What it is
 
-- Sampler starved blocks: 0 on both voices. Recorder dropped chunks: 0 of 85,435. Audio task peak about
-  1.05 ms of its 1.45 ms, the same as without the recording.
+Four mono tracks. Each is its own WAV on the card (`usr/LOOPS/FT<song>_<track>.WAV`, songs 01-99), so a
+track is as long as the card allows and any other machine's browser can load it. The four play together
+through a small mixer; one records at a time.
 
-That is two stereo reads plus one stereo write, about 530 KB a second. Four mono tracks with one being
-recorded is three mono reads plus one mono write, about 350 KB a second, so there is room. Not measured: a
-long session (the card filling, a fragmented card), and four separate files open at once.
+- **Record** from the line input (left, right, or both mixed) or as a **bounce** of the other tracks as
+  they sound (level, tone and effects included, to mono). **Replace** writes over what is on the track;
+  **Mix** adds to it (sound on sound). Recording is in place: there is no undo.
+- **Punch** in and out while the tape rolls, with a 3 ms crossfade at both ends. A record from a stop rolls
+  the tape with it. With Sync on and a clock, play, punch in and punch out wait for the next beat.
+- **Loop** a stretch of whole bars. While it loops, each pass plays what the last one recorded, so Replace
+  is "try again until it is right" and Mix is a layered loop. The loop can be laid, moved and resized while
+  the tape rolls. Shortest loop: one second.
+- **Tempo**: with Sync on and a clock locked, a bar is four of the clock's beats; otherwise the song's own
+  Tempo (Setup) gives the bar. A recording always plays at the speed it was made: nothing is stretched.
+- **Mixer**, per track: level, pan, tone (one knob: low-pass to the left of noon, high-pass to the right),
+  send (to an echo and a reverb, like a Portastudio's effect send), mute.
+- **Click** (off / while recording / always) on the tape's own bars, never recorded. **Count-in**: one bar
+  of clicks before a record from a stop.
+- **Mixdown** (Setup): winds back and rolls the whole song into a stereo take in `usr/REC` through the
+  core's output recorder.
+- A plain mono 16-bit 44.1 kHz WAV dropped on the card under a track's name plays and overdubs as that
+  track. Anything else under that name is refused and left untouched (BAD FILE).
 
-## A first shape (a proposal, not decided)
+## Controls
 
-- Four mono tracks, each its own WAV on the card, in one folder per song. No length limit but the card.
-- One track records at a time from the line input (left, right, or both mixed) while the others play.
-- Tape-style transport: TR1 play / stop from the start or the locate point, TR2 punch in and out on the
-  selected track. The encoder picks the track, as the Looper does now.
-- Per track: level, pan, mute. The Looper's four-lane screen is a good start: a lane per track, the playhead
-  across all four, the selected lane on a white plate, red only on the track that is recording.
-- Reuses what exists: the Sampler's reader (one task owns the card), the recording service, the Looper's
-  screen and its bounce (four into one, to free three tracks).
+| | |
+|---|---|
+| TR1 | tap: play / stop. Hold: back to the start (of the loop, if one is on) |
+| TR2 | tap: record in / out on the selected track. Hold: loop on / off from the bar under the playhead |
+| Encoder turn | track 1-4, then LOOP, then the counter |
+| Encoder press | on a track: mute. On LOOP: loop on / off. On the counter: wind mode (turn = a bar at a time) |
+| Encoder hold | Setup |
+| K5-K8 | the selected track's Level, Pan, Send, Tone |
+| K6, K7 on LOOP | where the loop starts (bars across the song), how long it is (1/2/4/8/16/32 bars) |
 
-## What it would not be
+The knob order follows the module's rule as far as it fits: K5 how it plays (the fader), K6 where (pan;
+the loop's place), K7 how much (send; the loop's length), K8 the filter.
 
-- Not a looper: nothing repeats unless a loop is set. A loop over a stretch of the song (for overdubbing a
-  part until it is right) could come second.
-- Not clock-following: a recording plays back at the speed it was made. It can start on the bar.
+Screen: a tape deck across the top (two reels that turn with the tape, the pack moving from the left reel
+to the right as the song goes by, the head between them coloured by the transport, the counter with bar
+and beat), four lanes with each track's waveform and a meter, then the TR1 / TR2 line and the knob strip.
+Stopped, the selected track's meter shows the input in amber, for setting a level. Red only ever means
+recording.
 
-## To decide
+## How it works
 
-1. The use case Arlo had in mind (his message of 12-27 broke off before it).
-2. A song of minutes recorded track by track, or bar-length loops that happen to live on the card?
-3. One mono track per pass, or the stereo input onto two tracks at once?
-4. Does it replace the Looper in the list under the same name, or arrive as a new machine?
-5. Should it be able to record the module's own output from another machine (a take from Groove onto track
-   1), which would need the "bounce" path, or only the line input?
+- One reader task owns the card. It streams all four files into four PSRAM rings in playback order, half a
+  second ahead of the playhead, so a loop's wrap is already in the ring and the audio task never seeks.
+- The audio task writes what is recorded into a ring with markers at every jump; the reader writes it into
+  the track's file before it reads, which is why the next pass of a loop finds it.
+- Line-input takes are written 600 frames (13.6 ms) earlier than the playhead: the round trip through the
+  output and input. **That figure is a guess and has to be measured on the unit** (record the output back
+  into the input: the copy should sit exactly on the original).
+- Our own files start their audio at byte 512, so reads and writes are whole card sectors.
+- Track pictures come from what the reader reads anyway, plus a quiet scan of each track while stopped.
+
+## Checked in the simulator (`~/claude09/hostsim/out/fourtrack_test`, GREEN)
+
+Record from a stop lands every frame where it was heard; the header is right and macOS reads the file;
+playback is the file frame for frame through a loop, a loop change while running and loop off (18,881
+blocks compared); Replace keeps the last pass and Mix sums every pass; a bounce is track 1 + track 2
+exactly; level and pan; start, punch in and punch out on the beat; the count-in; the echo one beat later at
+the right level; a plain WAV from elsewhere plays, overdubs and keeps its length; a stereo file is refused
+and unchanged; clear; the song comes back after a restart.
+
+## Not checked: needs the unit
+
+1. That it runs at all on the hardware: the reader's stack, memory (about 1.5 MB of PSRAM with the echo and
+   reverb), the audio task's cost.
+2. The card under real load: three reads and an in-place write in one task. The 12-27 measurement (two
+   stereo reads and a stereo write, 60 s, no starves) says there is room, but seeking back and forth in one
+   long file is new. The status line counts starved blocks (S), dropped record frames (D) and card errors (E).
+3. The latency figure above.
+4. Mixdown: the simulator has no output recorder, so only its steps were exercised.
+5. Everything by ear and by hand: the punch fades, the tone knob's range, the echo and reverb levels, the
+   reels at the screen's real frame rate.
+
+## Left for later, or to decide
+
+- Stereo in one pass (the stereo input onto two tracks at once).
+- Varispeed, as on a Portastudio's pitch knob.
+- A web card. The Remote tab's generic settings form works; `{"do":"play"|"rec"|"home"|"loop"|"clear"}`
+  through `/remote/params` drives the transport.
+- Does it take the Looper's place in the list? The Looper is still in the code, hidden.
+- A track cannot be moved or copied to another track, and there is no undo. A bounce is the way round both.
+- The sums inside the mixer still hard-clip at full scale before the master's soft limiter: four loud tracks
+  at full level will distort. A bounce clips the same way.

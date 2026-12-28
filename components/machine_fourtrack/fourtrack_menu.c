@@ -296,7 +296,7 @@ static void bottom_update(bool force)
     const bool out_soon = ft.rec_on && (ft.rec_out_arm || ft.rec_out);
     snprintf(b, sizeof(b), ft.rec_on ? (out_soon ? "OUT %d" : "REC %d") : ft.rec_wait ? "WAIT %d" : ft.src == FT_SRC_TRACKS ? "BOUNCE %d" : "RECORD %d", (ft.rec_on ? ft.rec_trk : ft.sel) + 1);
     const btnline_t l = { .a = ft.arm_play ? "WAIT" : ft.playing ? "STOP" : "PLAY", .b = b,
-                          .r = ft.mixdown ? "MIXDOWN" : ft.count > 0 ? "COUNT" : ft.loading ? "LOADING" : ft.io_err ? "CARD ERR" : ft.rec_drop ? "DROPPED" : ft.sync ? (ft.locked ? "CLOCK" : "NO CLOCK") : "FREE",
+                          .r = ft.mixdown ? "MIXDOWN" : ft.count > 0 ? "COUNT" : ft.loading ? "LOADING" : ft.tr[ft.sel & 3].bad ? "BAD FILE" : ft.io_err ? "CARD ERR" : ft.rec_drop ? "DROPPED" : ft.sync ? (ft.locked ? "CLOCK" : "NO CLOCK") : "FREE",
                           .ca = ft.arm_play ? C_WAIT : ft.playing ? C_PLAY : BTNLINE_PLAIN,
                           .cb = ft.rec_on ? C_REC : ft.rec_wait ? C_WAIT : BTNLINE_PLAIN, .badge_b = ft.rec_on,
                           .cr = ft.mixdown ? C_REC : (ft.loading || ft.count > 0) ? C_WAIT : (ft.io_err || ft.rec_drop) ? C_REC : BTNLINE_PLAIN };
