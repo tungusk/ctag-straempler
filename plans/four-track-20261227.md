@@ -117,6 +117,13 @@ first suspect. After an undo the file keeps its longer size on the card; the WAV
 5. Everything by ear and by hand: the punch fades, the tone knob's range, the echo and reverb levels, the
    reels at the screen's real frame rate.
 
+## The web card
+
+A 4TRACK card appears on the web page while the machine runs: Play / Stop, Record, Home, Loop, Undo take, song,
+record source and mode, and for each track a select, mute, clear and Level / Pan / Send / Tone sliders. It keeps
+no state and runs no timer: it reads the unit when shown, 0.8 s after an edit and on its refresh link. Seen only
+as a drawing outside a browser so far.
+
 ## Left for later, or to decide
 
 - `tools/bench/fourtrack_bench.py` is the first thing to run when the unit is back: a 20 s take, a loop
