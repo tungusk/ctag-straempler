@@ -46,6 +46,7 @@ static int  s_item;                  // 0..3 a track, 4 = LOOP, 5 = the counter 
 static bool s_wind;
 static kstrip_t s_strip;
 static uint32_t s_view;              // frames across the lanes
+static uint32_t s_view0;             // the frame at their left edge (a loop fills the lanes: it is all the tape does)
 static unsigned s_fsig[FT_TRACKS];
 static uint16_t s_col[FT_TRACKS][LN_W];      // what each column of each lane shows (0xFFFF = draw it)
 static int  s_vu[FT_TRACKS], s_vuf[FT_TRACKS];
@@ -57,14 +58,14 @@ static unsigned s_hsig, s_dsig;
 
 static uint32_t view_len(void)
 {
+    if (ft.loop_on && ft.loop_b > ft.loop_a + 1000) return ft.loop_b - ft.loop_a;
     uint32_t v = fourtrack_song_len();
-    if (ft.loop_on && ft.loop_b > v) v = ft.loop_b;
     if (ft.pos > v) v = ft.pos;
     const uint32_t min = (uint32_t)(ft.bar_frames > 1000.0f ? ft.bar_frames * 8.0f : FT_RATE * 16.0f);
     if (v < min) v = min;
     return v + v / 16;               // a little room at the right
 }
-static int fx(uint32_t f) { const uint64_t x = (uint64_t)f * LN_W / (s_view ? s_view : 1); return (int)(x >= LN_W ? LN_W - 1 : x); }
+static int fx(uint32_t f) { if (f < s_view0) return 0; const uint64_t x = (uint64_t)(f - s_view0) * LN_W / (s_view ? s_view : 1); return (int)(x >= LN_W ? LN_W - 1 : x); }
 
 // ---- the deck: two reels, the tape between them past a head, the counter ----
 static const color_t C_FLG = {58, 62, 74}, C_SPK = {44, 44, 52};
@@ -161,7 +162,7 @@ static uint16_t col_want(int k, int x, int hx, int la, int lb)
 {
     const ft_track_t *t = &ft.tr[k];
     uint16_t v = 0;
-    const uint32_t f0 = (uint32_t)((uint64_t)x * s_view / LN_W), f1 = (uint32_t)((uint64_t)(x + 1) * s_view / LN_W);
+    const uint32_t f0 = s_view0 + (uint32_t)((uint64_t)x * s_view / LN_W), f1 = s_view0 + (uint32_t)((uint64_t)(x + 1) * s_view / LN_W);
     if (t->len && f0 < t->len) {
         v |= 0x20;                                          // there is tape here
         int pk = 0;
@@ -219,7 +220,8 @@ static void lane_frame(int k)
 static void lanes_update(bool force)
 {
     const uint32_t v = view_len();
-    if (v > s_view || v < s_view - s_view / 3 || !s_view) { s_view = v; force = true; }
+    const uint32_t v0 = ft.loop_on && ft.loop_b > ft.loop_a + 1000 ? ft.loop_a : 0;
+    if (v > s_view || v < s_view - s_view / 3 || !s_view || v0 != s_view0) { s_view = v; s_view0 = v0; force = true; }
     if (force) memset(s_col, 0xFF, sizeof(s_col));
     const int hx = fx(ft.pos), la = fx(ft.loop_a), lb = fx(ft.loop_b ? ft.loop_b - 1 : 0);
     int budget = force ? 4 * LN_W : 160;                    // columns a frame: the bus is shared with the sound's memory
@@ -336,7 +338,7 @@ static void full_redraw(void)
     TFT_fillScreen(C_BG);
     TFT_fillRoundRect(2, DK_Y, _width - 4, DK_H, 6, C_DECK);
     TFT_drawRoundRect(2, DK_Y, _width - 4, DK_H, 6, C_DIM);
-    s_view = view_len(); s_pack[0] = s_pack[1] = -1;
+    s_view = view_len(); s_view0 = ft.loop_on && ft.loop_b > ft.loop_a + 1000 ? ft.loop_a : 0; s_pack[0] = s_pack[1] = -1;
     deck_tape(true); deck_reels(true); deck_text(true);
     lanes_update(true);
     kstrip_reset(&s_strip);
