@@ -117,6 +117,15 @@ first suspect. After an undo the file keeps its longer size on the card; the WAV
 5. Everything by ear and by hand: the punch fades, the tone knob's range, the echo and reverb levels, the
    reels at the screen's real frame rate.
 
+## Hear and see it without the unit
+
+- `~/claude09/hostsim/out/shots/4track_demo.wav`: 46 s of the simulator's output. A drum loop goes onto track 1
+  and becomes a two-bar loop (First Take), track 2 is recorded at half speed and comes back an octave up and
+  double time, panned left, then goes into the echo and reverb, then the pitch drops 10 % and returns.
+- `~/claude09/hostsim/out/shots/4track_*.png`: the screen recording, in a loop, with the strip marks, during a
+  stereo take, Setup, and the web card.
+- While a loop is on it fills the lanes edge to edge; with it off the lanes show the whole song (8 bars at least).
+
 ## The web card
 
 A 4TRACK card appears on the web page while the machine runs: Play / Stop, Record, Home, Loop, Undo take, song,
