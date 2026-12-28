@@ -256,9 +256,9 @@ static void lanes_update(bool force)
         if (!force && key == s_vu[k]) continue;
         const int y = LN_Y + k * LN_H + 5, h = 8;
         const int hot = VU_W * 42 / 48;                     // the last 6 dB
-        TFT_fillRect(VU_X, y, px < hot ? px : hot, h, rec ? C_REC : ready ? C_WAIT : C_PLAY);
+        if (px > 0) TFT_fillRect(VU_X, y, px < hot ? px : hot, h, rec ? C_REC : ready ? C_WAIT : C_PLAY);      // (a width of 0 draws one column)
         if (px > hot) TFT_fillRect(VU_X + hot, y, px - hot, h, C_WAIT);
-        TFT_fillRect(VU_X + px, y, VU_W - px, h, (color_t){26, 28, 36});
+        if (px < VU_W) TFT_fillRect(VU_X + px, y, VU_W - px, h, (color_t){26, 28, 36});
         s_vu[k] = key;
     }
     ft.vu_in = 0;
@@ -272,7 +272,7 @@ static void lanes_update(bool force)
         const color_t on = t->mute ? C_DIM : C_TXT, dim = (color_t){40, 44, 56};
         TFT_fillRect(VU_X, y, VU_W, 8, C_BG);
         TFT_drawFastHLine(VU_X, y + 1, VU_W, dim);                                   // level
-        TFT_fillRect(VU_X, y, t->level * VU_W / 255, 3, on);
+        if (t->level * VU_W / 255 > 0) TFT_fillRect(VU_X, y, t->level * VU_W / 255, 3, on);
         TFT_drawFastHLine(VU_X, y + 6, 28, dim);                                     // pan: a dot on a line
         TFT_fillRect(VU_X + t->pan * 26 / 255, y + 5, 3, 3, on);
         TFT_drawFastHLine(VU_X + 34, y + 6, 12, dim);                                // send

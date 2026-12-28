@@ -241,7 +241,8 @@ static bool do_loop(void)                 // false: the last change has not take
 // (a loop's passes overlap), and puts the lengths back.
 #define FT_UREC   (512 + FT_CHUNK * 2)      // a record: a sector of header, then the frames
 #define FT_UMAX   16384                     // records (about 12 minutes of one track, 6 of a pair); past it the take cannot be taken back
-static FILE *s_uf; static int s_ufd = -1; static uint32_t s_un; static bool s_uvalid;      // (opened as the tracks are, used through its descriptor) static bool s_uvalid;
+static FILE *s_uf; static int s_ufd = -1; static uint32_t s_un; static bool s_uvalid;
+static bool s_ufile;                      // the journal is on the card (it is only held open while a take runs or is taken back: the card allows five open files, and the tracks are four)      // (opened as the tracks are, used through its descriptor) static bool s_uvalid;
 static uint8_t *s_ustage;                  // FT_UREC bytes, internal
 static uint32_t s_len0[FT_TRACKS];         // the lengths before the journalled take
 static uint32_t s_lenpre[FT_TRACKS]; static bool s_latched;      // the lengths when the reader first saw this record asked for, with the last take all on the card
@@ -249,7 +250,7 @@ static void undo_path(char *p, size_t n) { snprintf(p, n, "/sdcard/usr/LOOPS/FT%
 static void undo_drop(void)
 {
     ft.undo_ok = false; s_uvalid = false; s_un = 0;
-    if (s_ufd >= 0) { char p[64]; undo_path(p, sizeof(p)); sd_lock_take(); fclose(s_uf); remove(p); sd_lock_give(); s_uf = NULL; s_ufd = -1; }
+    if (s_uf || s_ufile) { char p[64]; undo_path(p, sizeof(p)); sd_lock_take(); if (s_uf) fclose(s_uf); remove(p); sd_lock_give(); s_uf = NULL; s_ufd = -1; s_ufile = false; }
 }
 static void undo_begin(void)
 {
@@ -259,7 +260,7 @@ static void undo_begin(void)
     sd_lock_take();
     s_uf = fopen(p, "w+b"); s_ufd = s_uf ? fileno(s_uf) : -1;
     sd_lock_give();
-    s_uvalid = s_ufd >= 0;
+    s_uvalid = s_ufd >= 0; s_ufile = s_uvalid;
     memcpy(s_len0, s_lenpre, sizeof(s_len0));
 }
 static void undo_note(int k, uint32_t wf, uint32_t n, const int16_t *ring, uint32_t rd)
@@ -278,7 +279,9 @@ static void undo_note(int k, uint32_t wf, uint32_t n, const int16_t *ring, uint3
 static void do_seek(uint32_t to);
 static void undo_take(void)
 {
-    if (!ft.undo_ok || !s_uvalid || s_ufd < 0) return;
+    if (!ft.undo_ok || !s_uvalid || !s_ufile) return;
+    { char p[64]; undo_path(p, sizeof(p)); sd_lock_take(); s_uf = fopen(p, "r+b"); sd_lock_give(); s_ufd = s_uf ? fileno(s_uf) : -1; }
+    if (s_ufd < 0) { undo_drop(); ft.io_err++; return; }
     ft.undo_ok = false; ft.loading = true;
     bool touched[FT_TRACKS] = { false };
     uint32_t i = s_un;
@@ -436,7 +439,9 @@ static void reader_task(void *pv)
             if (ready && ft.rec_wait && !ft.prep_req && ft.rd_rn == ft.rn && !ft.rec_fin) { undo_begin(); s_latched = false; ft.rec_trk = k0; ft.rec_pair = pair; ft.prep_req = true; }
         }
         if (drain_rec()) did = true;
-        if (ft.rec_fin && ft.rd_rn == ft.rn && !ft.rec_on) { ft.rec_fin = false; patch_hdr(ft.rec_trk); if (ft.rec_pair) patch_hdr(ft.rec_trk + 1); ft.undo_ok = s_uvalid; ft.song_gen++; did = true; }
+        if (ft.rec_fin && ft.rd_rn == ft.rn && !ft.rec_on) { ft.rec_fin = false; patch_hdr(ft.rec_trk); if (ft.rec_pair) patch_hdr(ft.rec_trk + 1); 
+            if (s_uf) { sd_lock_take(); fclose(s_uf); sd_lock_give(); s_uf = NULL; s_ufd = -1; }      // (the take is over: give the fifth file back)
+            ft.undo_ok = s_uvalid && s_ufile; ft.song_gen++; did = true; }
         if (fill_rings()) did = true;
         // stopped and idle: read through the tracks for their pictures (a few bursts a tick, never while the tape rolls)
         if (!did && !ft.playing && !ft.arm_play && !ft.rec_wait) {
@@ -461,23 +466,43 @@ static void reader_task(void *pv)
 }
 
 // ---- lifecycle ---------------------------------------------------------------
+// PSRAM is read through a small two-way cache whose sets repeat every 16 KB. Several streams that advance in step
+// from bases the same distance into those 16 KB land in one set and throw each other out on every frame; so each
+// stream's base is put at its own place in the 16 KB.
+static void *s_rawp[8];
+static int16_t *alloc_phase(int slot, size_t samples, bool zero)
+{
+    uint8_t *raw = heap_caps_malloc(samples * sizeof(int16_t) + 32768, MALLOC_CAP_SPIRAM);
+    s_rawp[slot] = raw;
+    if (!raw) return NULL;
+    uint8_t *p = (uint8_t *)(((uintptr_t)raw + 16383) & ~(uintptr_t)16383) + (size_t)slot * 2048;
+    if (zero) memset(p, 0, samples * sizeof(int16_t));
+    return (int16_t *)p;
+}
+static void free_phase(void)
+{
+    for (int i = 0; i < 8; i++) { free(s_rawp[i]); s_rawp[i] = NULL; }
+    for (int k = 0; k < FT_TRACKS; k++) ft.ring[k] = NULL;
+    ft.recring = ft.recring2 = ft.undo1 = ft.undo2 = NULL;
+}
+
 static esp_err_t fourtrack_start(void)
 {
     if (!worker_idle(&s_rd, 3000)) { ESP_LOGE(TAG, "old reader still running"); return ESP_ERR_INVALID_STATE; }
     memset(&ft, 0, sizeof(ft));
     bool ok = true;
     for (int k = 0; k < FT_TRACKS; k++) {
-        ft.ring[k] = heap_caps_calloc(FT_RING, sizeof(int16_t), MALLOC_CAP_SPIRAM);
+        ft.ring[k] = alloc_phase(k * 2, FT_RING, true);
         if (!ft.ring[k]) ok = false;
         ft.tr[k].level = 200; ft.tr[k].pan = 128; ft.tr[k].tone = 128;
         ft.tr[k].pk = heap_caps_calloc(FT_PKN, 1, MALLOC_CAP_SPIRAM);      // (no peaks = no pictures; the recorder still works)
     }
-    ft.recring = heap_caps_malloc(FT_RECRING * sizeof(int16_t), MALLOC_CAP_SPIRAM);
-    ft.recring2 = heap_caps_malloc(FT_RECRING * sizeof(int16_t), MALLOC_CAP_SPIRAM);
-    ft.undo1 = heap_caps_malloc(FT_RECRING * sizeof(int16_t), MALLOC_CAP_SPIRAM);          // undo is a nicety: without the memory the machine still runs
-    ft.undo2 = heap_caps_malloc(FT_RECRING * sizeof(int16_t), MALLOC_CAP_SPIRAM);
+    ft.recring = alloc_phase(1, FT_RECRING, false);
+    ft.recring2 = alloc_phase(3, FT_RECRING, false);
+    ft.undo1 = alloc_phase(5, FT_RECRING, false);          // undo is a nicety: without the memory the machine still runs
+    ft.undo2 = alloc_phase(7, FT_RECRING, false);
     s_ustage = heap_caps_malloc(FT_UREC, MALLOC_CAP_DMA);
-    if (!ft.undo1 || !ft.undo2 || !s_ustage) { free(ft.undo1); free(ft.undo2); free(s_ustage); ft.undo1 = ft.undo2 = NULL; s_ustage = NULL; }
+    if (!ft.undo1 || !ft.undo2 || !s_ustage) { free(s_rawp[5]); free(s_rawp[7]); s_rawp[5] = s_rawp[7] = NULL; free(s_ustage); ft.undo1 = ft.undo2 = NULL; s_ustage = NULL; }
     ft.undo_ok = false; ft.undo_req = false; s_latched = false;
     s_stage = heap_caps_malloc(FT_CHUNK * sizeof(int16_t), MALLOC_CAP_DMA);
     ft.song = 1; ft.bars = 4; ft.bpm10 = 1200; ft.monitor = true; ft.sync = true; ft.src = FT_SRC_LR; ft.rec_trk = -1;
@@ -492,8 +517,8 @@ static esp_err_t fourtrack_start(void)
     cvmtx_init(&ft.mtx, fourtrack_mtx_labels, FTM_N, ft_mtx_defaults);
     if (!ok || !ft.recring || !ft.recring2 || !s_stage || !worker_spawn(&s_rd, reader_task, "ft_reader", 8192, NULL, 6, NULL)) {
         ESP_LOGE(TAG, "start failed (memory or task)");
-        for (int k = 0; k < FT_TRACKS; k++) { free(ft.ring[k]); ft.ring[k] = NULL; free(ft.tr[k].pk); ft.tr[k].pk = NULL; }
-        free(ft.recring); ft.recring = NULL; free(ft.recring2); ft.recring2 = NULL; free(ft.undo1); free(ft.undo2); free(s_ustage); ft.undo1 = ft.undo2 = NULL; s_ustage = NULL;
+        for (int k = 0; k < FT_TRACKS; k++) { free(ft.tr[k].pk); ft.tr[k].pk = NULL; }
+        free_phase(); free(s_ustage); s_ustage = NULL;
         heap_caps_free(s_stage); s_stage = NULL;
         if (ft.rv_ok) reverb_free(&ft.rv);
         if (ft.dly_ok) fxdelay_free(&ft.dly);
@@ -509,10 +534,10 @@ static void fourtrack_stop(void)
     if (ft.mixdown >= 2) audio_bounce_end();
     ft.mixdown = 0;
     // the reader drains what was recorded and patches the headers on its way out
-    for (int i = 0; i < 100 && (ft.rd_rn != ft.rn || ft.rec_fin); i++) vTaskDelay(1);
+    for (int i = 0; i < 300 && (ft.rd_rn != ft.rn || ft.rec_fin); i++) vTaskDelay(1);      // (the record ring can hold 3 s)
     if (!worker_stop(&s_rd, 5000)) { ESP_LOGE(TAG, "reader did not stop; leaking"); return; }
-    for (int k = 0; k < FT_TRACKS; k++) { free(ft.ring[k]); ft.ring[k] = NULL; free(ft.tr[k].pk); ft.tr[k].pk = NULL; }
-    free(ft.recring); ft.recring = NULL; free(ft.recring2); ft.recring2 = NULL; free(ft.undo1); free(ft.undo2); free(s_ustage); ft.undo1 = ft.undo2 = NULL; s_ustage = NULL;
+    for (int k = 0; k < FT_TRACKS; k++) { free(ft.tr[k].pk); ft.tr[k].pk = NULL; }
+    free_phase(); free(s_ustage); s_ustage = NULL;
     heap_caps_free(s_stage); s_stage = NULL;
     if (ft.rv_ok) { reverb_free(&ft.rv); ft.rv_ok = false; }
     if (ft.dly_ok) { fxdelay_free(&ft.dly); ft.dly_ok = false; }
@@ -662,7 +687,7 @@ static void fourtrack_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHI
                            ft.rec_on = true; }      // (from a stop there is nothing to fade from)
     }
     // (a record from a stop rolls only once its file is ready, so the take has its first frame)
-    static float s_ck_env, s_ck_ph, s_ck_w;      // the click: a short decaying tone, higher on the bar
+    static float s_ck_env, s_ck_w;      // the click: a short decaying tone, higher on the bar
     bool tick = false, tick_bar = false;
     if (ft.arm_play && !ft.loading && !ft.rec_wait && ft.count == 0 && (!quant || beat)) {
         if (ft.rec_on && ft.countin) { ft.count = (int32_t)bar; tick = tick_bar = true; }      // one bar of clicks first
@@ -814,7 +839,7 @@ static void fourtrack_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHI
                 else {
                     if (fp != ft.rec_expect) { ft.mark[ft.mark_w % FT_NMARK].rn = ft.rn; ft.mark[ft.mark_w % FT_NMARK].f = fp; ft.mark_w++; }
                     ft.recring[ft.rn & QMASK] = sv; if (rk2 >= 0) ft.recring2[ft.rn & QMASK] = sv2;
-                    if (ft.undo1) { ft.undo1[ft.rn & QMASK] = (int16_t)old; ft.undo2[ft.rn & QMASK] = (int16_t)old2; }
+                    if (ft.undo1) { ft.undo1[ft.rn & QMASK] = (int16_t)old; if (rk2 >= 0) ft.undo2[ft.rn & QMASK] = (int16_t)old2; }
                     ft.rn++; ft.rec_expect = fp + 1;
                 }
             }
@@ -838,9 +863,11 @@ static void fourtrack_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHI
         const int b = (int)((float)pos / bt);
         if (b != s_bt) { if (s_bt >= 0 || pos < 64) { tick = true; tick_bar = (b & 3) == 0; } s_bt = b; }
     }
-    if (tick) { s_ck_env = 9000.0f; s_ck_ph = 0; s_ck_w = tick_bar ? 0.2508f : 0.1881f; }      // 1760 Hz / 1320 Hz
+    static float s_ck_k, s_ck_y1, s_ck_y2;        // a two-term sine: one multiply a frame
+    if (tick) { s_ck_env = 9000.0f; s_ck_w = tick_bar ? 0.2508f : 0.1881f;      // 1760 Hz / 1320 Hz
+                s_ck_k = 2.0f * cosf(s_ck_w); s_ck_y1 = 0.0f; s_ck_y2 = -sinf(s_ck_w); }
     if (s_ck_env > 1.0f) for (int f = 0; f < frames; f++) {
-        const float c = sinf(s_ck_ph) * s_ck_env; s_ck_ph += s_ck_w; s_ck_env *= 0.9925f;
+        const float c = s_ck_y1 * s_ck_env; const float y = s_ck_k * s_ck_y1 - s_ck_y2; s_ck_y2 = s_ck_y1; s_ck_y1 = y; s_ck_env *= 0.9925f;
         out[f * 2] = sat16((float)(out[f * 2] >> 16) + c) << 16; out[f * 2 + 1] = sat16((float)(out[f * 2 + 1] >> 16) + c) << 16;
     }
     if (ft.monitor && in && ft.mixdown != 3) for (int i = 0; i < MACHINE_BLOCK; i++) out[i] = sat16((float)(out[i] >> 16) + (float)(in[i] >> 16)) << 16;

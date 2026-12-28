@@ -105,6 +105,18 @@ Undo costs one more card write per recorded burst (the old audio comes from the 
 into `usr/LOOPS/FTnn_U.TMP`. That is unmeasured on the unit: if the D counter moves during takes, this is the
 first suspect. After an undo the file keeps its longer size on the card; the WAV header carries the true length.
 
+A fourth review asked what the first flash could trip over. Fixed from it: the undo journal was held open after
+a take, and with four tracks that filled the card's five open-file slots (`CONFIG_FATFS_FS_LOCK=5`), which would
+have made autosave, the file list and Mixdown fail quietly; it is now open only while a take runs or is taken
+back. The eight PSRAM streams the audio task walks in step are now placed apart in the PSRAM cache (they were
+likely to evict each other on every frame). The click no longer calls `sinf` per frame.
+
+Still true and worth knowing: with four tracks on the card, 4Track holds four of the five open-file slots. One is
+left, so Mixdown works, but a file list or an autosave during a take or a Mixdown can fail. Raising
+`CONFIG_FATFS_FS_LOCK` to 8 would remove that; it is a build setting for the whole firmware, so it is left for a
+decision. And the per-block cost on the real chip is unknown: `auspk` with four tracks, echo and reverb playing is
+the first number to read (`tools/bench/fourtrack_bench.py` prints it).
+
 ## Not checked: needs the unit
 
 1. That it runs at all on the hardware: the reader's stack, memory (about 1.5 MB of PSRAM with the echo and
