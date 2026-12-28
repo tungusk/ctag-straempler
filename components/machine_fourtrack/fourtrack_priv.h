@@ -93,6 +93,7 @@ typedef struct {
     volatile bool rec_out, rec_out_arm;   // rec_out: fading out of the take; _arm: waits for the beat first
     float rg;                             // record gain: 0..1 over FT_FADE frames at a punch
     volatile int  rec_trk;
+    volatile uint8_t rec_src;             // the source of the take asked for or running (latched at the press: Setup may move ft.src meanwhile)
     volatile bool rec_pair;               // this take is stereo: rec_trk and rec_trk + 1
     volatile uint32_t rn, rd_rn;          // record ring: written by the audio task / drained by the reader
     struct { uint32_t rn, f; } mark[FT_NMARK];
@@ -112,6 +113,7 @@ typedef struct {
     volatile uint8_t echo, echo_fb, echo_lv, rv_mode, rv_lv;   // the send bus: echo time (0 = off), feedback %, levels %, reverb mode
     reverb_t rv; fxdelay_t dly; bool rv_ok, dly_ok;
     volatile bool sync, monitor;
+    volatile bool tr2_hold;               // TR2 Mode hold: records while the gate is high (a sequencer's gate punches in and out)
     volatile uint8_t click;               // the metronome: 0 off, 1 while recording, 2 whenever the tape rolls
     volatile bool autoloop;               // the first take of an empty song, punched out, becomes the loop (a looper's way in)
     bool take_first;                      // this take began at the song's start with nothing else on the tape
@@ -139,4 +141,4 @@ uint32_t fourtrack_song_len(void);
 extern const char *const fourtrack_echo_names[FT_NECHO];
 void fourtrack_set_reverb(int mode, int level);
 static inline bool ft_is_rec(int k) { return ft.rec_on && (k == ft.rec_trk || (ft.rec_pair && k == ft.rec_trk + 1)); }
-static inline bool ft_is_wait(int k) { return ft.rec_wait && (ft.src == FT_SRC_ST ? (k >> 1) == ((ft.sel & 3) >> 1) : k == (ft.sel & 3)); }
+static inline bool ft_is_wait(int k) { return ft.rec_wait && (ft.rec_src == FT_SRC_ST ? (k >> 1) == ((ft.sel & 3) >> 1) : k == (ft.sel & 3)); }

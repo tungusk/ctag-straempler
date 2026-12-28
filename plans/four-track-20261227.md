@@ -49,6 +49,7 @@ through a small mixer; one records at a time.
 |---|---|
 | TR1 | tap: play / stop. Hold: back to the start (of the loop, if one is on) |
 | TR2 | tap: record in / out on the selected track. Hold: loop on / off from the bar under the playhead |
+| TR2 Mode hold | (Setup) the take lasts as long as the gate is high: a sequencer's gate punches in and out |
 | Encoder turn | track 1-4, then LOOP, then the counter |
 | Encoder press | on a track: mute. On LOOP: loop on / off. On the counter: wind mode (turn = a bar at a time) |
 | Encoder hold | Setup |
@@ -91,7 +92,9 @@ heard, double speed plays the file two frames a frame and records each input fra
 on a rolling tape changes nothing. A read-only review by a second agent found nine things the simulator
 cannot show (it runs tasks one at a time); all but one are fixed: stale audio under a punch-in, the reader
 never sleeping while a loop change waited, echo settings lost after leaving the machine, card reads through
-stdio's small buffer, and four narrow races around song changes and cancelled records. Left: recording onto
+stdio's small buffer, and four narrow races around song changes and cancelled records. A second review of the later
+additions found an array overrun at the top speed, an overflow in the speed interpolation, a way for a take to
+start past a file's end, and the record source being read live during a take; all fixed. Left: recording onto
 an empty track far into a long song first fills the file with silence up to there (about 20 MB at 4 minutes),
 so the amber WAIT can last a while.
 
@@ -108,6 +111,10 @@ so the amber WAIT can last a while.
    reels at the screen's real frame rate.
 
 ## Left for later, or to decide
+
+- `tools/bench/fourtrack_bench.py` is the first thing to run when the unit is back: a 20 s take, a loop
+  overdub, a bounce, a half-speed take and playback under web traffic on a scratch song, reading the starve,
+  drop and card-error counters. It runs GREEN against the simulator.
 
 - Tape speed and Pitch are Setup rows; neither is on a knob or a CV yet.
 - A web card. The Remote tab's generic settings form works; `{"do":"play"|"rec"|"home"|"loop"|"clear"}`

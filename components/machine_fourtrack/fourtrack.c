@@ -251,6 +251,13 @@ static bool drain_rec(void)
         if (jump) { uint32_t to = ft.mark[ft.mark_r % FT_NMARK].rn - rd; if (to < n) n = to; }
         if (n > 256 && ((wf + n) & 255) && n > ((wf + n) & 255)) n -= (wf + n) & 255;      // end on a sector, so the next burst starts on one
         if (!n) continue;
+        // the take must never start past a file's end (the card would leave whatever was there before in the gap)
+        for (int kk = k; kk >= 0 && kk <= k + (ft.rec_pair ? 1 : 0) && kk < FT_TRACKS; kk++)
+            while (s_f[kk] && ft.tr[kk].len < wf) {
+                uint32_t z = wf - ft.tr[kk].len; if (z > FT_CHUNK) z = FT_CHUNK;
+                memset(s_stage, 0, z * 2);
+                if (!put_frames(kk, ft.tr[kk].len, z)) break;
+            }
         for (uint32_t i = 0; i < n; i++) s_stage[i] = ft.recring[(rd + i) & QMASK];
         if (k >= 0 && k < FT_TRACKS && s_f[k]) { put_frames(k, wf, n); pk_note(k, wf, s_stage, n, true); }
         if (ft.rec_pair && k >= 0 && k + 1 < FT_TRACKS && s_f[k + 1]) {
@@ -320,7 +327,7 @@ static void reader_task(void *pv)
         if (ft.loop_req) { ft.loop_req = false; if (do_loop()) did = true; }      // (a deferred one must not keep this task from sleeping)
         // a record was asked for: the file must exist and reach the playhead (silence up to it)
         if (ft.rec_wait && !ft.rec_on) {
-            const bool pair = ft.src == FT_SRC_ST;
+            const bool pair = ft.rec_src == FT_SRC_ST;
             const int k0 = pair ? (ft.sel & 2) : (ft.sel & 3), k1 = pair ? k0 + 1 : k0;
             bool ready = true;
             for (int k = k0; k <= k1 && ft.rec_wait; k++) {
@@ -454,7 +461,7 @@ static const uint8_t ft_bar_ladder[6] = { 1, 2, 4, 8, 16, 32 };
 static int16_t  s_raw[FT_TRACKS][MACHINE_BLOCK / 2];
 static float    s_strip[FT_TRACKS][MACHINE_BLOCK / 2], s_rgv[MACHINE_BLOCK / 2];
 // the tape frames that passed the head in this block (two per output frame at double speed)
-static struct { uint8_t f; int16_t old, old2; uint32_t pn, pos; } s_x[MACHINE_BLOCK + 4];
+static struct { uint8_t f; int16_t old, old2; uint32_t pn, pos; } s_x[MACHINE_BLOCK * 2];      // (at the top speed, 2.24 frames a frame, a block passes 72)
 static bool     s_adv[MACHINE_BLOCK / 2];
 static int16_t  s_send16[MACHINE_BLOCK];
 static int32_t  s_echo[MACHINE_BLOCK], s_dry[MACHINE_BLOCK];
@@ -501,8 +508,14 @@ static void fourtrack_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHI
     const tg_event_t e2 = trig_gate_step_ex(&s_tg[1], d2, io->trig_rising & 2, frames);
     if (e1 == TG_REL_SHORT) ft.cmd_play = 1;
     if (e1 == TG_HOLD)      ft.cmd_home = 1;
-    if (e2 == TG_REL_SHORT) ft.cmd_rec = 1;
-    if (e2 == TG_HOLD)      ft.cmd_loop = 1;
+    if (ft.tr2_hold) {                // the gate IS the punch: in when it rises, out when it falls
+        const bool busy = ft.rec_on || ft.rec_wait;
+        if (e2 == TG_PRESS && !busy) ft.cmd_rec = 1;
+        if ((e2 == TG_REL_SHORT || e2 == TG_REL_LONG) && busy && !ft.rec_out && !ft.rec_out_arm) ft.cmd_rec = 1;
+    } else {
+        if (e2 == TG_REL_SHORT) ft.cmd_rec = 1;
+        if (e2 == TG_HOLD)      ft.cmd_loop = 1;
+    }
 
     double cb = 0; const bool lk = ft_clock_beats(&cb);
     static double s_cb_prev;
@@ -540,7 +553,7 @@ static void fourtrack_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHI
         ft.cmd_rec = 0;
         if (ft.rec_wait || ft.count > 0) { rec_stop(); ft.arm_play = false; ft.count = 0; }  // changed their mind
         else if (ft.rec_on) { if (ft.rec_out || ft.rec_out_arm) { } else if (quant && ft.playing) ft.rec_out_arm = true; else ft.rec_out = true; }
-        else { ft.rec_wait = true; if (!ft.playing) ft.arm_play = true; }                     // record from a stop: roll the tape too
+        else { ft.rec_src = ft.src; ft.rec_wait = true; if (!ft.playing) ft.arm_play = true; }                     // record from a stop: roll the tape too
     }
     if (ft.prep_req && !ft.rec_wait) ft.prep_req = false;            // the record was called off while the file was being made
     if (ft.rec_out_arm && (beat || !quant)) { ft.rec_out_arm = false; ft.rec_out = true; }
@@ -568,7 +581,7 @@ static void fourtrack_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHI
 
     const int rk = ft.rec_on ? ft.rec_trk : -1;
     const int rk2 = rk >= 0 && ft.rec_pair ? rk + 1 : -1;
-    const int src = rk2 >= 0 ? FT_SRC_ST : ft.src == FT_SRC_ST ? FT_SRC_LR : ft.src;      // (the take's kind was fixed when it began)
+    const int src = ft.rec_on || ft.rec_wait ? ft.rec_src : ft.src;       // (a take's source was fixed at the press)
     const uint32_t step0 = ft.speed == 0 ? 32768u : ft.speed == 2 ? 131072u : 65536u;
     const uint32_t step = (uint32_t)((int32_t)step0 + (int32_t)step0 * ft.pitch / 100);  // tape frames per output frame, Q16
     const uint32_t lat = src == FT_SRC_TRACKS ? 0 : (uint32_t)(((uint64_t)FT_LAT * step) >> 16);   // the round trip, in tape frames
@@ -585,7 +598,7 @@ static void fourtrack_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHI
             else {
                 for (int k = 0; k < FT_TRACKS; k++) {
                     const int a = ft.ring[k][pn & RMASK];
-                    s_raw[k][f] = frac ? (int16_t)(a + ((((int)ft.ring[k][(pn + 1) & RMASK] - a) * (int)frac) >> 16)) : (int16_t)a;
+                    s_raw[k][f] = frac ? (int16_t)(a + ((((int)ft.ring[k][(pn + 1) & RMASK] - a) * (int)(frac >> 1)) >> 15)) : (int16_t)a;      // (a 16-bit step times a 15-bit fraction fits in 32 bits)
                 }
                 s_adv[f] = true;
                 frac += step;
@@ -595,10 +608,10 @@ static void fourtrack_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHI
                     pos = ft_map(&ft.cur, pn);
                     ft.poshist[pn & (FT_HIST - 1)] = pos;
                     // (kept whether or not a take is running: a punch-in reaches back `lat` frames for what was there)
-                    const int hk = rk >= 0 ? rk : ft.src == FT_SRC_ST ? (ft.sel & 2) : (ft.sel & 3);
+                    const int hk = rk >= 0 ? rk : src == FT_SRC_ST ? (ft.sel & 2) : (ft.sel & 3);
                     const int16_t old = ft.ring[hk][pn & RMASK], old2 = ft.ring[(hk + 1) & 3][pn & RMASK];
                     ft.oldhist[pn & (FT_HIST - 1)] = old; ft.oldhist2[pn & (FT_HIST - 1)] = old2;
-                    s_x[nx].f = (uint8_t)f; s_x[nx].old = old; s_x[nx].old2 = old2; s_x[nx].pn = pn; s_x[nx].pos = pos; nx++;
+                    if (nx < MACHINE_BLOCK * 2) { s_x[nx].f = (uint8_t)f; s_x[nx].old = old; s_x[nx].old2 = old2; s_x[nx].pn = pn; s_x[nx].pos = pos; nx++; }
                     pn++;
                 }
                 if (rk >= 0) { if (!ft.rec_out) { rg += 1.0f / FT_FADE; if (rg > 1.0f) rg = 1.0f; } else { rg -= 1.0f / FT_FADE; if (rg < 0.0f) rg = 0.0f; } }
@@ -625,7 +638,7 @@ static void fourtrack_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHI
             s_c[k].gl = cosf(p * 1.5707963f) * 1.41421356f; s_c[k].gr = sinf(p * 1.5707963f) * 1.41421356f;
             if (t->pan >= 126 && t->pan <= 130) s_c[k].gl = s_c[k].gr = 1.0f;           // centre is unity on both sides
             s_c[k].fc = 0;
-            if (tone < 126)      s_c[k].fc = svf_coef(120.0f * powf(150.0f, (float)tone / 126.0f), (float)FT_RATE, 1.2f);            // low-pass, 120 Hz .. 18 kHz
+            if (tone < 126)      s_c[k].fc = svf_coef(120.0f * powf(150.0f, (float)tone / 126.0f), (float)FT_RATE, 2.0f);            // low-pass, 120 Hz .. 18 kHz
             else if (tone > 130) s_c[k].fc = svf_coef(20.0f * powf(250.0f, (float)(tone - 130) / 125.0f), (float)FT_RATE, 1.2f);     // high-pass, 20 Hz .. 5 kHz
         }
         const float lv = s_c[k].lv, gl = s_c[k].gl, gr = s_c[k].gr, fc = s_c[k].fc, fq = 1.2f;
@@ -752,7 +765,7 @@ static cJSON *fourtrack_preset_save(void)
     cJSON_AddNumberToObject(o, "bpm10", ft.bpm10);
     cJSON_AddNumberToObject(o, "sel", ft.sel);
     cJSON_AddNumberToObject(o, "labar", ft.la_bar);
-    cJSON_AddBoolToObject(o, "aloop", ft.autoloop);
+    cJSON_AddBoolToObject(o, "aloop", ft.autoloop); cJSON_AddBoolToObject(o, "t2h", ft.tr2_hold);
     cJSON_AddNumberToObject(o, "spd", ft.speed); cJSON_AddNumberToObject(o, "pit", ft.pitch);
     cJSON_AddNumberToObject(o, "click", ft.click); cJSON_AddBoolToObject(o, "cin", ft.countin);
     cJSON_AddNumberToObject(o, "echo", ft.echo); cJSON_AddNumberToObject(o, "efb", ft.echo_fb); cJSON_AddNumberToObject(o, "elv", ft.echo_lv);
@@ -789,6 +802,7 @@ static void fourtrack_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "click")) && cJSON_IsNumber(j)) ft.click = (uint8_t)clampi(j->valueint, 0, 2);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "pit")) && cJSON_IsNumber(j)) ft.pitch = (int8_t)clampi(j->valueint, -12, 12);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "spd")) && cJSON_IsNumber(j)) ft.speed = (uint8_t)clampi(j->valueint, 0, 2);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "t2h"))) ft.tr2_hold = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "aloop"))) ft.autoloop = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "cin"))) ft.countin = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "labar")) && cJSON_IsNumber(j)) ft.la_bar = (uint16_t)clampi(j->valueint, 0, 9999);
@@ -828,7 +842,7 @@ static int ft_inputs(machine_input_t *o, int max)
 {
     int n = 0;
     MI_ADD(mi("play / stop (hold: to the start)", 8));
-    MI_ADD(mi("record in / out (hold: loop)", 9));
+    MI_ADD(mi(ft.tr2_hold ? "record while high" : "record in / out (hold: loop)", 9));
     return n;
 }
 

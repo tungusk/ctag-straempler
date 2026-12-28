@@ -140,7 +140,7 @@ static void deck_text(bool force)
     const float bpm = bar > 1000.0f ? 4.0f * 60.0f * FT_RATE / bar : 0.0f;
     char sp[12] = "";
     if (ft.pitch) snprintf(sp, sizeof(sp), " %+d%%", ft.pitch);
-    snprintf(s, sizeof(s), "SONG %02d  %d.%d  %.1f%s%s%s", ft.song, barn, beat, bpm, ft.locked && ft.sync ? " CLK" : "", ft.speed == 0 ? " x1/2" : ft.speed == 2 ? " x2" : "", sp);
+    snprintf(s, sizeof(s), "S%02d  %d.%d  %.1f%s%s%s", ft.song, barn, beat, bpm, ft.locked && ft.sync ? " CLK" : "", ft.speed == 0 ? " x1/2" : ft.speed == 2 ? " x2" : "", sp);
     _fg = C_TXT; TFT_print(s, x0 + (w - TFT_getStringWidth(s)) / 2, DK_Y + 29);
     static const char *const srcn[] = { "IN L", "IN R", "IN L+R", "BOUNCE", "STEREO" };
     char lp[24];
@@ -317,7 +317,7 @@ static void bottom_update(bool force)
     const bool again = kstrip_draw(&s_strip, STRIP_Y, c, C_PLAY);
     char b[16];
     const bool out_soon = ft.rec_on && (ft.rec_out_arm || ft.rec_out);
-    const int bt = ft.rec_on ? ft.rec_trk : ft.src == FT_SRC_ST ? (ft.sel & 2) : (ft.sel & 3);
+    const int bt = ft.rec_on ? ft.rec_trk : (ft.rec_wait ? ft.rec_src : ft.src) == FT_SRC_ST ? (ft.sel & 2) : (ft.sel & 3);
     const char *bw = ft.rec_on ? (out_soon ? "OUT" : "REC") : ft.rec_wait ? "WAIT" : ft.src == FT_SRC_TRACKS ? "BOUNCE" : "RECORD";
     if (ft.rec_on ? ft.rec_pair : ft.src == FT_SRC_ST) snprintf(b, sizeof(b), "%s %d+%d", ft.rec_on || ft.rec_wait ? bw : "REC", (bt & 3) + 1, (bt & 3) + 2);
     else snprintf(b, sizeof(b), "%s %d", bw, (bt & 3) + 1);
@@ -393,6 +393,7 @@ static const setup_item_t ft_setup_items[] = {
     {"Rec Mode",   ST_TOGGLE},    // Replace / Mix (add to what is on the track)
     {"Loop Bars",  ST_TOGGLE},
     {"First Take", ST_TOGGLE},    // Loops: the first take of an empty song, punched out, becomes the loop. Runs on: the tape just carries on
+    {"TR2 Mode",   ST_TOGGLE},    // tap: each press punches in or out (hold = loop). hold: records while the gate is high
     {"Sync",       ST_TOGGLE},    // with a clock: play, punch and loop on the beat; the bar comes from the clock
     {"Tempo",      ST_RANGE},     // the song's tempo when no clock gives one
     {"Monitor",    ST_TOGGLE},
@@ -417,20 +418,21 @@ static void ft_setup_val(int i, char *v, size_t n)
         case 2: snprintf(v, n, "%s", ft.mix ? "Mix" : "Replace"); break;
         case 3: snprintf(v, n, "%d", ft.bars); break;
         case 4: snprintf(v, n, "%s", ft.autoloop ? "Loops" : "Runs on"); break;
-        case 5: snprintf(v, n, "%s", ft.sync ? "ON" : "OFF"); break;
-        case 6: snprintf(v, n, "%d", ft.bpm10 / 10); break;
-        case 7: snprintf(v, n, "%s", ft.monitor ? "ON" : "OFF"); break;
-        case 8: snprintf(v, n, "%s", fourtrack_echo_names[ft.echo % FT_NECHO]); break;
-        case 9: snprintf(v, n, "%d%%", ft.echo_fb); break;
-        case 10: snprintf(v, n, "%d%%", ft.echo_lv); break;
-        case 11: snprintf(v, n, "%s", ft.rv_mode == RV_OFF ? "Off" : reverb_mode_name(ft.rv_mode)); break;
-        case 12: snprintf(v, n, "%d%%", ft.rv_lv); break;
-        case 13: snprintf(v, n, "%s", ft.speed == 0 ? "Half" : ft.speed == 2 ? "Double" : "Normal"); break;
-        case 14: snprintf(v, n, "%+d%%", ft.pitch); break;
-        case 15: snprintf(v, n, "%s", ft.click == 0 ? "Off" : ft.click == 1 ? "Record" : "Always"); break;
-        case 16: snprintf(v, n, "%s", ft.countin ? "1 bar" : "Off"); break;
-        case 17: snprintf(v, n, "%s", ft.mixdown ? "running" : "to usr/REC"); break;
-        case 18: snprintf(v, n, "track %d", ft.sel + 1); break;
+        case 5: snprintf(v, n, "%s", ft.tr2_hold ? "hold" : "tap"); break;
+        case 6: snprintf(v, n, "%s", ft.sync ? "ON" : "OFF"); break;
+        case 7: snprintf(v, n, "%d", ft.bpm10 / 10); break;
+        case 8: snprintf(v, n, "%s", ft.monitor ? "ON" : "OFF"); break;
+        case 9: snprintf(v, n, "%s", fourtrack_echo_names[ft.echo % FT_NECHO]); break;
+        case 10: snprintf(v, n, "%d%%", ft.echo_fb); break;
+        case 11: snprintf(v, n, "%d%%", ft.echo_lv); break;
+        case 12: snprintf(v, n, "%s", ft.rv_mode == RV_OFF ? "Off" : reverb_mode_name(ft.rv_mode)); break;
+        case 13: snprintf(v, n, "%d%%", ft.rv_lv); break;
+        case 14: snprintf(v, n, "%s", ft.speed == 0 ? "Half" : ft.speed == 2 ? "Double" : "Normal"); break;
+        case 15: snprintf(v, n, "%+d%%", ft.pitch); break;
+        case 16: snprintf(v, n, "%s", ft.click == 0 ? "Off" : ft.click == 1 ? "Record" : "Always"); break;
+        case 17: snprintf(v, n, "%s", ft.countin ? "1 bar" : "Off"); break;
+        case 18: snprintf(v, n, "%s", ft.mixdown ? "running" : "to usr/REC"); break;
+        case 19: snprintf(v, n, "track %d", ft.sel + 1); break;
         default: v[0] = 0; break;
     }
 }
@@ -446,32 +448,33 @@ static void ft_setup_adj(int i, int dir)
                   for (int q = 0; q < 6; q++) if (bt[q] == ft.bars) k = q;
                   ft.bars = bt[(k + (d > 0 ? 1 : 5)) % 6]; if (ft.loop_on) ft.cmd_loop = 2; break; }
         case 4: ft.autoloop = !ft.autoloop; break;
-        case 5: ft.sync = !ft.sync; break;
-        case 6: ft.bpm10 = (uint16_t)stepc(ft.bpm10, d * 10, 400, 2400); if (ft.loop_on) ft.cmd_loop = 2; break;
-        case 7: ft.monitor = !ft.monitor; break;
-        case 8: ft.echo = (uint8_t)((ft.echo + (d > 0 ? 1 : FT_NECHO - 1)) % FT_NECHO); break;
-        case 9: ft.echo_fb = (uint8_t)stepc(ft.echo_fb, d * 5, 0, 90); break;
-        case 10: ft.echo_lv = (uint8_t)stepc(ft.echo_lv, d * 5, 0, 100); break;
-        case 11: fourtrack_set_reverb((ft.rv_mode + (d > 0 ? 1 : RV_N_MODES - 1)) % RV_N_MODES, ft.rv_lv); break;
-        case 12: fourtrack_set_reverb(ft.rv_mode, stepc(ft.rv_lv, d * 5, 0, 100)); break;
-        case 13: ft.speed = (uint8_t)stepc(ft.speed, d, 0, 2); break;
-        case 14: ft.pitch = (int8_t)stepc(ft.pitch, d, -12, 12); break;
-        case 15: ft.click = (uint8_t)((ft.click + (d > 0 ? 1 : 2)) % 3); break;
-        case 16: ft.countin = !ft.countin; break;
+        case 5: ft.tr2_hold = !ft.tr2_hold; break;
+        case 6: ft.sync = !ft.sync; break;
+        case 7: ft.bpm10 = (uint16_t)stepc(ft.bpm10, d * 10, 400, 2400); if (ft.loop_on) ft.cmd_loop = 2; break;
+        case 8: ft.monitor = !ft.monitor; break;
+        case 9: ft.echo = (uint8_t)((ft.echo + (d > 0 ? 1 : FT_NECHO - 1)) % FT_NECHO); break;
+        case 10: ft.echo_fb = (uint8_t)stepc(ft.echo_fb, d * 5, 0, 90); break;
+        case 11: ft.echo_lv = (uint8_t)stepc(ft.echo_lv, d * 5, 0, 100); break;
+        case 12: fourtrack_set_reverb((ft.rv_mode + (d > 0 ? 1 : RV_N_MODES - 1)) % RV_N_MODES, ft.rv_lv); break;
+        case 13: fourtrack_set_reverb(ft.rv_mode, stepc(ft.rv_lv, d * 5, 0, 100)); break;
+        case 14: ft.speed = (uint8_t)stepc(ft.speed, d, 0, 2); break;
+        case 15: ft.pitch = (int8_t)stepc(ft.pitch, d, -12, 12); break;
+        case 16: ft.click = (uint8_t)((ft.click + (d > 0 ? 1 : 2)) % 3); break;
+        case 17: ft.countin = !ft.countin; break;
         default: break;
     }
 }
 static int ft_setup_action(int i)
 {
-    if (i == 17) {                   // the core opens the take's file here; the audio task starts and ends it
+    if (i == 18) {                   // the core opens the take's file here; the audio task starts and ends it
         if (!ft.mixdown && fourtrack_song_len() && audio_bounce_arm()) ft.mixdown = 1;
         return M_FOURTRACK_LIVE;
     }
-    if (i == 18) { ft.clear_trk = ft.sel; ft.clear_req = true; return M_FOURTRACK_LIVE; }
+    if (i == 19) { ft.clear_trk = ft.sel; ft.clear_req = true; return M_FOURTRACK_LIVE; }
     return 0;
 }
 static setup_menu_t ft_setup = {
-    .items = ft_setup_items, .n = 19, .title = "4Track Setup", .aff_label = "Machine", .aff_target = M_MORE,
+    .items = ft_setup_items, .n = 20, .title = "4Track Setup", .aff_label = "Machine", .aff_target = M_MORE,
     .live_target = M_FOURTRACK_LIVE, .render = ft_setup_val, .adjust = ft_setup_adj, .action = ft_setup_action,
 };
 static int setup_handler(int it_id, int event, void *ev_data) { (void)it_id; (void)ev_data; return setup_menu_event(&ft_setup, event); }
