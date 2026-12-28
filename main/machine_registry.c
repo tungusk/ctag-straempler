@@ -1,6 +1,7 @@
 #include "machine.h"
 #include "machine_sampler3.h"
 #include "machine_looper.h"
+#include "machine_fourtrack.h"
 #include "machine_slicer.h"
 #include "machine_granular.h"
 #include "machine_glitch.h"
@@ -34,6 +35,7 @@ const machine_t *const machine_registry[] = {
     // Looper is HIDDEN (12-23, Arlo: "we can return to it later"). The component still compiles; to bring it
     // back add `&machine_looper,` here.
     &machine_slicer,
+    &machine_fourtrack,      // "4Track" — four mono tracks on the card (12-27)
     // Granular and Glitch left the roster 2026-12-23 (Arlo: Tape's work overlaps them; "keep them in the repo
     // but remove them from prod for now"). Their components still compile; to bring one back, add
     // `&machine_granular,` / `&machine_glitch,` here.

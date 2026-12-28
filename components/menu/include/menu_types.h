@@ -98,6 +98,8 @@ typedef enum{
     M_GROOVE_MDETAIL,  // Groove: the master bus in detail
     M_GROOVE_ARR,      // Groove: the arranger's options
     M_GROOVE_TOOLS,    // Groove: pattern tools (copy / paste / clear / new beat)
+    M_FOURTRACK_LIVE,  // 4Track: the four-track card recorder
+    M_FOURTRACK_SETUP,
     M_STUB_HOME,
     M_SETTINGS,
     M_SETTINGS_INPUT,
