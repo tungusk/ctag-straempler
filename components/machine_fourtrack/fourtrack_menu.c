@@ -49,6 +49,7 @@ static uint32_t s_view;              // frames across the lanes
 static unsigned s_fsig[FT_TRACKS];
 static uint16_t s_col[FT_TRACKS][LN_W];      // what each column of each lane shows (0xFFFF = draw it)
 static int  s_vu[FT_TRACKS], s_vuf[FT_TRACKS];
+static unsigned s_mini[FT_TRACKS];
 static int  s_pack[2] = {-1, -1};
 static float s_ang[2];
 static bool s_spk[2];
@@ -251,7 +252,7 @@ static void lanes_update(bool force)
         if (s_vuf[k] > 130) { const float db = 20.0f * log10f((float)s_vuf[k] / 32768.0f); px = (int)((db + 48.0f) / 48.0f * VU_W); if (px < 0) px = 0; if (px > VU_W) px = VU_W; }
         const int key = px + (rec ? 1000 : ready ? 2000 : 0);
         if (!force && key == s_vu[k]) continue;
-        const int y = LN_Y + k * LN_H + 9, h = LN_H - 18;
+        const int y = LN_Y + k * LN_H + 5, h = 8;
         const int hot = VU_W * 42 / 48;                     // the last 6 dB
         TFT_fillRect(VU_X, y, px < hot ? px : hot, h, rec ? C_REC : ready ? C_WAIT : C_PLAY);
         if (px > hot) TFT_fillRect(VU_X + hot, y, px - hot, h, C_WAIT);
@@ -259,6 +260,26 @@ static void lanes_update(bool force)
         s_vu[k] = key;
     }
     ft.vu_in = 0;
+    // under each meter, the strip at a glance: level as a bar, pan as a dot on its line, send and tone as marks
+    for (int k = 0; k < FT_TRACKS; k++) {
+        const ft_track_t *t = &ft.tr[k];
+        const unsigned sg = 1u + t->level + ((unsigned)t->pan << 8) + ((unsigned)t->send << 16) + ((unsigned)t->tone << 24) + (t->mute ? 0x55u : 0u);
+        if (!force && sg == s_mini[k]) continue;
+        s_mini[k] = sg;
+        const int y = LN_Y + k * LN_H + 15;
+        const color_t on = t->mute ? C_DIM : C_TXT, dim = (color_t){40, 44, 56};
+        TFT_fillRect(VU_X, y, VU_W, 8, C_BG);
+        TFT_drawFastHLine(VU_X, y + 1, VU_W, dim);                                   // level
+        TFT_fillRect(VU_X, y, t->level * VU_W / 255, 3, on);
+        TFT_drawFastHLine(VU_X, y + 6, 28, dim);                                     // pan: a dot on a line
+        TFT_fillRect(VU_X + t->pan * 26 / 255, y + 5, 3, 3, on);
+        TFT_drawFastHLine(VU_X + 34, y + 6, 12, dim);                                // send
+        if (t->send > 2) TFT_fillRect(VU_X + 34, y + 5, 1 + t->send * 11 / 255, 3, (color_t){235, 180, 50});
+        TFT_drawFastHLine(VU_X + 50, y + 6, 12, dim);                                // tone: a mark left (low-pass) or right (high-pass) of centre
+        if (t->tone < 126) TFT_fillRect(VU_X + 50 + t->tone * 6 / 126, y + 5, 6 - t->tone * 6 / 126, 3, on);
+        else if (t->tone > 130) TFT_fillRect(VU_X + 56, y + 5, 1 + (t->tone - 130) * 5 / 125, 3, on);
+        else TFT_drawPixel(VU_X + 56, y + 6, on, 1);
+    }
 }
 
 static void bottom_update(bool force)

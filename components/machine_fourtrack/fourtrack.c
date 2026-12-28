@@ -652,7 +652,7 @@ static void fourtrack_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHI
     for (int f = 0; f < frames; f++) {
         const int inl = in ? (int)(in[f * 2] >> 16) : 0, inr = in ? (int)(in[f * 2 + 1] >> 16) : 0;
         { const int ai = abs(inl) > abs(inr) ? abs(inl) : abs(inr); if (ai > pkin) pkin = ai; }
-        s_dry[f * 2] = sat16(s_l[f]); s_dry[f * 2 + 1] = sat16(s_r[f]);
+        s_dry[f * 2] = (int32_t)fx_softclip1(s_l[f]); s_dry[f * 2 + 1] = (int32_t)fx_softclip1(s_r[f]);      // four loud tracks bend, they do not flat-top
         const int32_t sv = sat16(s_snd[f]);
         s_send16[f * 2] = s_send16[f * 2 + 1] = (int16_t)sv;
         s_echo[f * 2] = s_echo[f * 2 + 1] = sv << 16;
