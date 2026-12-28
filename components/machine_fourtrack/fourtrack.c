@@ -76,7 +76,7 @@ static void patch_hdr(int k)
     put_hdr(h, ft.tr[k].len);
     sd_lock_take();
     if (fseek(s_f[k], 0, SEEK_SET) != 0 || fwrite(h, 1, FT_HDR, s_f[k]) != FT_HDR) ft.io_err++;
-    fflush(s_f[k]);
+    fflush(s_f[k]); fsync(fileno(s_f[k]));      // the take is on the card now, not in a buffer
     sd_lock_give();
 }
 static void close_all(void)
@@ -307,9 +307,10 @@ static esp_err_t fourtrack_start(void)
     if (ft.rv_ok) { reverb_set_mode(&ft.rv, ft.rv_mode); reverb_set_mix(&ft.rv, 0.6f); }
     ft.dly_ok = fxdelay_init(&ft.dly) == ESP_OK;
     if (ft.dly_ok) { fxdelay_set_mix(&ft.dly, 1.0f); fxdelay_set_feedback(&ft.dly, 0.35f); fxdelay_set_damp(&ft.dly, 0.4f); }
+    ft.click = 1; ft.countin = false;
     ft.loading = true;
     cvmtx_init(&ft.mtx, fourtrack_mtx_labels, FTM_N, ft_mtx_defaults);
-    if (!ok || !ft.recring || !s_stage || !worker_spawn(&s_rd, reader_task, "ft_reader", 6144, NULL, 6, NULL)) {
+    if (!ok || !ft.recring || !s_stage || !worker_spawn(&s_rd, reader_task, "ft_reader", 8192, NULL, 6, NULL)) {
         ESP_LOGE(TAG, "start failed (memory or task)");
         for (int k = 0; k < FT_TRACKS; k++) { free(ft.ring[k]); ft.ring[k] = NULL; free(ft.tr[k].pk); ft.tr[k].pk = NULL; }
         free(ft.recring); ft.recring = NULL;
@@ -325,6 +326,8 @@ static esp_err_t fourtrack_start(void)
 static void fourtrack_stop(void)
 {
     ft.playing = false; if (ft.rec_on) { ft.rec_on = false; ft.rec_fin = true; }
+    if (ft.mixdown >= 2) audio_bounce_end();
+    ft.mixdown = 0;
     // the reader drains what was recorded and patches the headers on its way out
     for (int i = 0; i < 100 && (ft.rd_rn != ft.rn || ft.rec_fin); i++) vTaskDelay(1);
     if (!worker_stop(&s_rd, 5000)) { ESP_LOGE(TAG, "reader did not stop; leaking"); return; }
@@ -429,6 +432,21 @@ static void fourtrack_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHI
     s_cb_prev = cb;
     const bool quant = ft.sync && lk;     // with a clock, things happen on the beat
 
+    // mixdown: wind back, roll the whole song (and two seconds of tails) into a stereo take, stop
+    if (ft.mixdown == 1) {
+        rec_stop(); ft.playing = false; ft.arm_play = false; ft.count = 0;
+        if (ft.loop_on) set_loop(false);
+        ft.seek_to = 0; ft.loading = true; ft.seek_req = true; ft.mixdown = 2;
+    } else if (ft.mixdown == 2 && !ft.loading && !ft.seek_req && !ft.loop_req) {
+        audio_bounce_go(); ft.playing = true; ft.play_pn0 = ft.pn; ft.mixdown = 3;
+    } else if (ft.mixdown == 3 && (!ft.playing || ft.pos >= fourtrack_song_len() + 2 * FT_RATE)) {
+        audio_bounce_end(); ft.playing = false; ft.mixdown = 0;
+    }
+    if (ft.mixdown) { ft.cmd_rec = 0; ft.cmd_loop = 0; ft.cmd_home = 0; ft.cmd_seek = 0; if (ft.cmd_play) { ft.cmd_play = 0; ft.playing = false; } }      // TR1 ends it early
+
+    if (ft.cmd_seek) { ft.cmd_seek = 0; rec_stop(); ft.seek_to = ft.seek_want; ft.loading = true; ft.seek_req = true; }
+    // the tape stops by itself a bar past the end of the song (unless it is recording or looping)
+    if (ft.playing && !ft.rec_on && !ft.rec_wait && !ft.loop_on && !ft.mixdown && (float)ft.pos > (float)fourtrack_song_len() + bar) ft.playing = false;
     if (ft.cmd_home) { ft.cmd_home = 0; rec_stop(); ft.seek_to = ft.loop_on ? ft.loop_a : 0; ft.loading = true; ft.seek_req = true; }
     if (ft.cmd_loop) {                    // 1 = on / off from the bar under the playhead; 2 = the length or place changed: lay it again
         const int c = ft.cmd_loop; ft.cmd_loop = 0;
@@ -437,12 +455,12 @@ static void fourtrack_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHI
     }
     if (ft.cmd_play) {
         ft.cmd_play = 0;
-        if (ft.playing || ft.arm_play) { ft.playing = false; ft.arm_play = false; rec_stop(); }
+        if (ft.playing || ft.arm_play) { ft.playing = false; ft.arm_play = false; ft.count = 0; rec_stop(); }
         else ft.arm_play = true;
     }
     if (ft.cmd_rec) {
         ft.cmd_rec = 0;
-        if (ft.rec_wait) { ft.rec_wait = false; ft.prep_req = false; }                        // changed their mind
+        if (ft.rec_wait || ft.count > 0) { rec_stop(); ft.arm_play = false; ft.count = 0; }  // changed their mind
         else if (ft.rec_on) { if (ft.rec_out || ft.rec_out_arm) { } else if (quant && ft.playing) ft.rec_out_arm = true; else ft.rec_out = true; }
         else { ft.rec_wait = true; if (!ft.playing) ft.arm_play = true; }                     // record from a stop: roll the tape too
     }
@@ -452,7 +470,18 @@ static void fourtrack_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHI
         if (ft.rec_wait) { ft.rec_wait = false; ft.rec_out = false; ft.rec_out_arm = false; ft.rec_expect = 0xFFFFFFFFu; ft.rec_pn0 = ft.pn; ft.rg = ft.playing ? 0.0f : 1.0f; ft.rec_on = true; }      // (from a stop there is nothing to fade from)
     }
     // (a record from a stop rolls only once its file is ready, so the take has its first frame)
-    if (ft.arm_play && !ft.loading && !ft.rec_wait && (!quant || beat)) { ft.arm_play = false; ft.playing = true; ft.play_pn0 = ft.pn; }
+    static float s_ck_env, s_ck_ph, s_ck_w;      // the click: a short decaying tone, higher on the bar
+    bool tick = false, tick_bar = false;
+    if (ft.arm_play && !ft.loading && !ft.rec_wait && ft.count == 0 && (!quant || beat)) {
+        if (ft.rec_on && ft.countin) { ft.count = (int32_t)bar; tick = tick_bar = true; }      // one bar of clicks first
+        else { ft.arm_play = false; ft.playing = true; ft.play_pn0 = ft.pn; }
+    } else if (ft.count > 0) {
+        const float bt = bar * 0.25f;
+        const int32_t before = ft.count;
+        ft.count -= frames;
+        if (ft.count <= 0) { ft.count = 0; ft.arm_play = false; ft.playing = true; ft.play_pn0 = ft.pn; }
+        else if ((int)((bar - (float)ft.count) / bt) != (int)((bar - (float)before) / bt)) tick = true;
+    }
 
     const int rk = ft.rec_on ? ft.rec_trk : -1;
     const int src = ft.src;
@@ -487,16 +516,23 @@ static void fourtrack_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHI
     bool any_send = false;
     for (int k = 0; k < FT_TRACKS; k++) {
         ft_track_t *t = &ft.tr[k];
-        const float lv = t->mute ? 0.0f : (float)t->level / 200.0f;
-        const float p = (float)t->pan / 255.0f;
-        float gl = cosf(p * 1.5707963f) * 1.41421356f, gr = sinf(p * 1.5707963f) * 1.41421356f;
-        if (t->pan >= 126 && t->pan <= 130) gl = gr = 1.0f;           // centre is unity on both sides
+        // gains and the filter's coefficient are worked out when a control moves, not every block
+        static struct { int key; float lv, gl, gr, sd, fc; } s_c[FT_TRACKS];
+        const int key = 1 + t->level + (t->pan << 8) + (t->tone << 16) + (t->mute ? 1 << 24 : 0);
+        const int tone = t->tone;
+        if (key != s_c[k].key) {
+            s_c[k].key = key;
+            s_c[k].lv = t->mute ? 0.0f : (float)t->level / 200.0f;
+            const float p = (float)t->pan / 255.0f;
+            s_c[k].gl = cosf(p * 1.5707963f) * 1.41421356f; s_c[k].gr = sinf(p * 1.5707963f) * 1.41421356f;
+            if (t->pan >= 126 && t->pan <= 130) s_c[k].gl = s_c[k].gr = 1.0f;           // centre is unity on both sides
+            s_c[k].fc = 0;
+            if (tone < 126)      s_c[k].fc = svf_coef(120.0f * powf(150.0f, (float)tone / 126.0f), (float)FT_RATE, 1.2f);            // low-pass, 120 Hz .. 18 kHz
+            else if (tone > 130) s_c[k].fc = svf_coef(20.0f * powf(250.0f, (float)(tone - 130) / 125.0f), (float)FT_RATE, 1.2f);     // high-pass, 20 Hz .. 5 kHz
+        }
+        const float lv = s_c[k].lv, gl = s_c[k].gl, gr = s_c[k].gr, fc = s_c[k].fc, fq = 1.2f;
         const float sd = (float)t->send / 255.0f;
         if (sd > 0.004f && lv > 0.0f) any_send = true;
-        const int tone = t->tone;
-        float fc = 0, fq = 1.2f;
-        if (tone < 126)      fc = svf_coef(120.0f * powf(150.0f, (float)tone / 126.0f), (float)FT_RATE, 1.2f);            // low-pass, 120 Hz .. 18 kHz
-        else if (tone > 130) fc = svf_coef(20.0f * powf(250.0f, (float)(tone - 130) / 125.0f), (float)FT_RATE, 1.2f);     // high-pass, 20 Hz .. 5 kHz
         const bool heard_fades = k == rk && !ft.mix;                   // being replaced: it gives way as the take fades in
         int pk = 0;
         for (int f = 0; f < frames; f++) {
@@ -527,11 +563,13 @@ static void fourtrack_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHI
     if (pkin > ft.vu_in) ft.vu_in = (int16_t)(pkin > 32767 ? 32767 : pkin);
     static int s_tail;                    // blocks the effects still ring after the last send
     if (any_send) s_tail = 12000; else if (s_tail > 0) s_tail--;
+    if (ft.dly_ok && ft.echo) {           // (kept in step even while nothing is sent: the time is right when the first send arrives)
+        static uint8_t s_e, s_fb; static float s_bar;
+        if (s_e != ft.echo || s_bar != bar) { s_e = ft.echo; s_bar = bar; fxdelay_set_time_ms(&ft.dly, ft_echo_beats[ft.echo % FT_NECHO] * bar * 0.25f * 1000.0f / FT_RATE); }
+        if (s_fb != ft.echo_fb) { s_fb = ft.echo_fb; fxdelay_set_feedback(&ft.dly, (float)ft.echo_fb / 100.0f); }
+    }
     if (s_tail > 0) {
         if (ft.dly_ok && ft.echo) {
-            static uint8_t s_e, s_fb; static float s_bar;
-            if (s_e != ft.echo || s_bar != bar) { s_e = ft.echo; s_bar = bar; fxdelay_set_time_ms(&ft.dly, ft_echo_beats[ft.echo % FT_NECHO] * bar * 0.25f * 1000.0f / FT_RATE); }
-            if (s_fb != ft.echo_fb) { s_fb = ft.echo_fb; fxdelay_set_feedback(&ft.dly, (float)ft.echo_fb / 100.0f); }
             fxdelay_block_i32(&ft.dly, s_echo, frames);
             const float eg = (float)ft.echo_lv / 100.0f;
             for (int i = 0; i < MACHINE_BLOCK; i++) out[i] = sat16((float)(out[i] >> 16) + (float)(s_echo[i] >> 16) * eg) << 16;
@@ -569,7 +607,19 @@ static void fourtrack_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHI
     }
     ft.rg = ft.rec_on ? rg : 0.0f;
 
-    if (ft.monitor && in) for (int i = 0; i < MACHINE_BLOCK; i++) out[i] = sat16((float)(out[i] >> 16) + (float)(in[i] >> 16)) << 16;
+    // the click follows the tape's own bars (it is never recorded: a bounce takes the strips, a take the input)
+    if (ft.playing && !ft.loading && (ft.click == 2 || (ft.click == 1 && ft.rec_on)) && !ft.mixdown) {
+        static int s_bt = -1;
+        const float bt = bar * 0.25f;
+        const int b = (int)((float)pos / bt);
+        if (b != s_bt) { if (s_bt >= 0 || pos < 64) { tick = true; tick_bar = (b & 3) == 0; } s_bt = b; }
+    }
+    if (tick) { s_ck_env = 9000.0f; s_ck_ph = 0; s_ck_w = tick_bar ? 0.2508f : 0.1881f; }      // 1760 Hz / 1320 Hz
+    if (s_ck_env > 1.0f) for (int f = 0; f < frames; f++) {
+        const float c = sinf(s_ck_ph) * s_ck_env; s_ck_ph += s_ck_w; s_ck_env *= 0.9925f;
+        out[f * 2] = sat16((float)(out[f * 2] >> 16) + c) << 16; out[f * 2 + 1] = sat16((float)(out[f * 2 + 1] >> 16) + c) << 16;
+    }
+    if (ft.monitor && in && ft.mixdown != 3) for (int i = 0; i < MACHINE_BLOCK; i++) out[i] = sat16((float)(out[i] >> 16) + (float)(in[i] >> 16)) << 16;
     if (!ft.loading) { ft.pn = pn; ft.pos = pos; }
     if (starved) ft.dbg_starve++;
 }
@@ -587,6 +637,7 @@ static cJSON *fourtrack_preset_save(void)
     cJSON_AddNumberToObject(o, "bpm10", ft.bpm10);
     cJSON_AddNumberToObject(o, "sel", ft.sel);
     cJSON_AddNumberToObject(o, "labar", ft.la_bar);
+    cJSON_AddNumberToObject(o, "click", ft.click); cJSON_AddBoolToObject(o, "cin", ft.countin);
     cJSON_AddNumberToObject(o, "echo", ft.echo); cJSON_AddNumberToObject(o, "efb", ft.echo_fb); cJSON_AddNumberToObject(o, "elv", ft.echo_lv);
     cJSON_AddNumberToObject(o, "rv", ft.rv_mode); cJSON_AddNumberToObject(o, "rlv", ft.rv_lv);
     cJSON *lv = cJSON_AddArrayToObject(o, "lv"), *pn = cJSON_AddArrayToObject(o, "pan"), *mu = cJSON_AddArrayToObject(o, "mute");
@@ -618,6 +669,8 @@ static void fourtrack_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "mon")))  ft.monitor = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "bpm10")) && cJSON_IsNumber(j)) ft.bpm10 = (uint16_t)clampi(j->valueint, 400, 2400);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "sel")) && cJSON_IsNumber(j)) ft.sel = clampi(j->valueint, 0, FT_TRACKS - 1);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "click")) && cJSON_IsNumber(j)) ft.click = (uint8_t)clampi(j->valueint, 0, 2);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "cin"))) ft.countin = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "labar")) && cJSON_IsNumber(j)) ft.la_bar = (uint16_t)clampi(j->valueint, 0, 9999);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "echo")) && cJSON_IsNumber(j)) ft.echo = (uint8_t)clampi(j->valueint, 0, FT_NECHO - 1);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "efb")) && cJSON_IsNumber(j)) ft.echo_fb = (uint8_t)clampi(j->valueint, 0, 90);

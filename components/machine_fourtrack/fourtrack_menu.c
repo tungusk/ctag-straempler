@@ -42,7 +42,8 @@ static const color_t C_BG = {0, 0, 0}, C_DECK = {22, 24, 30}, C_PACK = {96, 70, 
 #define VU_W   62
 #define STRIP_Y (_height - KSTRIP_H)
 
-static int  s_item;                  // 0..3 a track, 4 = LOOP
+static int  s_item;                  // 0..3 a track, 4 = LOOP, 5 = the counter (press: the encoder winds the tape by bars)
+static bool s_wind;
 static kstrip_t s_strip;
 static uint32_t s_view;              // frames across the lanes
 static unsigned s_fsig[FT_TRACKS];
@@ -122,7 +123,7 @@ static void deck_text(bool force)
     const float bar = ft.bar_frames;
     const int barn = bar > 1000.0f ? (int)((float)pos / bar) + 1 : 0;
     const int beat = bar > 1000.0f ? (int)(fmodf((float)pos, bar) / (bar * 0.25f)) + 1 : 0;
-    const unsigned sig = ds * 131u + (unsigned)ft.song * 7u + (ft.loop_on ? 3u : 0u) + (unsigned)ft.bars * 17u + (s_item == 4 ? 5u : 0u) + (unsigned)ft.la_bar * 257u
+    const unsigned sig = ds * 131u + (unsigned)ft.song * 7u + (ft.loop_on ? 3u : 0u) + (unsigned)ft.bars * 17u + (unsigned)s_item * 5u + (s_wind ? 9001u : 0u) + (unsigned)ft.la_bar * 257u
                        + (unsigned)(bar / 16.0f) * 1021u + (ft.locked && ft.sync ? 11u : 0u) + (unsigned)(barn * 4 + beat) * 4099u + (unsigned)ft.src * 37u + (ft.mix ? 41u : 0u);
     if (!force && sig == s_hsig) return;
     s_hsig = sig;
@@ -131,7 +132,9 @@ static void deck_text(bool force)
     char s[384];
     TFT_setFont(DEJAVU24_FONT, NULL);
     snprintf(s, sizeof(s), "%u:%02u.%u", ds / 600, ds / 10 % 60, ds % 10);
-    _fg = TFT_WHITE; TFT_print(s, x0 + (w - TFT_getStringWidth(s)) / 2, DK_Y + 3);
+    { const int tw = TFT_getStringWidth(s), tx = x0 + (w - tw) / 2;
+      _fg = s_wind ? C_PLAY : TFT_WHITE; TFT_print(s, tx, DK_Y + 3);
+      if (s_item == 5) TFT_fillRect(tx, DK_Y + 26, tw, 2, s_wind ? C_PLAY : TFT_WHITE); }
     TFT_setFont(DEF_SMALL_FONT, NULL);
     const float bpm = bar > 1000.0f ? 4.0f * 60.0f * FT_RATE / bar : 0.0f;
     snprintf(s, sizeof(s), "SONG %02d  %d.%d  %.1f%s", ft.song, barn, beat, bpm, ft.locked && ft.sync ? " CLK" : "");
@@ -175,7 +178,7 @@ static uint16_t col_want(int k, int x, int hx, int la, int lb)
     if (ft.loop_on && x >= la && x <= lb) v |= 0x80;        // inside the loop
     if (ft.loop_on && (x == la || x == lb)) v |= 0x100;
     if (x == hx) v |= 0x200;
-    if (k == s_item) v |= 0x400;
+    if (k == (ft.sel & 3)) v |= 0x400;
     if (ft.rec_on && ft.rec_trk == k) v |= 0x800;
     return v;
 }
@@ -200,9 +203,10 @@ static void lane_frame(int k)
     const bool rec = ft.rec_on && ft.rec_trk == k, wait = ft.rec_wait && ft.sel == k;
     char n[4]; snprintf(n, sizeof(n), "%d", k + 1);
     TFT_setFont(DEJAVU18_FONT, NULL);
-    const bool sel = s_item == k;
-    TFT_fillRect(1, y + 3, 21, LN_H - 6, sel ? TFT_WHITE : rec ? C_REC : C_BG);
-    _bg = sel ? TFT_WHITE : rec ? C_REC : C_BG; _fg = sel ? TFT_BLACK : rec ? TFT_WHITE : t->mute ? C_DIM : C_TXT;
+    const bool sel = (ft.sel & 3) == k;      // the track under the knobs; its plate dims while the encoder is on LOOP or the counter
+    const color_t plate = s_item < 4 ? TFT_WHITE : (color_t){120, 124, 138};
+    TFT_fillRect(1, y + 3, 21, LN_H - 6, sel ? plate : rec ? C_REC : C_BG);
+    _bg = sel ? plate : rec ? C_REC : C_BG; _fg = sel ? TFT_BLACK : rec ? TFT_WHITE : t->mute ? C_DIM : C_TXT;
     TFT_print(n, 1 + (21 - TFT_getStringWidth(n)) / 2, y + (LN_H - TFT_getfontheight()) / 2);
     TFT_setFont(DEFAULT_FONT, NULL); _bg = C_BG;
     const color_t fc = rec ? C_REC : wait ? C_WAIT : sel ? C_TXT : (color_t){44, 48, 60};
@@ -218,7 +222,7 @@ static void lanes_update(bool force)
     int budget = force ? 4 * LN_W : 160;                    // columns a frame: the bus is shared with the sound's memory
     static int s_x0;
     for (int k = 0; k < FT_TRACKS; k++) {
-        const unsigned fs = (s_item == k ? 1u : 0u) + (ft.rec_on && ft.rec_trk == k ? 2u : 0u) + (ft.rec_wait && ft.sel == k ? 4u : 0u) + (ft.tr[k].mute ? 8u : 0u);
+        const unsigned fs = ((ft.sel & 3) == k ? (s_item < 4 ? 1u : 16u) : 0u) + (ft.rec_on && ft.rec_trk == k ? 2u : 0u) + (ft.rec_wait && ft.sel == k ? 4u : 0u) + (ft.tr[k].mute ? 8u : 0u);
         if (force || fs != s_fsig[k]) { lane_frame(k); s_fsig[k] = fs; }
     }
     for (int i = 0; i < LN_W && budget > 0; i++) {
@@ -236,16 +240,18 @@ static void lanes_update(bool force)
     for (int k = 0; k < FT_TRACKS; k++) {
         int pkv = ft.vu[k]; ft.vu[k] = 0;
         const bool rec = (ft.rec_on && ft.rec_trk == k) || (ft.rec_wait && ft.sel == k);
-        if (rec && ft.src != FT_SRC_TRACKS) pkv = ft.vu_in;
+        // stopped: the selected track's meter shows what is at the input, for setting a level before the take
+        const bool ready = !rec && !ft.playing && k == (ft.sel & 3) && ft.src != FT_SRC_TRACKS;
+        if ((rec || ready) && ft.src != FT_SRC_TRACKS) pkv = ft.vu_in;
         if (pkv > s_vuf[k]) s_vuf[k] = pkv; else s_vuf[k] -= s_vuf[k] / 5 + 40;
         if (s_vuf[k] < 0) s_vuf[k] = 0;
         int px = 0;                                         // 48 dB over the bar
         if (s_vuf[k] > 130) { const float db = 20.0f * log10f((float)s_vuf[k] / 32768.0f); px = (int)((db + 48.0f) / 48.0f * VU_W); if (px < 0) px = 0; if (px > VU_W) px = VU_W; }
-        const int key = px + (rec ? 1000 : 0);
+        const int key = px + (rec ? 1000 : ready ? 2000 : 0);
         if (!force && key == s_vu[k]) continue;
         const int y = LN_Y + k * LN_H + 9, h = LN_H - 18;
         const int hot = VU_W * 42 / 48;                     // the last 6 dB
-        TFT_fillRect(VU_X, y, px < hot ? px : hot, h, rec ? C_REC : C_PLAY);
+        TFT_fillRect(VU_X, y, px < hot ? px : hot, h, rec ? C_REC : ready ? C_WAIT : C_PLAY);
         if (px > hot) TFT_fillRect(VU_X + hot, y, px - hot, h, C_WAIT);
         TFT_fillRect(VU_X + px, y, VU_W - px, h, (color_t){26, 28, 36});
         s_vu[k] = key;
@@ -290,10 +296,10 @@ static void bottom_update(bool force)
     const bool out_soon = ft.rec_on && (ft.rec_out_arm || ft.rec_out);
     snprintf(b, sizeof(b), ft.rec_on ? (out_soon ? "OUT %d" : "REC %d") : ft.rec_wait ? "WAIT %d" : ft.src == FT_SRC_TRACKS ? "BOUNCE %d" : "RECORD %d", (ft.rec_on ? ft.rec_trk : ft.sel) + 1);
     const btnline_t l = { .a = ft.arm_play ? "WAIT" : ft.playing ? "STOP" : "PLAY", .b = b,
-                          .r = ft.loading ? "LOADING" : ft.io_err ? "CARD ERR" : ft.rec_drop ? "DROPPED" : ft.sync ? (ft.locked ? "CLOCK" : "NO CLOCK") : "FREE",
+                          .r = ft.mixdown ? "MIXDOWN" : ft.count > 0 ? "COUNT" : ft.loading ? "LOADING" : ft.io_err ? "CARD ERR" : ft.rec_drop ? "DROPPED" : ft.sync ? (ft.locked ? "CLOCK" : "NO CLOCK") : "FREE",
                           .ca = ft.arm_play ? C_WAIT : ft.playing ? C_PLAY : BTNLINE_PLAIN,
                           .cb = ft.rec_on ? C_REC : ft.rec_wait ? C_WAIT : BTNLINE_PLAIN, .badge_b = ft.rec_on,
-                          .cr = ft.loading ? C_WAIT : (ft.io_err || ft.rec_drop) ? C_REC : BTNLINE_PLAIN };
+                          .cr = ft.mixdown ? C_REC : (ft.loading || ft.count > 0) ? C_WAIT : (ft.io_err || ft.rec_drop) ? C_REC : BTNLINE_PLAIN };
     btnline_over_strip(STRIP_Y, &l, force || again);
     _bg = C_BG;
 }
@@ -316,10 +322,11 @@ static int live_handler(int it_id, int event, void *ev_data)
     (void)it_id; (void)ev_data;
     static uint32_t s_gen;
     switch (event) {
-        case EV_ENTERED_MENU: s_item = ft.focus_loop ? 4 : (ft.sel & 3); s_gen = ft.song_gen; full_redraw(); break;
+        case EV_ENTERED_MENU: s_wind = false; s_item = ft.focus_loop ? 4 : (ft.sel & 3); s_gen = ft.song_gen; full_redraw(); break;
         case EV_TIMER_REPEATING_SLOW:
         case EV_TIMER_REPEATING_FAST:
             s_gen = ft.song_gen;
+            if (s_item < 4 && s_item != (ft.sel & 3)) s_item = ft.sel & 3;      // the track was picked from elsewhere (the web page)
             deck_tape(false); deck_reels(false); deck_text(false); lanes_update(false); bottom_update(false);
             if (event == EV_TIMER_REPEATING_SLOW) {
                 char d[64];
@@ -331,13 +338,20 @@ static int live_handler(int it_id, int event, void *ev_data)
             }
             break;
         case EV_FWD: case EV_BWD:
-            s_item = (s_item + (event == EV_FWD ? 1 : 4)) % 5;
+            if (s_wind) {            // wind the tape a bar at a time
+                const float bar = ft.bar_frames > 1000.0f ? ft.bar_frames : (float)FT_RATE * 2.0f;
+                int b = (int)((float)ft.pos / bar + 0.5f) + (event == EV_FWD ? 1 : -1); if (b < 0) b = 0;
+                ft.seek_want = (uint32_t)((float)b * bar + 0.5f); ft.cmd_seek = 1;
+                break;
+            }
+            s_item = (s_item + (event == EV_FWD ? 1 : 5)) % 6;
             if (s_item < 4 && !ft.rec_on && !ft.rec_wait) ft.sel = s_item;
             ft.focus_loop = s_item == 4;
             lanes_update(false); deck_text(false); bottom_update(false);
             break;
         case EV_SHORT_PRESS:
-            if (s_item == 4) ft.cmd_loop = 1;
+            if (s_item == 5) { s_wind = !s_wind; deck_text(false); }
+            else if (s_item == 4) ft.cmd_loop = 1;
             else { ft.tr[s_item].mute = !ft.tr[s_item].mute; machine_state_dirty(); }
             break;
         case EV_LONG_PRESS: return M_FOURTRACK_SETUP;
@@ -360,6 +374,9 @@ static const setup_item_t ft_setup_items[] = {
     {"Echo Level", ST_RANGE},
     {"Reverb",     ST_TOGGLE},
     {"Rev Level",  ST_RANGE},
+    {"Click",      ST_TOGGLE},    // the metronome: Off / Record / Always
+    {"Count-In",   ST_TOGGLE},    // one bar of clicks before a record from a stop
+    {"Mixdown",    ST_ACTION},    // the whole song to a stereo take in usr/REC
     {"Clear Track",ST_ACTION},
 };
 static void ft_setup_val(int i, char *v, size_t n)
@@ -378,7 +395,10 @@ static void ft_setup_val(int i, char *v, size_t n)
         case 9: snprintf(v, n, "%d%%", ft.echo_lv); break;
         case 10: snprintf(v, n, "%s", ft.rv_mode == RV_OFF ? "Off" : reverb_mode_name(ft.rv_mode)); break;
         case 11: snprintf(v, n, "%d%%", ft.rv_lv); break;
-        case 12: snprintf(v, n, "track %d", ft.sel + 1); break;
+        case 12: snprintf(v, n, "%s", ft.click == 0 ? "Off" : ft.click == 1 ? "Record" : "Always"); break;
+        case 13: snprintf(v, n, "%s", ft.countin ? "1 bar" : "Off"); break;
+        case 14: snprintf(v, n, "%s", ft.mixdown ? "running" : "to usr/REC"); break;
+        case 15: snprintf(v, n, "track %d", ft.sel + 1); break;
         default: v[0] = 0; break;
     }
 }
@@ -401,16 +421,22 @@ static void ft_setup_adj(int i, int dir)
         case 9: ft.echo_lv = (uint8_t)stepc(ft.echo_lv, d * 5, 0, 100); break;
         case 10: fourtrack_set_reverb((ft.rv_mode + (d > 0 ? 1 : RV_N_MODES - 1)) % RV_N_MODES, ft.rv_lv); break;
         case 11: fourtrack_set_reverb(ft.rv_mode, stepc(ft.rv_lv, d * 5, 0, 100)); break;
+        case 12: ft.click = (uint8_t)((ft.click + (d > 0 ? 1 : 2)) % 3); break;
+        case 13: ft.countin = !ft.countin; break;
         default: break;
     }
 }
 static int ft_setup_action(int i)
 {
-    if (i == 12) { ft.clear_trk = ft.sel; ft.clear_req = true; return M_FOURTRACK_LIVE; }
+    if (i == 14) {                   // the core opens the take's file here; the audio task starts and ends it
+        if (!ft.mixdown && fourtrack_song_len() && audio_bounce_arm()) ft.mixdown = 1;
+        return M_FOURTRACK_LIVE;
+    }
+    if (i == 15) { ft.clear_trk = ft.sel; ft.clear_req = true; return M_FOURTRACK_LIVE; }
     return 0;
 }
 static setup_menu_t ft_setup = {
-    .items = ft_setup_items, .n = 13, .title = "4Track Setup", .aff_label = "Machine", .aff_target = M_MORE,
+    .items = ft_setup_items, .n = 16, .title = "4Track Setup", .aff_label = "Machine", .aff_target = M_MORE,
     .live_target = M_FOURTRACK_LIVE, .render = ft_setup_val, .adjust = ft_setup_adj, .action = ft_setup_action,
 };
 static int setup_handler(int it_id, int event, void *ev_data) { (void)it_id; (void)ev_data; return setup_menu_event(&ft_setup, event); }

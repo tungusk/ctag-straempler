@@ -106,11 +106,16 @@ typedef struct {
     volatile uint8_t echo, echo_fb, echo_lv, rv_mode, rv_lv;   // the send bus: echo time (0 = off), feedback %, levels %, reverb mode
     reverb_t rv; fxdelay_t dly; bool rv_ok, dly_ok;
     volatile bool sync, monitor;
+    volatile uint8_t click;               // the metronome: 0 off, 1 while recording, 2 whenever the tape rolls
+    volatile bool countin;                // a record from a stop counts one bar in first
+    volatile int32_t count;               // frames of count-in left (0 = none running)
+    volatile uint8_t mixdown;             // 0 idle, 1 asked for, 2 winding back, 3 running (the core records the output to a REC take)
     volatile uint16_t bpm10;              // the song's tempo x10 when no clock gives one
     cvmtx_t mtx;
 
     // commands from the UI (the audio task consumes)
-    volatile uint8_t cmd_play, cmd_rec, cmd_home, cmd_loop;
+    volatile uint8_t cmd_play, cmd_rec, cmd_home, cmd_loop, cmd_seek;
+    volatile uint32_t seek_want;          // cmd_seek: wind to this frame
 
     volatile int16_t vu[FT_TRACKS], vu_in;   // block peaks (the page lets them fall)
     volatile uint32_t dbg_starve;
