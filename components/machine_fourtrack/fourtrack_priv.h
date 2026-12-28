@@ -103,7 +103,7 @@ typedef struct {
     uint32_t rec_expect, rec_pn0;
     volatile bool rec_fin;                // a take ended: the reader patches the header once it has drained
     volatile uint32_t rec_drop;           // frames lost to a full record ring
-    uint32_t poshist[FT_HIST]; int16_t oldhist[FT_HIST], oldhist2[FT_HIST];
+    struct ft_hist { uint32_t pos; int16_t old, old2; } *hist;      // FT_HIST of them, PSRAM (as statics these 16 KB of internal RAM were missing under every other machine: Slicer no longer started)
 
     // settings
     volatile int  song;                   // 1..99

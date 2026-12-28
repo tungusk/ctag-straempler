@@ -497,6 +497,7 @@ static esp_err_t fourtrack_start(void)
         ft.tr[k].level = 200; ft.tr[k].pan = 128; ft.tr[k].tone = 128;
         ft.tr[k].pk = heap_caps_calloc(FT_PKN, 1, MALLOC_CAP_SPIRAM);      // (no peaks = no pictures; the recorder still works)
     }
+    ft.hist = heap_caps_calloc(FT_HIST, sizeof(*ft.hist), MALLOC_CAP_SPIRAM);
     ft.recring = alloc_phase(1, FT_RECRING, false);
     ft.recring2 = alloc_phase(3, FT_RECRING, false);
     ft.undo1 = alloc_phase(5, FT_RECRING, false);          // undo is a nicety: without the memory the machine still runs
@@ -515,10 +516,10 @@ static esp_err_t fourtrack_start(void)
     ft.click = 1; ft.countin = false; ft.autoloop = true; ft.speed = 1;
     ft.loading = true;
     cvmtx_init(&ft.mtx, fourtrack_mtx_labels, FTM_N, ft_mtx_defaults);
-    if (!ok || !ft.recring || !ft.recring2 || !s_stage || !worker_spawn(&s_rd, reader_task, "ft_reader", 8192, NULL, 6, NULL)) {
+    if (!ok || !ft.hist || !ft.recring || !ft.recring2 || !s_stage || !worker_spawn(&s_rd, reader_task, "ft_reader", 8192, NULL, 6, NULL)) {
         ESP_LOGE(TAG, "start failed (memory or task)");
         for (int k = 0; k < FT_TRACKS; k++) { free(ft.tr[k].pk); ft.tr[k].pk = NULL; }
-        free_phase(); free(s_ustage); s_ustage = NULL;
+        free_phase(); free(ft.hist); ft.hist = NULL; free(s_ustage); s_ustage = NULL;
         heap_caps_free(s_stage); s_stage = NULL;
         if (ft.rv_ok) reverb_free(&ft.rv);
         if (ft.dly_ok) fxdelay_free(&ft.dly);
@@ -537,7 +538,7 @@ static void fourtrack_stop(void)
     for (int i = 0; i < 300 && (ft.rd_rn != ft.rn || ft.rec_fin); i++) vTaskDelay(1);      // (the record ring can hold 3 s)
     if (!worker_stop(&s_rd, 5000)) { ESP_LOGE(TAG, "reader did not stop; leaking"); return; }
     for (int k = 0; k < FT_TRACKS; k++) { free(ft.tr[k].pk); ft.tr[k].pk = NULL; }
-    free_phase(); free(s_ustage); s_ustage = NULL;
+    free_phase(); free(ft.hist); ft.hist = NULL; free(s_ustage); s_ustage = NULL;
     heap_caps_free(s_stage); s_stage = NULL;
     if (ft.rv_ok) { reverb_free(&ft.rv); ft.rv_ok = false; }
     if (ft.dly_ok) { fxdelay_free(&ft.dly); ft.dly_ok = false; }
@@ -598,7 +599,7 @@ static void fourtrack_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHI
       if (key != s_sel_prev) { s_sel_prev = key; cvmtx_rearm(&ft.mtx); } }
     cvmtx_track(&ft.mtx, cvm);
     const int frames = MACHINE_BLOCK / 2;
-    if (!ft.ring[0] || !ft.recring || !ft.recring2) { memset(out, 0, MACHINE_BLOCK * sizeof(int32_t)); return; }
+    if (!ft.ring[0] || !ft.recring || !ft.recring2 || !ft.hist) { memset(out, 0, MACHINE_BLOCK * sizeof(int32_t)); return; }
     ft.locked = clock_core()->clk.locked;
     const float bar = ft_bar_frames();
     ft.bar_frames = bar;
@@ -727,11 +728,11 @@ static void fourtrack_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHI
                     frac -= 65536u;
                     if (ft.pend_valid && (int32_t)(pn - ft.pend.n0) >= 0) { ft.cur = ft.pend; ft.pend_valid = false; }
                     pos = ft_map(&ft.cur, pn);
-                    ft.poshist[pn & (FT_HIST - 1)] = pos;
+                    ft.hist[pn & (FT_HIST - 1)].pos = pos;
                     // (kept whether or not a take is running: a punch-in reaches back `lat` frames for what was there)
                     const int hk = rk >= 0 ? rk : src == FT_SRC_ST ? (ft.sel & 2) : (ft.sel & 3);
                     const int16_t old = ft.ring[hk][pn & RMASK], old2 = ft.ring[(hk + 1) & 3][pn & RMASK];
-                    ft.oldhist[pn & (FT_HIST - 1)] = old; ft.oldhist2[pn & (FT_HIST - 1)] = old2;
+                    ft.hist[pn & (FT_HIST - 1)].old = old; ft.hist[pn & (FT_HIST - 1)].old2 = old2;
                     if (nx < MACHINE_BLOCK * 2) { s_x[nx].f = (uint8_t)f; s_x[nx].old = old; s_x[nx].old2 = old2; s_x[nx].pn = pn; s_x[nx].pos = pos; nx++; }
                     pn++;
                 }
@@ -819,7 +820,8 @@ static void fourtrack_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHI
             else s_acc += src == FT_SRC_L ? (float)inl : src == FT_SRC_R ? (float)inr : (float)(inl + inr) * 0.5f;
             s_cnt++;
             if (x >= nx || s_x[x].f != f) continue;
-            const float vin = s_acc / (float)s_cnt, vin2 = s_acc2 / (float)s_cnt;
+            // (a float divide is a library call on this chip: at normal speed there is nothing to divide)
+            const float vin = s_cnt == 1 ? s_acc : s_cnt == 2 ? s_acc * 0.5f : s_acc / (float)s_cnt, vin2 = rk2 < 0 ? 0.0f : s_cnt == 1 ? s_acc2 : s_cnt == 2 ? s_acc2 * 0.5f : s_acc2 / (float)s_cnt;
             s_acc = 0; s_acc2 = 0; s_cnt = 0;
             for (; x < nx && s_x[x].f == f; x++) {
                 const uint32_t n = s_x[x].pn;
@@ -830,10 +832,10 @@ static void fourtrack_process(int32_t out[MACHINE_BLOCK], const int32_t in[MACHI
                     for (int k = 0; k < FT_TRACKS; k++) if (k != rk) v += s_strip[k][f];
                     v += (float)(((out[f * 2] >> 16) - s_dry[f * 2]) + ((out[f * 2 + 1] >> 16) - s_dry[f * 2 + 1])) * 0.5f;
                     fp = s_x[x].pos; old = s_x[x].old;
-                } else { v = vin; v2 = vin2; fp = ft.poshist[(n - lat) & (FT_HIST - 1)]; old = ft.oldhist[(n - lat) & (FT_HIST - 1)]; old2 = ft.oldhist2[(n - lat) & (FT_HIST - 1)]; }
+                } else { v = vin; v2 = vin2; const struct ft_hist *hh = &ft.hist[(n - lat) & (FT_HIST - 1)]; fp = hh->pos; old = hh->old; old2 = hh->old2; }
                 const float g = s_rgv[f];
                 v = ft.mix ? (float)old + v * g : (float)old * (1.0f - g) + v * g;
-                v2 = ft.mix ? (float)old2 + v2 * g : (float)old2 * (1.0f - g) + v2 * g;
+                if (rk2 >= 0) v2 = ft.mix ? (float)old2 + v2 * g : (float)old2 * (1.0f - g) + v2 * g;
                 const int16_t sv = (int16_t)sat16(v), sv2 = (int16_t)sat16(v2);
                 if (ft.rn - ft.rd_rn >= FT_RECRING - 1 || (fp != ft.rec_expect && ft.mark_w - ft.mark_r >= FT_NMARK)) ft.rec_drop++;
                 else {
