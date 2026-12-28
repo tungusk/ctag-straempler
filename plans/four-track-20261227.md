@@ -117,6 +117,31 @@ left, so Mixdown works, but a file list or an autosave during a take or a Mixdow
 decision. And the per-block cost on the real chip is unknown: `auspk` with four tracks, echo and reverb playing is
 the first number to read (`tools/bench/fourtrack_bench.py` prints it).
 
+## First run on the unit (12-28)
+
+- The first image would not start 4Track, and Slicer no longer started either: the machine's state was an 18 KB
+  static, which left 14.8 KB of internal RAM. The record history is in PSRAM now; 31.5 KB free before a machine
+  starts, about 15 KB while 4Track runs.
+- `tools/bench/fourtrack_bench.py --host 192.168.3.85`: GREEN. A 20 s take, a loop overdub, a bounce, a
+  half-speed take, undo, and four tracks under web traffic: no starved blocks, no dropped record frames, no card
+  errors, no restart.
+- Blocks per second (1378 is on time) and the audio task's average cost:
+
+  | | aus (us) | blocks/s |
+  |---|---|---|
+  | four tracks, dry | 265 | 1378.3 |
+  | + echo | 360 | 1378.2 |
+  | + reverb | 506 | 1378.2 |
+  | + echo and reverb | 596 | 1378.3 |
+  | + echo, reverb and a Mix take | 738 | 1376.8 |
+  | dry, Replace take | 355 | 1378.1 |
+
+  So everything is on time except the heaviest case (all four tracks sending to echo and reverb while
+  overdubbing), which runs 0.1 % late: marginal, and where any further cost would show first. Recording costs
+  about 90 us, most of it PSRAM streams (record ring, undo ring, the history read).
+- Not yet done on the unit: the record latency measurement (needs the output patched to the input), Mixdown, the
+  web card in a browser, and everything by ear and hand.
+
 ## Not checked: needs the unit
 
 1. That it runs at all on the hardware: the reader's stack, memory (about 1.5 MB of PSRAM with the echo and
