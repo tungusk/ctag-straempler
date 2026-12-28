@@ -92,7 +92,7 @@ static void repaint_slice(int s, int cur, int sel){
 static void draw_slice_count(void){
     Font f = cfont; TFT_setFont(DEFAULT_FONT, NULL);
     int fh = TFT_getfontheight();
-    char sc[16]; snprintf(sc, sizeof(sc), "%d/%d", sl.n_slices ? sl.sel + 1 : 0, sl.n_slices);
+    char sc[16]; snprintf(sc, sizeof(sc), "%d/%d", sl.n_slices ? (sl.play_mode ? sl.cur : sl.sel) + 1 : 0, sl.n_slices);   // Clock play: the slice sounding
     _bg = TFT_BLACK; TFT_fillRect(EB_X + EB_W - 78, FB_Y + FB_H/2 - fh/2 - 2, 74, fh + 4, _bg);
     _fg = (color_t){120, 160, 210};
     TFT_print(sc, EB_X + EB_W - TFT_getStringWidth(sc) - 12, FB_Y + FB_H/2 - fh/2);
@@ -231,7 +231,8 @@ static void bottom_update(bool force){
         if (d < 0) continue;
         c[k].knob01 = sl.mtx.pos01[d]; c[k].live = sl.mtx.live[d];
         switch (d){
-            case SLM_SLICE:  snprintf(c[k].label, sizeof(c[k].label), "Slice"); KSTRIP_VAL(c[k].val, "%d/%d", sl.n_slices ? sl.sel + 1 : 0, sl.n_slices);
+            case SLM_SLICE:  if (sl.play_mode){ snprintf(c[k].label, sizeof(c[k].label), "Shift"); KSTRIP_VAL(c[k].val, "+%d", sl.sel); }
+                             else { snprintf(c[k].label, sizeof(c[k].label), "Slice"); KSTRIP_VAL(c[k].val, "%d/%d", sl.n_slices ? sl.sel + 1 : 0, sl.n_slices); }
                              c[k].v01 = sl.n_slices > 1 ? (float)sl.sel / (float)(sl.n_slices - 1) : 0.0f; c[k].live = true; c[k].knob01 = c[k].v01; break;
             case SLM_SPEED: { const int pc = sl.pitch_cv;
                              const int x100 = pc > 2253 ? 100 + (pc - 2253) * 100 / 1842 : pc >= 1843 ? 100 : 50 + pc * 50 / 1843;
@@ -251,9 +252,15 @@ static void bottom_update(bool force){
     char a[12];
     snprintf(a, sizeof(a), "FIRE %d", (sl.n_slices ? sl.sel + 1 : 0) % 1000);
     const bool none = sl.len == 0 || sl.n_slices < 1;
-    const btnline_t l = { .a = none ? "-" : a, .b = none ? "-" : "FIRE+NEXT",
-                          .r = sl.loading ? "LOADING" : none ? "NO SAMPLE" : sl.auto_on ? "AUTO" : "",
-                          .ca = sl.playing ? BTNLINE_PLAY : BTNLINE_PLAIN, .cb = BTNLINE_PLAIN, .cr = sl.loading ? BTNLINE_WAIT : BTNLINE_PLAIN };
+    char rr[12]; snprintf(rr, sizeof(rr), "%d BEATS", sl.ck_beats);
+    const btnline_t l = sl.play_mode
+        ? (btnline_t){ .a = none ? "-" : sl.ck_arm ? "WAIT" : sl.run ? "STOP" : "PLAY", .b = none ? "-" : "REPEAT",
+                       .r = sl.loading ? "LOADING" : none ? "NO SAMPLE" : !sl.run ? rr : sl.ck_lock ? "CLOCK" : "FREE",
+                       .ca = sl.ck_arm ? BTNLINE_WAIT : sl.run ? BTNLINE_PLAY : BTNLINE_PLAIN,
+                       .cb = sl.ck_roll && sl.run ? BTNLINE_PLAY : BTNLINE_PLAIN, .cr = sl.loading ? BTNLINE_WAIT : BTNLINE_PLAIN }
+        : (btnline_t){ .a = none ? "-" : a, .b = none ? "-" : "FIRE+NEXT",
+                       .r = sl.loading ? "LOADING" : none ? "NO SAMPLE" : sl.auto_on ? "AUTO" : "",
+                       .ca = sl.playing ? BTNLINE_PLAY : BTNLINE_PLAIN, .cb = BTNLINE_PLAIN, .cr = sl.loading ? BTNLINE_WAIT : BTNLINE_PLAIN };
     btnline_over_strip(STRIP_Y, &l, force || again);
     _bg = TFT_BLACK;
 }
@@ -312,8 +319,8 @@ static int slicer_live_handler(int it_id, int event, void *ev_data){
             if (event == EV_TIMER_REPEATING_SLOW){
                 // streaming internals through /status v1 (remote debugging)
                 char dbg[48];
-                snprintf(dbg, sizeof(dbg), "%c c%d n%d S%lu g%lu a%lu",
-                         sl.playing ? 'P' : 's', sl.cur, sl.n_slices,
+                snprintf(dbg, sizeof(dbg), "%c%c c%d n%d S%lu g%lu a%lu",
+                         sl.playing ? 'P' : 's', !sl.play_mode ? 't' : !sl.run ? 'c' : sl.ck_lock ? 'L' : 'F', sl.cur, sl.n_slices,
                          (unsigned long)sl.dbg_starve,
                          (unsigned long)sl.gen,
                          (unsigned long)sl.ring_avail);
@@ -329,7 +336,7 @@ static int slicer_live_handler(int it_id, int event, void *ev_data){
             else { s_elem = (s_elem + 2) % 3; sl.ui_ctx = (s_elem == 2 && sl.fx_on) ? 1 : 0; draw_highlights(); }
             break;
         case EV_SHORT_PRESS:
-            if (s_in_bar) sl.cmd_fire = 1;                                    // play the selected slice
+            if (s_in_bar){ if (sl.play_mode) sl.cmd_run = 1; else sl.cmd_fire = 1; }   // play the selected slice / start-stop the loop
             else if (s_elem == 0){ s_in_bar = true; draw_highlights(); }      // enter the bar
             else if (s_elem == 1) return M_SLICER_LOAD;                       // File -> browser (SLICES)
             else { sl.fx_on = !sl.fx_on; sl.ui_ctx = sl.fx_on ? 1 : 0; draw_fx_box(); draw_highlights(); }  // FX toggle (only hijacks knobs when ON)
@@ -354,6 +361,9 @@ static const setup_item_t sl_setup_items[] = {
     {"Reverb",      ST_TOGGLE},   // reverb mode cycle
     {"Rev Mix",     ST_RANGE},    // 0..100%
     {"CV Matrix",   ST_ACTION},   // -> M_SLICER_MATRIX
+    {"Play",        ST_TOGGLE},   // Trig / Clock
+    {"Beats",       ST_TOGGLE},   // Clock: the sample's length in beats (Auto / 4 .. 64)
+    {"Fit",         ST_TOGGLE},   // Clock: slices follow the clock's tempo
 };
 
 static void cycle_target(int dir){
@@ -392,6 +402,9 @@ static void sl_setup_val(int i, char *v, size_t n){
         case 5: snprintf(v, n, "%s", sl.reverse ? "ON" : "OFF"); break;
         case 6: snprintf(v, n, "%s", reverb_mode_name(sl.fx_rv.mode)); break;
         case 7: snprintf(v, n, "%.0f%%", sl.fx_rvmix * 100.0f); break;
+        case 9: snprintf(v, n, "%s", sl.play_mode ? "Clock" : "Trig"); break;
+        case 10: if (sl.beats_set) snprintf(v, n, "%d", sl.beats_set); else snprintf(v, n, "Auto"); break;
+        case 11: snprintf(v, n, "%s", sl.fit ? "ON" : "OFF"); break;
         default: v[0] = 0; break;
     }
 }
@@ -416,6 +429,11 @@ static void sl_setup_adj(int i, int dir){
             if(sl.fx_rvmix < 0) sl.fx_rvmix = 0;
             reverb_set_mix(&sl.fx_rv, sl.fx_rvmix);
             break;
+        case 9: sl.play_mode = !sl.play_mode; if (sl.play_mode) sl.sel = 0; break;   // the slice pick becomes the shift
+        case 10: { static const uint8_t bt[] = {0, 4, 8, 16, 32, 64}; int k = 0;
+                   for (int q = 0; q < 6; q++) if (bt[q] == sl.beats_set) k = q;
+                   sl.beats_set = bt[(k + (dir > 0 ? 1 : 5)) % 6]; break; }
+        case 11: sl.fit = !sl.fit; break;
         default: break;
     }
 }
@@ -436,7 +454,7 @@ static int slicer_matrix_handler(int it_id, int event, void *ev_data)
 
 static setup_menu_t sl_setup = {
     .items       = sl_setup_items,
-    .n           = 9,   // MUST match sl_setup_items — a stale count drops the tail
+    .n           = 12,  // MUST match sl_setup_items — a stale count drops the tail
     .title       = "Slicer Setup",
     .aff_label   = "Machine",
     .aff_target  = M_MORE,

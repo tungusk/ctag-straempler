@@ -352,8 +352,72 @@ static void fire_slice(int s)
 static void end_slice(void)
 {
     sl.playing = false;
-    if (sl.auto_on)                // walk to the next slice
+    if (sl.auto_on && !sl.play_mode)   // walk to the next slice (Clock play fires its own)
         fire_slice((sl.cur + 1) % sl.n_slices);
+}
+
+// ---- clock play ---------------------------------------------------------------
+// the clock as a running beat count (Deck's dd_clock_beats): accepted pulses plus the fraction since the last
+// one, over pulses per beat. False = no lock.
+static bool sl_clock_beats(double *beats)
+{
+    const clockin_t *c = clock_core();
+    float pf = clock_core_pulse_frames(), ppb = clockin_ppb_eff(c);
+    if (!c->clk.locked || pf < 8.0f || ppb <= 0) return false;
+    float fr = (float)c->clk.since / pf;
+    if (fr > 1.0f) fr = 1.0f;
+    *beats = ((double)clock_core_pulses() + (double)fr) / (double)ppb;
+    return true;
+}
+// beats in the whole sample: the setting, or (Auto) the power of two that puts its tempo in 75..150
+static int sl_loop_beats(void)
+{
+    if (sl.beats_set) return sl.beats_set;
+    if (!sl.len) return 4;
+    int b = 1;
+    while (b < 256 && (double)b * 60.0 * SL_RATE / (double)sl.len < 75.0) b *= 2;
+    return b;
+}
+static void sl_clock_stop(void) { sl.run = false; sl.ck_arm = false; sl.ck_roll = false; sl.playing = false; sl.ck_rate = 1.0f; }
+// once a block, before the voice: start, stop, move the playhead, fire the slice it has reached
+static void sl_clock_play(const machine_io_t *io, uint8_t pressed, int frames)
+{
+    const int B = sl_loop_beats();
+    sl.ck_beats = B;
+    const double native = (double)B * 60.0 * SL_RATE / (double)sl.len;      // the loop's own tempo
+    double cb = 0; const bool lk = sl_clock_beats(&cb);
+    if ((pressed & 1) || sl.cmd_run) {
+        sl.cmd_run = 0;
+        if (sl.run || sl.ck_arm) sl_clock_stop();
+        else { sl.ck_arm = true; sl.ck_origin = floor(cb) + 1.0; }          // the next beat
+    }
+    if (sl.ck_arm && (!lk || cb >= sl.ck_origin)) {                         // no clock: start now
+        sl.ck_arm = false; sl.run = true; sl.ck_idx = -1; sl.ck_free = lk ? cb - sl.ck_origin : 0.0;
+        if (!lk) sl.ck_origin = 0;
+    }
+    if (!sl.run) { sl.ck_lock = lk; sl.ck_rate = 1.0f; return; }
+    if (lk) {
+        if (!sl.ck_lock) sl.ck_origin = cb - sl.ck_free;                    // the clock came (back): carry on from here
+        sl.ck_free = cb - sl.ck_origin;
+    } else sl.ck_free += (double)frames * native / (60.0 * SL_RATE);
+    sl.ck_lock = lk;
+    const float cbpm = lk ? clock_core_beat_bpm() : 0.0f;
+    float rate = (sl.fit && cbpm > 0.0f) ? (float)(cbpm / native) : 1.0f;
+    sl.ck_rate = rate < 0.25f ? 0.25f : rate > 4.0f ? 4.0f : rate;
+
+    double ph = fmod(sl.ck_free, (double)B); if (ph < 0) ph += B;
+    const uint32_t fr = (uint32_t)(ph / (double)B * (double)sl.len);
+    int idx = sl.ck_idx >= 0 && sl.ck_idx < sl.n_slices ? sl.ck_idx : 0;
+    while (idx + 1 < sl.n_slices && fr >= sl.slice_pt[idx + 1]) idx++;
+    while (idx > 0 && fr < sl.slice_pt[idx]) idx--;
+    const bool roll = !(io->trig_level & 2);
+    if (roll && !sl.ck_roll) sl.ck_roll_s = sl.cur;                          // TR2 down: hold what is sounding
+    sl.ck_roll = roll;
+    if (idx != sl.ck_idx) {
+        sl.ck_idx = idx;
+        int s = sl.sel; if (s < 0) s = 0;
+        fire_slice(roll ? sl.ck_roll_s : (idx + s) % sl.n_slices);
+    }
 }
 
 // one playback-order frame of the CURRENT firing: head first, then ring
@@ -424,6 +488,7 @@ static esp_err_t slicer_start(void)
         reverb_set_mix(&sl.fx_rv, sl.fx_rvmix);
     }
     sl.pitch_src = 0;                       // CV1 = the module's 1V/oct jack
+    sl.fit = true; sl.ck_rate = 1.0f; sl.ck_idx = -1;
     cvmtx_init(&sl.mtx, slicer_mtx_labels, SLM_N, slicer_mtx_defaults);
     s_stage = heap_caps_malloc(SL_CHUNK * 2 * sizeof(int16_t), MALLOC_CAP_DMA);
     if (!s_stage || !worker_spawn(&s_rd, reader_task, "sl_reader", 4096, s_stage, 6, NULL)) {
@@ -483,8 +548,13 @@ static void slicer_process(int32_t out[MACHINE_BLOCK],
     static uint8_t prev_trig = 0x03;
     uint8_t pressed = prev_trig & (~io->trig_level) & 0x03;
     prev_trig = io->trig_level;
-    if (pressed & 1) sl.cmd_fire = 1;
-    if (pressed & 2) sl.cmd_advance = 1;
+    // TRIG play: a trigger from a sequencer arrives WITH its slice CV, and the conditioned CV needs three
+    // blocks to show the new value, so a triggered fire waits four (2.9 ms) and reads the slice then.
+    if (!sl.play_mode) {
+        if (pressed & 1) sl.cmd_fire = 1;
+        if (pressed & 2) sl.cmd_advance = 1;
+        if ((sl.cmd_fire || sl.cmd_advance) && !sl.fire_wait && cvmtx_src(&sl.mtx, SLM_SLICE) >= 0 && (pressed & 3)) sl.fire_wait = 5;
+    }
 
     // The house rule (Tape/Synth do the same): sl.* stay the BASE values that the
     // UI and the ABS knobs write. OFFSET modulation is folded into per-block
@@ -499,14 +569,18 @@ static void slicer_process(int32_t out[MACHINE_BLOCK],
         if (cvmtx_abs(&sl.mtx, SLM_SLICE, &kk)) sv01 = kk;
         else { float mv = cvmtx_val(&sl.mtx, cvm, SLM_SLICE);
                if (mv != 0.0f) sv01 = 0.5f + mv * 0.5f; }
-        static float last01 = -2.0f;
-        if (sv01 >= 0.0f) {
-            if (last01 < -1.0f || fabsf(sv01 - last01) > 0.01f) {
-                int sv = (int)(sv01 * (float)sl.n_slices);
-                sl.sel = sv < 0 ? 0 : (sv >= sl.n_slices ? sl.n_slices - 1 : sv);
-                last01 = sv01;
-            }
-        } else last01 = -2.0f;
+        // BY INDEX, with hysteresis (the Tracker's channel pick): the source names a slice, and names another
+        // only once it is well into it. The old 1 % deadband could not reach every slice of 128 and let a CV
+        // sitting on a boundary flap between two.
+        static int src_idx = -1;
+        if (sv01 >= 0.0f && sl.n_slices > 0) {
+            const float p = sv01 * (float)sl.n_slices;
+            int c = src_idx;
+            if (c < 0 || fabsf(p - ((float)c + 0.5f)) > 0.7f) c = (int)p;
+            if (c >= sl.n_slices) c = sl.n_slices - 1;
+            if (c < 0) c = 0;
+            if (c != src_idx) { src_idx = c; sl.sel = c; }
+        } else src_idx = -1;
     }
 
     // DJ FILTER — the law is lifted verbatim from DoubleDecker so the two
@@ -576,9 +650,20 @@ static void slicer_process(int32_t out[MACHINE_BLOCK],
     if (sl.inc > 2.0f) sl.inc = 2.0f;
     else if (sl.inc < 0.125f) sl.inc = 0.125f;   // 3 octaves down
 
-    if (sl.cmd_fire)    { sl.cmd_fire = 0;    fire_slice(sl.sel); }
-    if (sl.cmd_advance) { sl.cmd_advance = 0; fire_slice(sl.sel); sl.sel = (sl.sel + 1) % sl.n_slices; }
-    if (sl.auto_on && !sl.playing && sl.heads_valid) fire_slice(sl.cur);
+    if (sl.play_mode) {
+        sl.cmd_fire = sl.cmd_advance = 0; sl.fire_wait = 0;
+        if (sl.heads_valid && sl.n_slices > 0) sl_clock_play(io, pressed, MACHINE_BLOCK / 2);
+        sl.inc *= sl.ck_rate;
+        if (sl.inc > 2.0f) sl.inc = 2.0f; else if (sl.inc < 0.125f) sl.inc = 0.125f;
+    } else {
+        if (sl.run || sl.ck_arm) sl_clock_stop();            // left Clock play while it ran
+        if (sl.fire_wait && --sl.fire_wait) { /* the slice CV is settling */ }
+        else {
+            if (sl.cmd_fire)    { sl.cmd_fire = 0;    fire_slice(sl.sel); }
+            if (sl.cmd_advance) { sl.cmd_advance = 0; fire_slice(sl.sel); sl.sel = (sl.sel + 1) % sl.n_slices; }
+        }
+        if (sl.auto_on && !sl.playing && sl.heads_valid) fire_slice(sl.cur);
+    }
 
     int frames = MACHINE_BLOCK / 2;
     bool starved = false;
@@ -623,6 +708,10 @@ static void slicer_process(int32_t out[MACHINE_BLOCK],
                     l = (int32_t)sl.last_l; r = (int32_t)sl.last_r;
                 }
             }
+        }
+        if (!sl.playing) {               // a slice that ended, or was stopped: let the last sample die away
+            sl.last_l *= 0.94f; sl.last_r *= 0.94f;      // instead of dropping to zero (no click)
+            l = (int32_t)sl.last_l; r = (int32_t)sl.last_r;
         }
         if (fx) {   // resonant low-pass
             float lo, ro;
@@ -687,6 +776,9 @@ static cJSON *slicer_preset_save(void)
     cJSON_AddNumberToObject(o, "rv", sl.fx_rv.mode);
     cJSON_AddNumberToObject(o, "rvmx", (int)(sl.fx_rvmix * 100.0f + 0.5f));
     cJSON_AddBoolToObject(o, "otoff", sl.ot_off);
+    cJSON_AddNumberToObject(o, "pm", sl.play_mode);
+    cJSON_AddNumberToObject(o, "beats", sl.beats_set);
+    cJSON_AddBoolToObject(o, "fit", sl.fit);
     cvmtx_save(&sl.mtx, o);                 // "mxs"/"mxa"/"mxm"
     cJSON_AddNumberToObject(o, "cvv", 2);
     return o;
@@ -706,6 +798,13 @@ static void slicer_preset_load(const cJSON *node)
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "reverse"))) sl.reverse = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "pcv")) && cJSON_IsNumber(j)) sl.pitch_src = (int8_t)j->valueint;
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "fx")))      sl.fx_on = cJSON_IsTrue(j);
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "pm")) && cJSON_IsNumber(j)) {
+        const uint8_t m = j->valueint == 1 ? 1 : 0;
+        if (m && !sl.play_mode) sl.sel = 0;          // the slice pick becomes the shift: start with none
+        sl.play_mode = m; }
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "beats")) && cJSON_IsNumber(j)) {
+        const int b = j->valueint; sl.beats_set = (b == 4 || b == 8 || b == 16 || b == 32 || b == 64) ? (uint8_t)b : 0; }
+    if ((j = cJSON_GetObjectItemCaseSensitive(node, "fit")))     sl.fit = cJSON_IsTrue(j);
     if ((j = cJSON_GetObjectItemCaseSensitive(node, "rv")) && cJSON_IsNumber(j)) {
         int m = j->valueint; if (m < 0 || m >= RV_N_MODES) m = RV_OFF;
         if (m != RV_OFF && !sl.fx_rv.slab && reverb_init(&sl.fx_rv) != ESP_OK) m = RV_OFF;
@@ -756,8 +855,8 @@ static int sl_inputs(machine_input_t *o, int max)
     // the continuous jobs live in the CV MATRIX now (see slicer_mtx_labels);
     // only the V/oct jack and the two triggers are input-map entries
     MI_ADD(mi_pick("Pitch (V/oct)", "pcv", sl.pitch_src, 0, MI_CV));
-    MI_ADD(mi("fire slice", 8));
-    MI_ADD(mi("fire + step", 9));
+    MI_ADD(mi(sl.play_mode ? "start / stop" : "fire slice", 8));
+    MI_ADD(mi(sl.play_mode ? "hold: repeat the slice" : "fire + step", 9));
     return n;
 }
 

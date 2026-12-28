@@ -113,6 +113,25 @@ typedef struct {
     bool     ot_off;              // the user chose Grid/Transient over this sample's .OT (persisted, #167)
     char     ot_off_for[SAMPLE_ID_LEN]; // the sample ot_off was chosen for: another sample honours its own .OT
 
+    // CLOCK PLAY (12-27): the sample is a loop of `ck_beats` beats; the clock walks a playhead through it and
+    // each slice is fired as the playhead reaches it (grid, transient and .ot slices alike). sl.sel is then a
+    // SHIFT added to the running slice; TR1 starts and stops, TR2 held repeats the sounding slice.
+    volatile uint8_t play_mode;   // 0 = Trig (fire by hand / trigger), 1 = Clock
+    volatile uint8_t beats_set;   // loop length in beats: 0 = Auto, else 4 / 8 / 16 / 32 / 64
+    volatile bool    fit;         // Clock: play each slice at clock tempo / loop tempo, so it fills its step
+    volatile bool    run;         // Clock: the loop is running
+    volatile bool    ck_arm;      // Clock: start asked for, waits for the next beat
+    volatile int     ck_beats;    // beats in force (Auto resolved)
+    volatile bool    ck_lock;     // the clock is driving the playhead (else it runs at the loop's own tempo)
+    volatile bool    ck_roll;     // TR2 held: the sounding slice repeats
+    volatile uint8_t cmd_run;     // UI: toggle run (the encoder press in the bar)
+    double  ck_origin;            // clock beat count at the loop's start
+    double  ck_free;              // beats run so far (carried across a clock loss)
+    int     ck_idx;               // slice the playhead is in (-1 = none yet)
+    int     ck_roll_s;            // the slice TR2 is repeating
+    float   ck_rate;              // the Fit speed factor in force (1 = none)
+    uint8_t fire_wait;            // Trig: blocks left before a trigger fires (the slice CV settles first)
+
     // one-shot commands (engine consumes)
     volatile uint8_t cmd_fire;
     volatile uint8_t cmd_advance;
