@@ -195,7 +195,7 @@ as a drawing outside a browser so far.
   write is not known; same signature as the 12-12 note in `audio_bounce_stop`.
 - `"do":"mix"` starts a mixdown over REST (Setup's Mixdown row was the only way); the bench has a mixdown step (6).
 - **Open-file limit seen for real:** with four tracks and the undo journal open, autosave could not open
-  `AS_4Track.JTM` ("previous kept") twice during the bench. `CONFIG_FATFS_FS_LOCK=5` is still Arlo's call.
+  `AS_4Track.JTM` ("previous kept") twice during the bench. Raised to `CONFIG_FATFS_FS_LOCK=8` on 12-29 (Arlo: yes): bench GREEN, 8 autosaves, none refused, internal RAM unchanged.
 - **One unexplained RED bench run:** the run straight after deleting 40 test files and a Slicer round trip showed
   S6265 E138 from its first take. The log was off. Two runs after it (one after another Slicer round trip) were GREEN.
 - Slicer starts on this image (iram 11 KB free while it runs). Screenshots under traffic return now (9 of 9).
