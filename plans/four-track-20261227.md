@@ -183,3 +183,21 @@ as a drawing outside a browser so far.
 - A track cannot be moved or copied to another track, and undo is one level. A bounce is the way round both.
 - The sums inside the mixer still hard-clip at full scale before the master's soft limiter: four loud tracks
   at full level will distort. A bounce clips the same way.
+
+## Second day on the unit (12-29)
+
+- **Mixdown did not save, about half the time.** It rolled to the end, then the take's last write timed out on the
+  card (sdmmc 0x107, twice, 10 s) and nothing was kept: 6 bad of 11. Plain bounces on 4Track saved every time. The
+  difference was how the take ended: `audio_bounce_end()` called `recording_finish()` from inside `process()`, so the
+  writer learned of the end on its 100 ms queue timeout; a plain bounce ends through the block counter, after the
+  block is pushed, and the writer writes its tail at once. `audio_bounce_end()` now ends through the counter too
+  (Groove's bounce uses it as well). After: 12 of 12, then 2 of 2 inside the bench. Why the card minds a late last
+  write is not known; same signature as the 12-12 note in `audio_bounce_stop`.
+- `"do":"mix"` starts a mixdown over REST (Setup's Mixdown row was the only way); the bench has a mixdown step (6).
+- **Open-file limit seen for real:** with four tracks and the undo journal open, autosave could not open
+  `AS_4Track.JTM` ("previous kept") twice during the bench. `CONFIG_FATFS_FS_LOCK=5` is still Arlo's call.
+- **One unexplained RED bench run:** the run straight after deleting 40 test files and a Slicer round trip showed
+  S6265 E138 from its first take. The log was off. Two runs after it (one after another Slicer round trip) were GREEN.
+- Slicer starts on this image (iram 11 KB free while it runs). Screenshots under traffic return now (9 of 9).
+- Blocks/s re-measured, same as 12-28: dry 1378.3, echo + reverb 1378.0, echo + reverb + Mix take 1377.9.
+- The counters S/D/E in `v1` carry across songs until the machine restarts: a bench run after a bad one reads stale.

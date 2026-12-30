@@ -4,7 +4,7 @@
     tools/bench/fourtrack_bench.py [--host 192.168.3.85] [--song 90]
 
 Drives the machine over REST on a scratch song (default 90, cleared before and after): a 20 s take, an
-overdub round a loop, a bounce, a half-speed take, then all four playing under web traffic. It watches the
+overdub round a loop, a bounce, a half-speed take, all four playing under web traffic, then a mixdown. It watches the
 machine's own counters (S starved blocks, D dropped record frames, E card errors), the audio task's cost and
 the unit's uptime (a crash shows as the uptime going backwards). Nothing is patched to the input, so the
 takes hold whatever the input's noise floor is: this checks the plumbing, not the sound.
@@ -155,6 +155,21 @@ params(do="play"); time.sleep(1.0)
 print(f"        {n} status reads, {shots} screenshots, audio peak {pk5} us")
 check(after and before and after["S"] == before["S"], f"no starved blocks under traffic ({after['S'] - before['S']} new)")
 check(after and after["E"] == 0 and after["D"] == 0, "no drops or card errors")
+
+print("6. mixdown: the whole song to a stereo take in usr/REC")
+params(do="mix")
+t0 = time.time(); seen = False
+while time.time() - t0 < 60:
+    time.sleep(1.0)
+    if status().get("recording"): seen = True
+    elif seen: break
+time.sleep(12.0)        # a failed last write takes the card 10 s to give up on
+res = json.loads(get("/bounce/state"))["last"]
+check(seen, "the mixdown rolled")
+check(res["write"] == 0 and res["finish"] == 0 and res["close"] == 0 and res["chunks"] > 0, f"the mixdown was saved ({res})")
+names = sorted(f["name"] for f in json.loads(get("/files", timeout=60))["files"] if f["name"].startswith("BNC_"))
+if seen and res["write"] == 0 and names:
+    urllib.request.urlopen(urllib.request.Request(B + "/files?name=" + names[-1], method="DELETE"), timeout=15)
 
 up1 = uptime()
 check(up1 > up0, f"the unit did not restart (uptime {up0:.0f} -> {up1:.0f} s)")

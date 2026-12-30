@@ -961,6 +961,7 @@ static void fourtrack_preset_load(const cJSON *node)
         else if (!strcmp(w, "home")) ft.cmd_home = 1; else if (!strcmp(w, "loop")) ft.cmd_loop = 1;
         else if (!strcmp(w, "clear")) { ft.clear_trk = ft.sel; ft.clear_req = true; }
         else if (!strcmp(w, "undo")) ft.undo_req = true;
+        else if (!strcmp(w, "mix")) { if (!ft.mixdown && fourtrack_song_len() && audio_bounce_arm()) ft.mixdown = 1; }      // as Setup's Mixdown row
     }
 }
 

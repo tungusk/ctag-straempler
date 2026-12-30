@@ -213,7 +213,12 @@ bool audio_bounce_arm(void) {
     return true;
 }
 void audio_bounce_go(void)  { if (s_bounce) recording_trigger(); }
-void audio_bounce_end(void) { if (s_bounce && recording_is_active()) recording_finish(); }
+// The end goes through the block counter, so the take ends AFTER this block has been pushed and the writer wakes on
+// that chunk and writes its tail at once. Ended with a bare recording_finish() from inside process() the writer
+// found out on its 100 ms queue timeout instead, and that late last write timed out on the card (sdmmc 0x107, twice,
+// 10 s) in about half of 4Track's mixdowns: no header, no sidecar, no take. Measured on the unit 12-29: 6 bad of 11
+// before, 0 of 5 this way. The same signature as the 12-12 note in audio_bounce_stop; why the card minds is NOT known.
+void audio_bounce_end(void) { if (s_bounce && recording_is_active()) s_bounce_left = 1; }
 
 // ---- broadcast: stream the OUTPUT bus live over a dedicated socket ----------
 // A raw TCP server on BC_PORT (NOT the shared httpd — a forever-streaming handler
