@@ -3689,8 +3689,8 @@ function ftArr(k,i,v){if(!ftD)return;var a=ftD[k].slice();a[i]=v;ftD[k]=a;var b=
 function ftKey(k,v){if(ftD)ftD[k]=v;var b={};b[k]=v;ftPost(b);}
 function ftDraw(){
   var d=ftD,el=document.getElementById('ftbody');if(!d||!el)return;
-  var bt=function(t,js,c){return '<button class="btn" style="flex:1 1 0;'+(c?'color:'+c:'')+'" onclick="'+js+'">'+t+'</button>';};
-  var h='<div class="row">'+bt('Play / Stop',"ftPost({do:'play'})",'#5d6')+bt('Record',"ftPost({do:'rec'})",'#f55')+bt('Home',"ftPost({do:'home'})")+bt('Loop',"ftPost({do:'loop'})")+bt('Undo take',"ftPost({do:'undo'})")+'</div>';
+  var bt=function(t,js,id){return '<button class="btn" style="flex:1 1 0"'+(id?' id="'+id+'"':'')+' onclick="'+js+'">'+t+'</button>';};
+  var h='<div class="row">'+bt('Play / Stop',"ftPost({do:'play'})",'ftbp')+bt('Record',"ftPost({do:'rec'})",'ftbr')+bt('Home',"ftPost({do:'home'})")+bt('Loop',"ftPost({do:'loop'})",'ftbl')+bt('Undo take',"ftPost({do:'undo'})")+'</div>';
   h+='<div class="gvrow"><span class="l">Song</span><input type="number" min="1" max="99" value="'+d.song+'" style="width:60px" onchange="ftKey(\'song\',+this.value)">'
     +'<span class="l" style="flex:0 0 auto">Record</span>'+gvSel(['Input L','Input R','Input L+R','Bounce','Stereo pair'],d.src,"ftKey('src',+this.value)")
     +gvSel([[false,'Replace'],[true,'Mix']],!!d.mix,"ftKey('mix',this.value==='true')")+'</div>';
@@ -3701,7 +3701,19 @@ function ftDraw(){
       +'<a href="#" style="margin-left:auto;font-size:11px;color:#888" onclick="if(confirm(\'Clear track '+(i+1)+'?\'))ftPost({sel:'+i+',do:\'clear\'});return false">clear</a></div>'
       +sl('lv',i,255,'Level')+sl('pan',i,255,'Pan')+sl('send',i,255,'Send')+sl('tone',i,255,'Tone')+'</div>';
   }
-  el.innerHTML=h;balanceSoon();
+  el.innerHTML=h;ftV1='';balanceSoon();
+}
+// The transport buttons show the unit's own state, from the status line the page already reads twice a second
+// (no request of its own). The module's colours: green playing, blue stopped, red recording only, amber waiting.
+var ftV1='';
+function ftState(v){
+  v=(v||'').slice(0,3);if(v===ftV1)return;
+  var p=document.getElementById('ftbp'),r=document.getElementById('ftbr'),l=document.getElementById('ftbl');if(!p||!r||!l)return;
+  ftV1=v;
+  var set=function(b,c){b.style.color=c||'';b.style.borderColor=c||'';};
+  set(p,v[0]==='P'?'#5d6':'#6af');
+  set(r,v[1]==='R'?'#f55':v[1]==='w'?'#fb4':'');
+  set(l,v[2]==='L'?'#ddd':'');
 }
 
 // ---- GROOVE card ---------------------------------------------------------------
@@ -4282,6 +4294,7 @@ function pollStatus(){
     ri.className='ri'+(d.recording?' on':'');
     document.getElementById('v0').textContent='V0: '+(d.v0||'--');
     document.getElementById('v1').textContent='V1: '+(d.v1||'--');
+    if(curMach==='4Track')ftState(d.v1);
     var ot=document.getElementById('otdl');
     if(ot)ot.style.display=(d.machine==='Slicer')?'inline':'none';
     updateRemote(d);
