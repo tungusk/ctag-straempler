@@ -201,3 +201,13 @@ as a drawing outside a browser so far.
 - Slicer starts on this image (iram 11 KB free while it runs). Screenshots under traffic return now (9 of 9).
 - Blocks/s re-measured, same as 12-28: dry 1378.3, echo + reverb 1378.0, echo + reverb + Mix take 1377.9.
 - The counters S/D/E in `v1` carry across songs until the machine restarts: a bench run after a bad one reads stale.
+- **Web card in a real browser (Chrome):** transport, track select, mute, pan, send, source and mode all reach the
+  unit. Not tried: level and tone sliders, the song field, the clear links. The transport buttons now follow the
+  unit from the status line the page already reads (green playing, blue stopped, red recording, amber waiting);
+  before, Play was always green and Record always red. The page takes about 10 s to show its first status.
+- **A song that read as empty and was not:** after the browser session song 1 came back as L0/0/0/0 twice, and
+  `/files/raw` could not open `FT01_1` either. The file was whole (seen from another song after a restart: 2,660,624
+  bytes) and loads again. So something held it open, or the open was refused, until the restart; not reproduced by
+  replaying the same transport steps over REST. `open_song` now reports a file that is there but will not open
+  (track marked bad, E counts, a log line with the errno) instead of showing an empty track. Note for reading
+  `/files/raw`: a track file the machine has open answers 404.

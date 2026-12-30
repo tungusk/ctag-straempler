@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include "freertos/FreeRTOS.h"
@@ -151,6 +152,7 @@ static void open_song(void)
         ft.tr[k].len = 0; ft.tr[k].scan = 0; ft.tr[k].bad = false; s_hdr[k] = FT_HDR;
         if (ft.tr[k].pk) memset(ft.tr[k].pk, 0, FT_PKN);
         sd_lock_take();
+        errno = 0;
         FILE *f = fopen(p, "r+b");
         if (f) {
             s_f[k] = f;
@@ -159,6 +161,9 @@ static void open_song(void)
             if (sz > 0 && parse_wav(k, sz, &hd, &fr)) { s_hdr[k] = hd; ft.tr[k].len = fr; ft.tr[k].open = true; }
             else { s_f[k] = NULL; fclose(f); ft.tr[k].bad = true; ESP_LOGW(TAG, "%s is not a mono 16-bit 44.1k WAV: left alone", p); }
         }
+        // no file is the ordinary case (an empty track). Any other refusal is a file that is there and would not open:
+        // say so and keep hands off it, or the song reads as empty (seen on the unit 12-29, cause not found; gone after a restart)
+        else if (errno != ENOENT) { ft.tr[k].bad = true; ft.io_err++; ESP_LOGW(TAG, "%s is there but would not open (errno %d): left alone", p, errno); }
         sd_lock_give();
     }
     ft.song_gen++;
