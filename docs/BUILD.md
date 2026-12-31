@@ -298,8 +298,35 @@ What is known now that was not known then:
   2.9 ms of buffered audio (now 8.7 ms). Both were later found to cause audio
   faults on their own on IDF 4.3.
 
-Whether the crackle would come back on today's tree has not been tested on a
-unit.
+### Flash test of IDF 4.4.8 (2026-12-31): audio is broken, stay on 4.3
+
+The tree at `2a13b3a` was built against a pristine IDF 4.4.8 (same
+`sdkconfig`, stock 4.4 bootloader not flashed) and sent to the bench unit by
+OTA. Same unit, same patch (Synth with a looped sample, a held MIDI note),
+measured from the unit's counters and from 25 s analog captures:
+
+| | IDF 4.3.7 | IDF 4.4.8 |
+|---|---|---|
+| Audio blocks per second | 1378.2 | 1368.9 |
+| Underrun model, audio lost | 0 | about 5.4 ms every second, all the time, idle included |
+| Line input meter with nothing patched | 0 | 180-255 of 255 |
+| Held note, pitch | 370.85 Hz, steady | 340.8 Hz in one capture, 416.5 Hz in another |
+| Held note, discontinuities in 25 s | 0 | 85 dry (steps of 0.35 full scale) |
+| Held note, time near silence | 0 % | 43 % dry, 77 % with effects |
+| Per-block cost, dry note | 125 us | 125 us |
+
+So it is not a load problem and not a subtle crackle: both directions of the
+audio stream are wrong, while CPU cost, CV inputs, the display and the web
+interface are fine. The firmware runs I2S as a full-duplex SLAVE to the codec
+(`components/drivers/i2s_per.c`), and the I2S driver was rewritten around a
+HAL between 4.3 and 4.4, including how a slave's clock inputs are routed. That
+is the lead; the cause was not pinned down. The earlier suspects (the PSRAM
+workaround, the shallow I2S buffer) are ruled out, since both were already
+fixed in this build.
+
+The unit was returned to the 4.3 image and checked (1378.2 blocks a second,
+nothing lost, input meter 0). Moving to 4.4 would mean fixing or replacing
+the I2S setup first.
 
 ### Trial compile against IDF 4.4.8 (2026-12-29, compile only, never flashed)
 
