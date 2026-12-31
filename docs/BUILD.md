@@ -127,8 +127,25 @@ PATH="/usr/bin:$PATH" ./install.sh esp32
 
 `install.sh` downloads the archives into `~/.espressif/dist`, checks them
 against `tools.json`, unpacks them and builds the virtualenv. Then run the
-check above. The only local state worth keeping is this repository's
-git-ignored `sdkconfig` (see the next section).
+check above.
+
+Three things a fresh machine needs beyond that, all in this repository:
+
+- **`sdkconfig.bench`** is a copy of the development Mac's git-ignored
+  `sdkconfig` (the revision 3, workaround-off configuration the bench unit
+  runs; see the next section). On a fresh clone, `cp sdkconfig.bench sdkconfig`
+  before the first build, or the build falls back to `sdkconfig.defaults` and
+  makes the slower image. Refresh the copy whenever a setting changes.
+- **`docs/idf4.3-pip-freeze.txt`** is the exact package set of the working
+  virtualenv. IDF 4.3's `requirements.txt` does not pin versions, so a new
+  install may pick newer ones; if it misbehaves, install this list into the
+  virtualenv with `pip install -r`.
+- **Host prerequisites:** Xcode (for Python 3.9 and git), Rosetta (the 4.3
+  tools are Intel binaries), and Homebrew `cmake` and `ninja`. Also clone
+  with `--recursive`, or the TFT library submodule is missing.
+
+This recipe is written from how the current install was made. It has not
+been run from scratch on a clean machine.
 
 ## Configuration: two files that disagree
 
