@@ -51,10 +51,7 @@ def main():
     st = rig.status()
     if st.get("recording"):
         raise SystemExit("ABORT: the module is RECORDING")
-    if st.get("machine") != "Keys":
-        print("switching to Keys (was %s)" % st.get("machine"))
-        post("/remote/machine?name=Keys")
-        time.sleep(4)
+    rig.use_sampler()
 
     s0 = fx_status()
     nan0 = (s0.get("rv") or {}).get("nan")

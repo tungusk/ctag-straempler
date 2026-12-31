@@ -48,9 +48,9 @@ try:
         print("  block %d  %-6s  %d events  (peak %.2f)"%(blk,cond,len(ev),float(np.max(np.abs(x)))),flush=True)
 finally:
     stop.set()
-    post("/remote/machine?name=Keys"); time.sleep(4)
+    post("/remote/machine?name=Synth"); time.sleep(4)
     rig.set_params(keys, verify=False)
-    print("\nback on Keys (smp %r)"%rig.params().get("smp"))
+    print("\nback on Synth (smp %r)"%rig.params().get("smp"))
 print("\n=== RESULT ===")
 for c in ("quiet","polled"):
     n,s=res[c]; print("%-7s %2d events in %.0f s = %.3f/s"%(c,n,s,n/max(s,1)))

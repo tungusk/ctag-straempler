@@ -98,8 +98,7 @@ def main():
     st = rig.status()
     if st.get("recording"):
         raise SystemExit("ABORT: the module is RECORDING")
-    if st.get("machine") != "Keys":
-        raise SystemExit("switch to Keys first (machine=%s)" % st.get("machine"))
+    rig.use_sampler()
 
     before = rig.params()
     saved = {k: before[k] for k in TOUCHED if k in before}

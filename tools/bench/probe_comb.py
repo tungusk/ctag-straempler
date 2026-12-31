@@ -73,10 +73,10 @@ try:
             print("   gaps: %s" % " ".join("%.2f" % g for g in gaps[:14]))
             print("   gap median %.2f s   stdev %.2f" % (np.median(gaps), gaps.std()))
 finally:
-    post("/remote/machine?name=Keys")
+    post("/remote/machine?name=Synth")
     time.sleep(4)
     rig.set_params(keys_patch, verify=False)
-    print("\nback on Keys, patch restored (smp %r)" % rig.params().get("smp"))
+    print("\nback on Synth, patch restored (smp %r)" % rig.params().get("smp"))
 
 print("\n=== VERDICT ===")
 gaps = np.concatenate([np.diff(t) for t in all_times if len(t) > 1])

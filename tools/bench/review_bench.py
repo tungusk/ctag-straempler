@@ -199,6 +199,20 @@ class Health:
 HEALTH = None
 
 
+# The sample player was the machine "Keys" until 2026-12-23; it is now the sample
+# SOURCE of the merged "Synth" (preset key src: 0). to_keys() gets there.
+KEYS = "Synth"
+
+
+def to_keys(test):
+    """Switch to the sample player. True when the unit is on it with the sample source."""
+    if switch(KEYS, test) != KEYS:
+        return False
+    post("/remote/params", {"src": 0})
+    time.sleep(0.5)
+    return True
+
+
 def machine_now(timeout=20):
     return get_json("/status", timeout=timeout).get("machine", "")
 
@@ -342,7 +356,7 @@ def t_switch(mat, reps):
     test = "switch"
     REC.start(test)
     big0, big1 = (mat["big"] + mat["big"])[:2]
-    exits = ["Synth", "Keys", "Freesound", "Tape"]    # varied starts on the way out
+    exits = ["Synth", "Drums", "Freesound", "Tape"]    # varied starts on the way out
 
     def sampler():
         set_params({"voices": [{"name": big0}, {"name": big1}]}, settle=0.3)
@@ -417,7 +431,7 @@ def hold(note, until):
 def t_keys(mat, reps):
     """2. Keys: Clear Zones + Load Sample with a note held."""
     test = "keys"
-    if switch("Keys", test) != "Keys":
+    if not to_keys(test):
         return
     before = params().get("zones")
     a, b = (mat["keys"] + mat["keys"])[:2]
@@ -539,7 +553,7 @@ def t_decks(mat, reps):
         if switch("Deck", test) == "Deck":
             set_params({"track": a, "auto_an": True}, settle=0.2)
             d = settle_rand(0.5, 4.0)
-            got = switch(["Synth", "Tape", "Keys"][r % 3], test)
+            got = switch(["Synth", "Tape", "Drums"][r % 3], test)
             LOG.say("decks: Deck analysing %s, left after %.1f s -> %s" % (a, d, got))
             HEALTH.check("decks-deck#%d" % (r + 1))
         if switch("Deck", test) == "Deck":           # two decks: a track on B brings the second deck up
@@ -666,7 +680,7 @@ def t_import(mat, reps):
     except Exception as exc:                          # noqa: BLE001
         LOG.fail(test, "unit not answering after the corrupt WAV (%s) — SD bus hung?" % exc)
         return
-    if switch("Keys", test) == "Keys":
+    if to_keys(test):
         set_params({"zones": [{"smp": "REVIEWBAD", "root": 48}]}, settle=2.0)   # probe it again
         HEALTH.check("import-bad")
     files = {f["name"]: f for f in get_json("/files", timeout=60)["files"]}
@@ -685,15 +699,15 @@ def t_import(mat, reps):
 def t_autosave(mat, reps):
     """4.4 + the AUTOSAVE read failures: a setting made on Keys survives switches."""
     test = "autosave"
-    if switch("Keys", test) != "Keys":
+    if not to_keys(test):
         return
     orig = params().get("lvl", 0.85)
     for i in range(reps):
         want = round(0.5 + 0.1 * (i % 4), 2)
         set_params({"lvl": want}, settle=3.0)        # past the 2 s debounce
-        for m in ("Tape", "Synth"):
+        for m in ("Tape", "Drums"):
             switch(m, test)
-        if switch("Keys", test) != "Keys":
+        if not to_keys(test):
             return
         time.sleep(1.0)
         got = params().get("lvl")
@@ -720,7 +734,7 @@ def t_lfn(mat, reboot):
         LOG.fail(test, "uploaded name not in /files (got near: %s)"
                  % [x for x in names if x.startswith("REVIEW")])
         return
-    if switch("Keys", test) != "Keys":
+    if not to_keys(test):
         return
     set_params({"zones": [{"smp": LFN, "root": 57}]}, settle=2.0)
     got = (params().get("zones") or [{}])[0].get("smp")
@@ -765,7 +779,7 @@ def t_lfn(mat, reboot):
 # The tests load their own material into these machines (Keys zones, Synth wave,
 # Tape length, Deck/DoubleDecker tracks) and autosave keeps it: on 2026-09-16
 # Arlo found Keys holding the long-filename test sine. Put the patches back.
-RESTORE_KEYS = {"Keys": ["zones", "lvl"], "Synth": ["wave", "eng"], "Tape": ["lsel"],
+RESTORE_KEYS = {"Synth": ["zones", "lvl", "wave", "src"], "Tape": ["lsel"],
                 "Deck": ["track", "tb", "bsrc", "auto_an"],
                 "Sampler": ["voices"], "Granular": ["sample"], "Tracker": ["file"]}
 

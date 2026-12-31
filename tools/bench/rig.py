@@ -26,7 +26,11 @@ import wave
 
 import numpy as np
 
-IP = os.environ.get("STRAEMPLER_IP", "192.168.3.227")
+IP = os.environ.get("STRAEMPLER_IP", "192.168.3.85")     # the bench unit; set STRAEMPLER_IP for another
+# The sample player these scripts were written against was the machine "Keys". Since
+# 2026-12-23 it is the SAMPLE SOURCE of the merged machine "Synth" (preset key src: 0).
+SAMPLER = "Synth"
+SRC_SAMPLE = 0
 # sox needs a moment to open the device before it is really recording. Both the
 # calibration and the soak MUST wait the same amount, or the wall-clock-to-
 # recording-time offset measured by one does not apply to the other.
@@ -248,6 +252,28 @@ class Rig:
     @staticmethod
     def params():
         return json.loads(get("/remote/params"))
+
+    @staticmethod
+    def use_sampler(wait=20.0):
+        """Put the unit on the sample player: machine Synth, source = sample.
+
+        Every script here that used to say "switch to Keys first" calls this
+        instead. Returns the patch as it was BEFORE, so the caller can put the
+        source (and anything else it changes) back."""
+        if Rig.status().get("machine") != SAMPLER:
+            print("switching to %s" % SAMPLER, flush=True)
+            post("/remote/machine?name=%s" % SAMPLER)
+            t_end = time.time() + wait
+            while Rig.status().get("machine") != SAMPLER:
+                if time.time() > t_end:
+                    raise SystemExit("the unit did not reach %s" % SAMPLER)
+                time.sleep(0.5)
+            time.sleep(2.0)
+        before = Rig.params()
+        if before.get("src") != SRC_SAMPLE:
+            post("/remote/params", json.dumps({"src": SRC_SAMPLE}))
+            time.sleep(1.0)
+        return before
 
     @staticmethod
     def set_params(patch, verify=True, settle=1.4):

@@ -106,8 +106,7 @@ def main():
     st = rig.status()
     if st.get("recording"):
         raise SystemExit("ABORT: the module is RECORDING")
-    if st.get("machine") != "Keys":
-        raise SystemExit("switch the module to Keys first (machine=%s)" % st.get("machine"))
+    rig.use_sampler()
     rig.notes_off()
 
     if "--keep" in sys.argv:

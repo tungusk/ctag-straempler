@@ -28,15 +28,18 @@ import time
 import numpy as np
 
 from detect import find_bursts
-from rig import Rig, load_wav, get
+from rig import Rig, load_wav, get, IP
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 I2S = os.path.join(REPO, "components", "drivers", "i2s_per.c")
 CONFIGS = [(4, 32), (4, 96), (8, 32), (4, 192)]
 
-ENV = ('export PATH="$HOME/.espressif/tools/xtensa-esp32-elf/'
-       'esp-2021r2-patch3-8.4.0/xtensa-esp32-elf/bin:$PATH"; '
-       'export IDF_PATH="$HOME/esp/esp-idf-v4.3"; . "$IDF_PATH/export.sh" >/dev/null 2>&1; ')
+# The paths by hand, not export.sh: see docs/BUILD.md (export.sh picks the wrong Python on this Mac).
+ENV = ('export IDF_PATH="$HOME/esp/esp-idf-v4.3"; '
+       'export PATH="$HOME/.espressif/python_env/idf4.3_py3.9_env/bin:'
+       '$HOME/.espressif/tools/xtensa-esp32-elf/esp-2021r2-patch3-8.4.0/xtensa-esp32-elf/bin:'
+       '$HOME/.espressif/tools/esp32ulp-elf/2.28.51-esp-20191205/esp32ulp-elf-binutils/bin:'
+       '$IDF_PATH/tools:$PATH"; ')
 
 
 def set_dma(count, length):
@@ -47,11 +50,11 @@ def set_dma(count, length):
 
 
 def build_flash():
-    r = subprocess.run(ENV + "cd %s && idf.py build -DCMAKE_POLICY_VERSION_MINIMUM=3.5" % REPO,
+    r = subprocess.run(ENV + 'cd %s && python "$IDF_PATH/tools/idf.py" build -DCMAKE_POLICY_VERSION_MINIMUM=3.5' % REPO,
                        shell=True, capture_output=True, text=True)
     if "Successfully created" not in r.stdout:
         raise RuntimeError("build failed:\n" + r.stdout[-1500:])
-    r = subprocess.run("cd %s && ./tools/ota.sh 192.168.3.227" % REPO,
+    r = subprocess.run("cd %s && ./tools/ota.sh %s" % (REPO, IP),
                        shell=True, capture_output=True, text=True)
     if '"ok":true' not in r.stdout:
         raise RuntimeError("flash failed:\n" + r.stdout[-800:])
@@ -107,8 +110,7 @@ try:
         set_dma(count, length)
         build_flash()
         st = rig.status()
-        if st.get("machine") != "Keys":
-            raise SystemExit("module is on %s, expected Keys" % st.get("machine"))
+        rig.use_sampler()
         scratch, _, pk = measure(rig, poll=False)
         _, glitch, _ = measure(rig, poll=True)
         results.append((count, length, depth_ms, scratch, glitch, pk))

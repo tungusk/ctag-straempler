@@ -63,10 +63,10 @@ try:
         print("  block %d  refresh %.1fs  %d posts  %d events  (peak %.2f)"
               % (blk, rate, n, len(ev), float(np.max(np.abs(x)))), flush=True)
 finally:
-    post("/remote/machine?name=Keys")
+    post("/remote/machine?name=Synth")
     time.sleep(4)
     rig.set_params(keys_patch, verify=False)
-    print("\nback on Keys (smp %r)" % rig.params().get("smp"))
+    print("\nback on Synth (smp %r)" % rig.params().get("smp"))
 
 print("\n=== RESULT ===")
 print("%-10s %-8s %-8s %-10s %-12s %s"

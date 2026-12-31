@@ -40,7 +40,8 @@ MIN_SNR_DB = 40.0
 # The reference the gain is set against: a resident test tone, dry, level 1.0, so
 # a later session can reproduce the exact signal rather than trusting a number.
 #
-# cut/res are wide open deliberately, so the reference is the SAMPLE and not the
+# cut is at the machine's ceiling (12 kHz since the Keys/Synth merge; it was 18 kHz)
+# and res is left alone deliberately, so the reference is the SAMPLE and not the
 # filter. Both live on physical knobs 6 and 7 under Keys' takeover rule: a remote
 # write holds until the knob physically MOVES, and is overridden every block while
 # it is moving. On 2026-07-28 an LFO patched to CV6 was sweeping cutoff, so this
@@ -49,7 +50,7 @@ MIN_SNR_DB = 40.0
 # check_static() refuses to calibrate in that state; the set_params readback
 # catches a knob merely parked somewhere else.
 REF_PATCH = {"smp": "TSTF3", "lvl": 1.0, "base": 57, "atk": 0.005, "dec": 0.01,
-             "sus": 1.0, "rel": 0.05, "cut": 18000.0, "e2c": 0.0,
+             "sus": 1.0, "rel": 0.05, "cut": 12000.0, "e2c": 0.0,
              "fxsl": [0, 0], "rv": 0, "lm": 1, "lx": 600}
 # res is deliberately absent: knob 7 sits wherever Arlo left it (0.57 on
 # 2026-07-28) and resonance at an 18 kHz cutoff does nothing to a 220 Hz tone, so
@@ -123,6 +124,8 @@ def main():
     print("module: %s   recording=%s" % (st.get("machine"), st.get("recording")))
     if st.get("recording"):
         raise SystemExit("ABORT: the module is RECORDING — do not disturb it")
+
+    rig.use_sampler()        # Synth with the sample source (the old Keys)
 
     print("\n--- 1. noise floor (nothing playing, 3 s) ---")
     floor, _, _ = measure(rig, 3.0, "cal_floor.wav", play=False)
