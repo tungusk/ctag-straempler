@@ -2715,11 +2715,11 @@ static esp_err_t bounce_stop_handler(httpd_req_t *req)
 }
 static esp_err_t bounce_state_handler(httpd_req_t *req)
 {
-    char buf[160];
+    char buf[192];
     int w, fin, cl, en; uint32_t ch;
     recording_last_result(&w, &fin, &cl, &en, &ch);
-    snprintf(buf, sizeof(buf), "{\"active\":%s,\"drops\":%u,\"last\":{\"write\":%d,\"finish\":%d,\"close\":%d,\"errno\":%d,\"chunks\":%u}}",
-             audio_bounce_active() ? "true" : "false", (unsigned)recording_get_drops(), w, fin, cl, en, (unsigned)ch);
+    snprintf(buf, sizeof(buf), "{\"active\":%s,\"drops\":%u,\"retries\":%u,\"last\":{\"write\":%d,\"finish\":%d,\"close\":%d,\"errno\":%d,\"chunks\":%u}}",
+             audio_bounce_active() ? "true" : "false", (unsigned)recording_get_drops(), (unsigned)recording_first_write_retries(), w, fin, cl, en, (unsigned)ch);
     return send_json(req, buf);
 }
 

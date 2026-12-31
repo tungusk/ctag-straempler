@@ -13,6 +13,7 @@ void recording_stop(void);
 bool recording_is_active(void);
 void recording_push(const int32_t *samples);
 uint32_t recording_get_drops(void);  // capture chunks lost to a full queue
+uint32_t recording_first_write_retries(void);   // takes whose first card write had to be done twice, since boot
 
 // Clock-synced capture (sampler3): prepare opens the file and parks the
 // writer so the actual start costs nothing; trigger/finish are bare atomic

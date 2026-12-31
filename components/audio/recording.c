@@ -50,6 +50,8 @@ static char rec_last_fname[48] = {0};
 static volatile uint32_t rec_drops = 0;   // dropped capture chunks (visible!)
 // how the last take ended, for /bounce/state (a failed save is otherwise only a serial log line)
 static volatile int rec_res_write, rec_res_fin, rec_res_close, rec_res_errno; static volatile uint32_t rec_res_chunks;
+static volatile uint32_t rec_res_retries;      // takes whose first write had to be done twice, since boot
+uint32_t recording_first_write_retries(void) { return rec_res_retries; }
 void recording_last_result(int *w, int *fin, int *cl, int *en, uint32_t *chunks) { *w = rec_res_write; *fin = rec_res_fin; *cl = rec_res_close; *en = rec_res_errno; *chunks = rec_res_chunks; }
 static char rec_prefix[8] = "REC";        // take-name prefix (bounce sets "BNC")
 
@@ -168,6 +170,7 @@ static void rec_writer_task(void *pvParams)
 
     rec_chunk_t chunk;
     bool write_err = false;
+    bool first_retry = false;
     size_t chunks_written = 0;
     // batch converter buffer: one fwrite (and one sd_lock cycle) per
     // REC_BATCH chunks instead of per chunk — the per-128-B lock churn made
@@ -194,6 +197,20 @@ static void rec_writer_task(void *pvParams)
             size_t words = (size_t)(REC_CHUNK_SAMPLES / 2) * bn;
             sd_lock_take();
             size_t n = fwrite(batch, sizeof(int32_t), words, f);
+            // THE FIRST WRITE OF AN ARMED TAKE (12-31): when the file was opened at arm and the take starts
+            // later (Groove's bar line), this write timed out on the card (sdmmc 0x107) in about nine takes
+            // of ten, measured on the unit; a take that opens and writes at once never did. Nothing of the
+            // take is on the card yet, so start the file again and write the same batch once more.
+            if (n != words && chunks_written == 0 && !first_retry) {
+                first_retry = true;
+                rec_res_retries++;
+                int e = errno;
+                fclose(f);
+                f = fopen(fname, "wb");
+                if (f) { sampwav_start(f); n = fwrite(batch, sizeof(int32_t), words, f); }
+                else   { n = 0; }
+                ESP_LOGW(TAG, "first write failed (errno %d): file started again, %s", e, n == words ? "ok" : "failed again");
+            }
             sd_lock_give();
             if (n != words) {
                 rec_res_errno = errno;
@@ -209,9 +226,9 @@ static void rec_writer_task(void *pvParams)
 
     sd_lock_take();
     errno = 0;
-    int fin_rc = sampwav_finish(f);            // patch RIFF + data sizes from real length
-    int fin_errno = errno;
-    int close_err = fclose(f);
+    int fin_rc = f ? sampwav_finish(f) : -1;   // patch RIFF + data sizes from real length (f is NULL only when the
+    int fin_errno = errno;                     // first-write retry could not open the file again)
+    int close_err = f ? fclose(f) : 0;
     rec_res_write = write_err; rec_res_fin = fin_rc; rec_res_close = close_err; rec_res_chunks = (uint32_t)chunks_written;
     if (!write_err) rec_res_errno = fin_rc ? fin_errno : close_err ? errno : 0;
     // nothing captured: a header-only WAV probes as valid with 0 frames and
