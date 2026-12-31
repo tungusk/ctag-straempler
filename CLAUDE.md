@@ -718,7 +718,7 @@ Sampler3 SHIPPED 2026-07-12.
   embedded in `/sysinfo`; overlong trips a -Werror in rest-api). The device
   often runs code PAST its version stamp between milestones — re-OTA only to
   sync the About label.
-- **Build**: `export PATH="$HOME/.espressif/tools/xtensa-esp32-elf/esp-2021r2-patch3-8.4.0/xtensa-esp32-elf/bin:$HOME/.espressif/tools/esp32ulp-elf/2.28.51-esp-20191205/esp32ulp-elf-binutils/bin:$PATH"; export IDF_PATH="$HOME/esp/esp-idf-v4.3"` then `idf.py build -DCMAKE_POLICY_VERSION_MINIMUM=3.5`.
+- **Build**: `export PATH="$HOME/.espressif/python_env/idf4.3_py3.9_env/bin:$HOME/.espressif/tools/xtensa-esp32-elf/esp-2021r2-patch3-8.4.0/xtensa-esp32-elf/bin:$HOME/.espressif/tools/esp32ulp-elf/2.28.51-esp-20191205/esp32ulp-elf-binutils/bin:$PATH"; export IDF_PATH="$HOME/esp/esp-idf-v4.3"` then `idf.py build -DCMAKE_POLICY_VERSION_MINIMUM=3.5`.
 - **Flash — OTA is the primary path now (2026-07-15).** The device runs an
   OTA-capable image (two 3 MB app slots `ota_0`/`ota_1` + otadata; see
   `partitions.csv`). Update over WiFi with **`tools/ota.sh [IP]`** (`POST /ota`
@@ -893,3 +893,10 @@ Sampler3 SHIPPED 2026-07-12.
   unit-specific) was sent as PR ctag-fh-kiel/ctag-straempler#29 from a clean
   branch off upstream/master. Do NOT PR the machine work or the unit-specific
   corrections upstream — they'd break a standard board.
+
+> **Python note (2026-11-03, revised 11-08):** the IDF 4.3 venv's own `bin` is first on PATH in the build
+> recipe on purpose. IDF 4.3's `export.sh` chooses the virtualenv from the version of whatever `python`/`python3`
+> it finds first and ignores `IDF_PYTHON_ENV_PATH`. Homebrew now links `python3` → python@3.15 (pulled in by
+> yt-dlp), for which no `idf4.3_py3.15_env` exists, so the export silently fails and `idf.py` dies with
+> `env: python: No such file or directory`. Putting `~/.espressif/python_env/idf4.3_py3.9_env/bin` first makes
+> `python` = the venv's 3.9.6 regardless of what Homebrew or Xcode ship.
