@@ -72,7 +72,7 @@ against. Taken on 2026-12-31.
 | esptool | 3.3.4-dev | `~/esp/esp-idf-v4.3/components/esptool_py/esptool` | an IDF submodule | covered by the IDF check |
 | CMake, Ninja | 4.4.5, 1.13.2 | `/opt/homebrew/bin` | Homebrew | not checked |
 | git | 2.54.0 | `/usr/bin/git` | Xcode command line tools | not checked |
-| TFT library | fork `tungusk/ESP32_TFT_library`, branch `shadow-framebuffer` | submodule `components/tft/ESP32_TFT_library` | our fork | the commit the firmware repository pins |
+| TFT library | loboris ESP32_TFT_library with this project's changes | `components/tft/ESP32_TFT_library`, a copy inside this repository (see `VENDORED.md` there) | copied in 2026-12-31 from the project's fork at `8f2201c` | this repository's history |
 | Vendored code | libxmp, helix MP3, shine | inside `components/` | copied into this repository | this repository's history |
 
 The compiler and ULP tools for IDF 4.3 are Intel binaries and run under
@@ -141,8 +141,9 @@ Three things a fresh machine needs beyond that, all in this repository:
   install may pick newer ones; if it misbehaves, install this list into the
   virtualenv with `pip install -r`.
 - **Host prerequisites:** Xcode (for Python 3.9 and git), Rosetta (the 4.3
-  tools are Intel binaries), and Homebrew `cmake` and `ninja`. Also clone
-  with `--recursive`, or the TFT library submodule is missing.
+  tools are Intel binaries), and Homebrew `cmake` and `ninja`. A plain
+  clone is enough to build: the only submodule left holds the original
+  hardware files, which the build does not use.
 
 This recipe is written from how the current install was made. It has not
 been run from scratch on a clean machine.
@@ -202,8 +203,9 @@ a setting means editing both files, or the next fresh clone loses it.
   `subproject/main/panel_early.c` and two calls in `bootloader_start.c` that
   wake the display at power-on. The image is 28,528 bytes of the 28,672
   available before the partition table.
-- **`components/tft/ESP32_TFT_library`** is a git submodule, the fork
-  `tungusk/ESP32_TFT_library`, branch `shadow-framebuffer`. It pokes the SPI
+- **`components/tft/ESP32_TFT_library`** is a copy of the display library
+  kept in this repository (a submodule until 2026-12-31; only the two
+  folders the build compiles were kept). It pokes the SPI
   peripheral's registers directly. `tft_noiram.h` is force-included to switch
   the library's own `IRAM_ATTR`s off.
 - **`components/drivers/ulp/spi-bb.S`** is a ULP coprocessor program
