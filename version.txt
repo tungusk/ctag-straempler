@@ -1,1 +1,1 @@
-v0.10-beta5-20261012 (fifth public beta: two code reviews fixed, 31-char names, Freesound and Editor on the panel, load to machine)
+v0.10-beta5-20261231 (all chips: 4Track, one Synth, the merged Deck, Tape clock lock, Tracker play-over. Groove is in beta6)
