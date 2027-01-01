@@ -143,6 +143,7 @@ static esp_err_t groove_start(void)
     gv_pat_start();
     esp_err_t e = machine_beats.start();
     if (e != ESP_OK) return e;
+    acid_pad_psram = 1;                          // line A is the 303: its pad waits in PSRAM (see acid_start)
     e = machine_acid.start();
     if (e != ESP_OK) { machine_beats.stop(); return e; }
     gv.cv_beat = -1;
@@ -180,9 +181,10 @@ static esp_err_t groove_start(void)
     gv.up = true;
     {   // where the engines' state landed: I = internal RAM, P = PSRAM (slow for per-sample DSP)
         static char w[24];
-        snprintf(w, sizeof(w), "808%c 909%c A%c B%c",
+        snprintf(w, sizeof(w), "808%c 909%c A%c B%c pad%c%c",
                  esp_ptr_external_ram(bt.k808) ? 'P' : 'I', esp_ptr_external_ram(bt.k909) ? 'P' : 'I',
-                 esp_ptr_external_ram(ac.v[0]) ? 'P' : 'I', esp_ptr_external_ram(ac.v[1]) ? 'P' : 'I');
+                 esp_ptr_external_ram(ac.v[0]) ? 'P' : 'I', esp_ptr_external_ram(ac.v[1]) ? 'P' : 'I',
+                 esp_ptr_external_ram(ac.pad[0]) ? 'P' : 'I', esp_ptr_external_ram(ac.pad[1]) ? 'P' : 'I');
         audio_status_set_voices("groove", w);
     }
     return ESP_OK;

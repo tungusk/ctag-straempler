@@ -36,7 +36,7 @@ typedef struct {
     uint8_t host_fill, host_fill_var;   // a host asks the 303s for a fill in this bar: 1 = the last beat, 2 = the last half
     uint8_t pbars[AC_VOICES];       // AC_PS_PROG: bars a chord (1, 2, 4, 8)
     uint8_t penv[AC_VOICES][2];     // a pad voice's attack / release, 0..127 (preset "patk" / "prel")
-    pad_t  *pad;                    // AC_VOICES of them, internal RAM
+    pad_t  *pad[AC_VOICES];         // one block per line; internal RAM unless acid_pad_psram says otherwise
     uint8_t swing;                  // 0..100, as Beats
     volatile uint8_t regen_quiet;   // a host asked for these new lines itself (Groove's arranger): no autosave for them
     bool lite;                      // the engine's light mode: no oversampling (a host short of CPU sets it)
@@ -93,3 +93,4 @@ static inline int ac_dens_gate(int v, int step, int gate)
     return gate;
 }
 void ac_new_line(int v);            // new seed -> new line (UI side: queued for the audio task)
+extern uint8_t acid_pad_psram;

@@ -33,6 +33,8 @@ static void ac_generate(int v, bool reseed)
 }
 
 static void acid_stop(void);
+uint8_t acid_pad_psram = 0;      // bit v: line v's pad goes to PSRAM. Set by a host before start().
+
 static esp_err_t acid_start(void)
 {
     memset(&ac, 0, sizeof(ac));
@@ -51,10 +53,15 @@ static esp_err_t acid_start(void)
         ac_generate(v, false);
     }
     // the pads (pad.h): a line's other voice. Internal RAM for the delay lines if there is room.
-    ac.pad = heap_caps_malloc(sizeof(pad_t) * AC_VOICES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (!ac.pad) ac.pad = heap_caps_malloc(sizeof(pad_t) * AC_VOICES, MALLOC_CAP_SPIRAM);
-    if (!ac.pad) { ESP_LOGE(TAG, "no RAM for the pads"); acid_stop(); return ESP_ERR_NO_MEM; }
-    for (int v = 0; v < AC_VOICES; v++) { pad_init(&ac.pad[v]); ac.pbars[v] = 4; ac.penv[v][0] = 70; ac.penv[v][1] = 90; }
+    // One block per line (12-31), so a host can say which may live in PSRAM (acid_pad_psram): Groove's line A is
+    // the 303, and its unused pad was holding 4.4 KB of internal RAM that the recorder's writer task needs.
+    for (int v = 0; v < AC_VOICES; v++) {
+        if (!((acid_pad_psram >> v) & 1)) ac.pad[v] = heap_caps_malloc(sizeof(pad_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (!ac.pad[v]) ac.pad[v] = heap_caps_malloc(sizeof(pad_t), MALLOC_CAP_SPIRAM);
+        if (!ac.pad[v]) { ESP_LOGE(TAG, "no RAM for the pads"); acid_stop(); return ESP_ERR_NO_MEM; }
+    }
+    acid_pad_psram = 0;                        // one start's worth: the plain Acid machine keeps both in internal RAM
+    for (int v = 0; v < AC_VOICES; v++) { pad_init(ac.pad[v]); ac.pbars[v] = 4; ac.penv[v][0] = 70; ac.penv[v][1] = 90; }
     ac.mute[1] = true;                         // one line to start with; B is a Setup row away
     ac.run = true;
     ac.step = -1;
@@ -75,17 +82,17 @@ static esp_err_t acid_start(void)
 static void acid_stop(void)
 {
     for (int v = 0; v < AC_VOICES; v++) { bass303_t *b = ac.v[v]; ac.v[v] = NULL; if (b) heap_caps_free(b); }
-    { pad_t *p = ac.pad; ac.pad = NULL; if (p) heap_caps_free(p); }
+    for (int v = 0; v < AC_VOICES; v++) { pad_t *p = ac.pad[v]; ac.pad[v] = NULL; if (p) heap_caps_free(p); }
 }
 
 // ---- a line's voice: the 303 or the pad, behind the same four calls ----------
 const char *const ac_eng_names[AC_ENG_N] = { "303", "Pad", "303 Mod", "Glass" };
 static uint8_t s_eng[AC_VOICES];               // the engine the audio task is using (follows ac.eng between blocks)
 static inline void v_on(int v, int note, int acc, int slide)
-{ if (AC_IS_PAD(s_eng[v])) pad_note_on(&ac.pad[v], note, acc, slide); else bass303_note_on(ac.v[v], note, acc, slide); }
+{ if (AC_IS_PAD(s_eng[v])) pad_note_on(ac.pad[v], note, acc, slide); else bass303_note_on(ac.v[v], note, acc, slide); }
 static inline void v_off(int v)
-{ if (AC_IS_PAD(s_eng[v])) pad_note_off(&ac.pad[v]); else bass303_note_off(ac.v[v]); }
-static inline void v_all_off(int v) { pad_all_off(&ac.pad[v]); bass303_all_off(ac.v[v]); }
+{ if (AC_IS_PAD(s_eng[v])) pad_note_off(ac.pad[v]); else bass303_note_off(ac.v[v]); }
+static inline void v_all_off(int v) { pad_all_off(ac.pad[v]); bass303_all_off(ac.v[v]); }
 // A LINE THAT CHANGES BETWEEN 303 AND PAD FADES THE OLD VOICE OUT (2026-12-13). The audio task simply stopped
 // rendering the engine it left, so a ringing string chord (or a 303 note) was cut dead in one sample: Arlo heard
 // "a click right at a drop", where Groove's peak borrows the pad line as a second 303, "and another a little
@@ -96,13 +103,13 @@ static uint8_t s_old[AC_VOICES];
 static int s_xf[AC_VOICES];
 static inline void v_render(int v, float *out, int n)
 {
-    if (AC_IS_PAD(s_eng[v])) { pad_motion(&ac.pad[v], n); pad_render(&ac.pad[v], out, n); } else bass303_render(ac.v[v], out, n);
+    if (AC_IS_PAD(s_eng[v])) { pad_motion(ac.pad[v], n); pad_render(ac.pad[v], out, n); } else bass303_render(ac.v[v], out, n);
     if (s_xf[v] > 0 && n <= 64) {
         float t[64];
         const bool oldpad = AC_IS_PAD(s_old[v]);
-        if (oldpad) pad_render(&ac.pad[v], t, n); else bass303_render(ac.v[v], t, n);
+        if (oldpad) pad_render(ac.pad[v], t, n); else bass303_render(ac.v[v], t, n);
         for (int i = 0; i < n; i++) { const int left = s_xf[v] - i; if (left > 0) out[i] += t[i] * (float)left * (1.0f / AC_XF); }
-        if ((s_xf[v] -= n) <= 0) { s_xf[v] = 0; if (oldpad) pad_silence(&ac.pad[v]); }
+        if ((s_xf[v] -= n) <= 0) { s_xf[v] = 0; if (oldpad) pad_silence(ac.pad[v]); }
     }
 }
 
@@ -171,7 +178,7 @@ static void ac_pad_seq(int v, int step)
     ac_pad_chord(v, pos, n);
     const int32_t h = 1 + n[0] + (n[1] << 8) + (n[2] << 16);
     if (h == s_pchord[v] && ac.sounding[v]) return;
-    pad_chord(&ac.pad[v], n, 3, pos == 0);
+    pad_chord(ac.pad[v], n, 3, pos == 0);
     s_pchord[v] = h; ac.sounding[v] = true; ac.off_in[v] = 0; ac.prev_slide[v] = false;
 }
 
@@ -250,7 +257,7 @@ MACHINE_HOT void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, b
         if (e != s_eng[v] || ac.pseq[v] != s_ps[v]) {
             v_all_off(v); ac.sounding[v] = false; ac.off_in[v] = 0;
             if (AC_IS_PAD(e) != AC_IS_PAD(s_eng[v])) {
-                if (s_xf[v] > 0 && AC_IS_PAD(s_old[v])) pad_silence(&ac.pad[v]);       // switched back inside a fade: the pad starts clean
+                if (s_xf[v] > 0 && AC_IS_PAD(s_old[v])) pad_silence(ac.pad[v]);       // switched back inside a fade: the pad starts clean
                 s_old[v] = s_eng[v]; s_xf[v] = AC_XF;
             }
             s_eng[v] = e; s_ps[v] = ac.pseq[v];
@@ -300,9 +307,9 @@ MACHINE_HOT void ac_engine_block(float *mix, const machine_io_t *io, bool tr1, b
             eff[10] = 52;                          // Slide: long
             eff[11] = 46;                          // Accent decay: long
         }
-        ac.pad[v].wave = ac.eng[v] == AC_ENG_GLASS;
-        for (int d = 0; d < ACM_PER; d++) pad_set(&ac.pad[v], d, eff[k_dest_pot[d]]);      // Cutoff, Reso, EnvMod = motion, Decay = spread
-        pad_set_env(&ac.pad[v], ac.penv[v][0], ac.penv[v][1]);
+        ac.pad[v]->wave = ac.eng[v] == AC_ENG_GLASS;
+        for (int d = 0; d < ACM_PER; d++) pad_set(ac.pad[v], d, eff[k_dest_pot[d]]);      // Cutoff, Reso, EnvMod = motion, Decay = spread
+        pad_set_env(ac.pad[v], ac.penv[v][0], ac.penv[v][1]);
         for (int i = 0; i < AC_POTS && i < bass303_nparams(); i++)
             if (eff[i] != ac.applied[v][i]) { bass303_set(ac.v[v], i, eff[i]); ac.applied[v][i] = (uint8_t)eff[i]; }
     }
