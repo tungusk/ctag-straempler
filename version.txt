@@ -1,1 +1,1 @@
-v0.10-beta6-20261231 (ESP32 rev 3 chips only: everything in beta5, plus Groove)
+v0.10-beta5-20261231 (4Track, one Synth, the merged Deck, Tape clock lock, Tracker play-over)

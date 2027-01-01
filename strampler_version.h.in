@@ -1,4 +1,11 @@
 #pragma once
 
 #define STRAMPLER_HW_VERSION "@STRAMPLER_FW@"
-#define STRAMPLER_FW_VERSION "@STRAMPLER_FW@"
+// One release, two images (12-31): the build says which one this is, so version.txt stays one string.
+#include "sdkconfig.h"
+#ifdef CONFIG_SPIRAM_CACHE_WORKAROUND
+#define STRAMPLER_FW_IMAGE " [all chips, no Groove]"
+#else
+#define STRAMPLER_FW_IMAGE " [rev 3 chips]"
+#endif
+#define STRAMPLER_FW_VERSION "@STRAMPLER_FW@" STRAMPLER_FW_IMAGE

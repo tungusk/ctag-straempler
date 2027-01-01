@@ -2987,7 +2987,7 @@ static esp_err_t ota_post_handler(httpd_req_t *req)
     if (err != ESP_OK) {
         audio_output_mute(false);
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
-                            err == ESP_ERR_OTA_VALIDATE_FAILED ? "image validation failed" : "ota_end failed");
+                            err == ESP_ERR_OTA_VALIDATE_FAILED ? "image validation failed (damaged, or the rev 3 image on an older chip)" : "ota_end failed");
         return ESP_FAIL;
     }
     // a take started during the tens-of-seconds upload: a reboot now would
