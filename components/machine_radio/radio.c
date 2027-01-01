@@ -32,7 +32,9 @@ static const radio_station_t DEFAULTS[RADIO_N_DEFAULT] = {
     { "Indie Pop",    "http://ice1.somafm.com/indiepop-128-mp3" },
     { "SPAZ",         "http://radio.spaz.org:8050/radio" },
 };
-radio_station_t rd_stations[RADIO_MAX_ST];
+// In PSRAM, made when the list is first loaded (12-31): as a static array it held 4.8 KB of internal RAM
+// whether or not Radio was the machine running.
+radio_station_t *rd_stations;
 int rd_n_stations = 0;
 
 #define RADIO_STATIONS_FILE "/sdcard/usr/radio.jsn"
@@ -56,6 +58,8 @@ static void radio_stations_save(void)
 
 void radio_stations_load(void)
 {
+    if (!rd_stations) rd_stations = heap_caps_calloc(RADIO_MAX_ST, sizeof(radio_station_t), MALLOC_CAP_SPIRAM);
+    if (!rd_stations) { rd_n_stations = 0; return; }
     memcpy(rd_stations, DEFAULTS, sizeof(DEFAULTS));
     rd_n_stations = RADIO_N_DEFAULT;
     cJSON *root = readJSONFileAsCJSON(RADIO_STATIONS_FILE);
@@ -82,7 +86,7 @@ void radio_stations_load(void)
 int radio_station_add(const char *name, const char *url)
 {
     if (!url || strncmp(url, "http", 4) != 0) return -1;
-    if (rd_n_stations >= RADIO_MAX_ST) return -1;
+    if (!rd_stations || rd_n_stations >= RADIO_MAX_ST) return -1;
     strlcpy(rd_stations[rd_n_stations].url, url, RADIO_URL_LEN);
     strlcpy(rd_stations[rd_n_stations].name, (name && name[0]) ? name : "custom", RADIO_NAME_LEN);
     rd_n_stations++;

@@ -51,18 +51,23 @@ static bool has_mod_ext(const char *name)
 }
 
 // ---- browser list (module files, full name incl. extension) -----------------
-static char s_list[192][TRK_NAME_LEN];
+// In PSRAM, made the first time the browser asks (12-31): as a static array it held 7.7 KB of internal RAM
+// whether or not Tracker was the machine running. Only the browser and the web list read it.
+#define TRK_LIST_MAX 192
+static char (*s_list)[TRK_NAME_LEN];
 
 static int cmp_name(const void *a, const void *b){ return strcasecmp((const char*)a, (const char*)b); }
 
 int tracker_list_modules(char (**out)[TRK_NAME_LEN])
 {
+    if (!s_list) s_list = heap_caps_malloc(TRK_LIST_MAX * TRK_NAME_LEN, MALLOC_CAP_SPIRAM);
+    if (!s_list) { *out = NULL; return 0; }
     sd_lock_take();
     DIR *d = opendir(TRK_DIR_VFS);
     int n = 0;
     if (d) {
         struct dirent *e;
-        while ((e = readdir(d)) != NULL && n < 192) {
+        while ((e = readdir(d)) != NULL && n < TRK_LIST_MAX) {
             if (!has_mod_ext(e->d_name)) continue;
             int L = strlen(e->d_name);
             if (L > TRK_NAME_LEN - 1) continue;   // cut, it could not be opened (#113)

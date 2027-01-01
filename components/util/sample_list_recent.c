@@ -21,10 +21,11 @@ void sample_list_recent_reserve(void)
 
 int sample_list_recent_dir(int only, char (**out)[SAMPLE_ID_LEN])
 {
-    static uint32_t when[SAMPLE_LIST_RECENT_MAX];   // FatFS date<<16|time
+    static uint32_t *when;                           // FatFS date<<16|time; in PSRAM like the list (was 2 KB of internal RAM)
     sample_list_recent_reserve();
+    if (!when) when = heap_caps_malloc(SAMPLE_LIST_RECENT_MAX * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
     char (*list)[SAMPLE_ID_LEN] = s_recent;
-    if (!list) { *out = NULL; return 0; }
+    if (!list || !when) { *out = NULL; return 0; }
     int n = 0;
     sd_lock_take();
     // f_readdir hands over the timestamps in the SAME pass (a per-file stat()
