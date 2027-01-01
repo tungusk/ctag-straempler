@@ -1035,7 +1035,10 @@ void TFT_display_init()
     // and after a power-on it must also hold the 16-bit pixel format only our bootloader sets (0Ch, low field 5). If it
     // does not say so, or cannot be read on this unit, it gets the full reset and init it always got.
     if (tft_fast_init) {
-        bool ok = tft_reg_is(0x0A, 0x14, 0x14);
+        // Bits 1 and 0 of 0Ah are always 0 on the panel, so they are in the mask (12-31): a unit whose read line
+        // is not connected reads all ones, and that used to pass as "awake". Seen on the rev 1 prototype, which
+        // also never looks like a power-on here (its ROM follows a power-on with a watchdog reset).
+        bool ok = tft_reg_is(0x0A, 0x17, 0x14);
         if (ok && tft_cold_boot) ok = tft_reg_is(0x0C, 0x07, 0x05);     // (reads 05h on this panel: only the low field answers)
         if (!ok) tft_fast_init = false;
     }
