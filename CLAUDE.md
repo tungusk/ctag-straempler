@@ -206,8 +206,16 @@ persisted as `"machine"` in CONFIG.JSN). Plan + full history:
   runs in the audio task once per 64-sample block; no SD/heap/blocking there.
 - **Registry**: `main/machine_registry.c` is the ONLY file outside a machine's
   own component that may name a machine symbol. Registry (selector order):
-  Sampler / Looper / Slicer / Granular / Glitch / Drums / Deck / DoubleDecker /
-  Tracker / Freesound / Radio / Synth / Keys / Tape / Editor / Stub.
+  Sampler / Slicer / 4Track / Drums / Deck / Tracker / Freesound / Radio /
+  Synth / Tape / Editor / Groove / Stub (as of 2026-12-31).
+  ROSTER CHANGES SINCE THE NOTES BELOW WERE WRITTEN, which still describe the
+  machines by their old names: Looper, Granular and Glitch are off the roster
+  (code still compiles); DoubleDecker was folded into Deck on 12-24 (the
+  registered "Deck" is defined in machine_dualdeck; machine_deck is dead
+  code), so the "do NOT fold dual into Deck" line further down is superseded;
+  Keys and the old Synth are one machine, "Synth" = machine_instsampler, source
+  per patch; 4Track (machine_fourtrack) is new; Groove is left out when
+  CONFIG_SPIRAM_CACHE_WORKAROUND is on (the all-chips image, docs/BUILD.md).
   ("Sampler" = the deck-pattern rebuild in machine_sampler3. The legacy
   "Sampler2" `s2_` fork was **PULLED FROM THE BUILD 2026-07-18** — sampler3
   has the hardware verdict; `components/machine_sampler2` stays in the repo

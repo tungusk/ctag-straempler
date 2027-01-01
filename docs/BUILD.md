@@ -163,17 +163,26 @@ That one difference changes the image a great deal:
   compiler is run with `-mfix-esp32-psram-cache-issue` (extra instructions
   around memory access), the C library is swapped for a workaround build, and
   about 17 KB of fast memory (IRAM) is spent on it.
-- With it off, `MACHINE_HOT` (`components/util/include/hot_attr.h`) becomes
-  `IRAM_ATTR`, and the per-block code of Groove's engines, Keys and the shared
-  effects runs from IRAM instead of flash. With the workaround on,
-  `MACHINE_HOT` is empty and that code stays in flash.
+- With it off, that fast memory is free for `MACHINE_HOT` code
+  (`components/util/include/hot_attr.h`, which is `IRAM_ATTR` in both
+  builds): the per-block code of Groove's engines, Synth and the shared
+  effects runs from IRAM instead of flash. With the workaround on, Groove
+  does not fit and is left out of the roster (`main/machine_registry.c`); the
+  rest does.
 - **An image built with `REV_MIN_3` refuses to boot on a chip older than
-  revision 3.** The bench unit is revision 3.1. The other units have not been
-  checked.
+  revision 3**, and a unit refuses one sent over WiFi. The bench unit is
+  revision 3.1; the first prototype is revision 1.0.
 
-So a fresh clone, which gets its `sdkconfig` from the defaults, builds a
-working but slower image than the one the bench unit runs. Which of the two a
-release should be is an open decision.
+A release therefore carries both, each from a tracked configuration:
+
+| Image | Configuration | Chips | Machines |
+|---|---|---|---|
+| rev 3 | `sdkconfig.bench` | revision 3 and later | all twelve |
+| all chips | `sdkconfig.allchips` | any | all but Groove |
+
+`sdkconfig.allchips` is `sdkconfig.bench` with `CONFIG_ESP32_REV_MIN_0`. The
+version string says which one an image is. A fresh clone, which gets its
+`sdkconfig` from the defaults, builds the all-chips kind.
 
 Other settings that matter and are in the defaults: custom partition table
 (`partitions.csv`), FreeRTOS tick 100 Hz, WiFi transmit power capped at 10
@@ -270,16 +279,26 @@ Driver interfaces the code is written against, all the IDF 4.x forms:
 
 ## Cutting a release
 
-As done for the betas: bump `version.txt`, build clean (`rm -rf build`) from
-the tagged commit, check the images for home-directory strings
-(`strings ... | grep -c /Users` must be 0), then the assets are the four
-images, a generic `flash.sh`, `SHA256SUMS.txt`, a zip of the images and
-`starter-card.zip` (`tools/make_card.sh`). After publishing, download the
+As done for v0.10-beta5: bump `version.txt`, then build both images clean
+from the release commit, each in its own build directory:
+
+```
+idf.py -B build_rel5 -DSDKCONFIG=sdkconfig.allchips -DCMAKE_POLICY_VERSION_MINIMUM=3.5 build
+idf.py -B build_rel6 -DSDKCONFIG=sdkconfig.bench    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 build
+```
+
+Check both apps for home-directory strings (`strings ... | grep -c /Users`
+must be 0). The assets are `ctag-straempler-allchips.bin`,
+`ctag-straempler-rev3.bin`, one `bootloader.bin` (the all-chips build's: it
+runs on every chip), `partition-table.bin`, `ota_data_initial.bin`,
+`flash.sh` and `update.sh` from `tools/release/` (they read the chip revision
+and pick the app), `SHA256SUMS.txt`, a zip of the images and scripts, and
+`starter-card.zip` (`tools/make_card.sh`). Install each image on a unit with
+the release's own scripts before publishing. After publishing, download the
 assets back and `cmp` them against the build.
 
-Two things a release has to decide that a bench build does not: which
-`sdkconfig` it is built from (see above), and whether the custom bootloader
-ships.
+The custom bootloader (`components/bootloader`) ships; it can only be
+installed over USB, so a unit updated over WiFi keeps the one it has.
 
 ## Why IDF 4.3
 

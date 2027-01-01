@@ -6,6 +6,9 @@ write themselves, with eight patterns, an arranger that turns one pattern
 into a whole track, a mixer and a master section. No samples and no SD in
 the sound path; the line input can be mixed in.
 
+Groove is in the **rev 3** firmware image only (see
+[Firmware images](common.md#firmware-images)).
+
 ![Groove drums](img/groove-drums.png)
 ![Groove 303](img/groove-303.png)
 ![Groove mix](img/groove-mix.png)
@@ -50,8 +53,8 @@ the sound path; the line input can be mixed in.
   Two FX slots (FX1, FX2 in Drum Setup) follow on the whole mix.
 - **CV matrix** (hub > CV Matrix): offsets onto both engines, live on every
   page — see [Common concepts](common.md#cv-matrix).
-- **Record to card**: the hub's Record row records the output as a `BNC_`
-  take, started and ended on a bar line so a take is a whole number of bars.
+- **Recording Groove**: use **Bounce** on the web page, which records the
+  output to a `BNC_` take in the pool. Groove has no Record row of its own.
 - If a busy beat would run the audio late, Groove leaves out some drum rows
   until there is room again; the drum page's header reads `THIN` while it
   does.
@@ -79,7 +82,7 @@ ring: lines > mixer > hub > drum grid > lines. It opens on the line page.
 - **Hub** — the Setup page, see below.
 
 The three play pages share one line above the knob strip that says what a
-press of TR1 and TR2 does right now, and what the recorder is doing.
+press of TR1 and TR2 does right now.
 
 ## Controls
 
@@ -146,7 +149,7 @@ The hub: Clock, Tempo (the module's own BPM; under an outside clock it
 shows that clock's tempo), Run, Pattern, Chain, Arrange >, Kit, Swing,
 Drums (on / off), Lines (on / off), Loop Holds (all / drums / line A /
 line B), Loop Release (`catches up`: the song is where it would have been;
-`stays`: it goes on from the loop), Pattern Tools >, Record, Input Level,
+`stays`: it goes on from the loop), Pattern Tools >, Input Level,
 Input Gate (Open, Kick Duck, Closed Hat, Open Hat, Line A, Line B),
 Master >, CV Matrix >, Drum Setup >, Line Setup >.
 
@@ -165,8 +168,3 @@ Master >, CV Matrix >, Drum Setup >, Line Setup >.
   Plays (Root / Prog / Line), Chord Length, Pad Attack, Pad Release; for a
   generated line: New Line, Density, Accents, Slides, Offbeat Chance,
   Octave, Range — plus Playing, Root, Scale and the voice's pots by name.
-
-**Record**: press once to arm; the take starts on the next bar line. Press
-again and it ends on the next bar line. With the transport stopped both
-happen at once. The button line shows `REC ARMED`, the bars recorded so
-far, and `REC ENDS`. Leaving Groove ends a take.

@@ -70,7 +70,15 @@ the clock keeps its tempo and bar line.
   another sample or leave Tape. Tape reloads the last take when you come
   back.
 - **Record To `card`** skips the tape: TR2 punches a take of any length
-  straight to `usr/REC` as `TAP_NNNN`, through Drive and the FX rack.
+  straight to `usr/REC` as `TAP_NNNN`, through Drive and the FX rack. In
+  this mode the strip is the live input scope, red while a take runs; the
+  button line reads `REC` under the record trigger and then the take's
+  length (`m:ss`) while it runs; and the title reads `Card Record` until a
+  take is saved, then that take's name with the green check.
+- **Play Mode** (a Setup row and a CV matrix destination): `loop`, `once`
+  (stops at the end of the loop), `rev loop` or `rev once` (the loop read
+  backwards). It applies to playback only; recording and overdub read
+  forward.
 
 ## Live page
 
@@ -98,7 +106,8 @@ the clock keeps its tempo and bar line.
   it reads `CROP` and shows the crop points. While recording it shows the
   elapsed time and beats.
 - **TR1 / TR2 panel**: what a press of each does now, in big letters (TR1:
-  `PLAY`, `STOP` in blue, `WAIT`, or `RETRIG` / `GATE` / `ONCE` by TR1 Mode;
+  `PLAY`, `STOP` in blue, `WAIT`, or by TR1 Mode `RETRIG` (`ONCE` when Play
+  Mode is a once mode) / `GATE`;
   TR2: `REC`, `LOOP`, `TO BAR`, `DUB`, `DUB +`, `DONE`), over a row of the
   four knobs with their names and values. A value is dim until its knob has
   been moved.
@@ -112,7 +121,7 @@ the clock keeps its tempo and bar line.
 
 | Control | Function |
 |---|---|
-| TR1 | Play / stop. During a new take: end it and stop. During an overdub: end it and stop. **TR1 Mode** changes it to `restart` (every press starts the loop again), `hold` (plays while held) or `one-shot` (every press plays it once) |
+| TR1 | Play / stop. During a new take: end it and stop. During an overdub: end it and stop. **TR1 Mode** changes it to `restart` (every press starts the loop again; with Play Mode `once`, every press plays it once) or `hold` (plays while held) |
 | TR2 | Stopped: record a new take. During a new take: end it into a loop. Playing: overdub in / out. Held ~0.7 s after a press that started recording: erases the tape, and the new take starts when you let go. **TR2 Mode** `hold` records only while held |
 | Knob 5 | Speed |
 | Knob 6 | Scrub |
@@ -123,13 +132,13 @@ the clock keeps its tempo and bar line.
 | Encoder long | Setup (on an FX button: that slot's page; with a point grabbed: let go of it) |
 
 The knob jobs are the CV matrix defaults. Other destinations: Crop In, Crop
-Out, Level, Reso, two per FX slot (named after the loaded effect) and Rev
-Mix. Speed, Scrub and Length are performance controls and are not saved.
+Out, Level, Reso, two per FX slot (named after the loaded effect), Rev
+Mix and Play Mode. Speed, Scrub and Length are performance controls and are not saved.
 TR1 and TR2 can be swapped in the web CV Matrix card.
 
 ## Setup
 
-TR1 Mode, Loop Feel, Clock Lock, Clock In, Internal BPM, Tape Beats, Find
+TR1 Mode (start/stop / restart / hold), Play Mode, Loop Feel, Clock Lock, Clock In, Internal BPM, Tape Beats, Find
 Tempo, FX1, FX2, FX3 Reverb, Filter Reso, Input Drive, Output Level, Record
 From (input / tape, which re-records the tape through the chain), Input
 Monitor, Input Scope, Loop View, TR2 Mode (tap / hold), Record To (tape /

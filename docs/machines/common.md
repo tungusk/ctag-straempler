@@ -18,7 +18,7 @@ knob (the input level), stereo **line in/out** (no CV/gate output — the output
   the panel too: turn picks a character, press enters it, `<` deletes, `^`
   cancels, `=` accepts. A long press enters the character uppercased.
 
-![Setup framework](img/keys-setup.png)
+![Setup framework](img/synth-setup.png)
 
 ## Screen conventions
 
@@ -27,7 +27,7 @@ knob (the input level), stereo **line in/out** (no CV/gate output — the output
 the next beat, bar or pulse).
 
 Many machines end their Live page with the same two rows
-(Deck, DoubleDecker, Looper, Slicer, Granular, Glitch, Tracker and Groove;
+(Deck, Slicer, Tracker and Groove;
 Tape draws its own version of both):
 
 - **Button line** — two cells labelled `TR1` and `TR2` that say what a press
@@ -41,7 +41,7 @@ Tape draws its own version of both):
   way to turn. A cell lights up briefly when its value moves, and a thin line
   under the bar shows where a CV is currently pushing the value.
 
-Sampler, Drums, Synth, Keys, Radio, Freesound and Editor have their own Live
+Sampler, Drums, Synth, Radio, Freesound and Editor have their own Live
 layouts without these rows.
 
 ## CV matrix
@@ -103,9 +103,9 @@ One pool on SD: `usr/` plus the `REC/`, `LOOPS/`, `SLICES/`, `DRUMS/`,
 Import / Convert card). Ids
 are extension-less, up to **31 characters**, letters, digits, `_` and `-`.
 
-New takes are numbered: recordings `REC_NNNN`, bounces `BNC_NNNN`, Looper
-saves `LOOPNNNN`, Tape takes `CUT_NNNN` (whole take) and `TLP_NNNN` (a cropped
-loop), Tape card recordings `TAP_NNNN`.
+New takes are numbered: recordings `REC_NNNN`, bounces `BNC_NNNN`, Tape
+takes `CUT_NNNN` (whole take) and `TLP_NNNN` (a cropped loop), Tape card
+recordings `TAP_NNNN`.
 
 ![Sample browser](img/browser.png)
 
@@ -119,8 +119,8 @@ A knob mapped absolutely in the CV matrix doesn't jump a setting the moment a
 machine starts or a patch loads. Each destination uses one of two rules:
 
 - **Grab** — the knob does nothing until it **moves** (about 3 % of its
-  travel), then the value jumps to the knob. The default; Synth, Keys and
-  Sampler work this way.
+  travel), then the value jumps to the knob. The default; Synth and Sampler work
+  this way.
 - **Catch** — the knob does nothing until it reaches or **crosses** the
   current value, so there is no jump at all. Used where a jump would be loud
   (the filter on the decks and Tracker) and on Groove's knobs.
@@ -132,7 +132,7 @@ range left on that side, so nothing jumps. When the knob reaches an end stop
 (or the two meet) it is the plain full range from then on.
 
 Where a machine puts a filter on the knobs, cutoff is on K8 with resonance
-beside it on K7 (Drums, Keys, Synth, Tape).
+beside it on K7 (Drums, Synth, Tape).
 
 ## Web interface
 
@@ -148,7 +148,7 @@ change it on the GLOBAL card.
 - **Clock**, **Keyboard** (soft MIDI / QWERTY), **Global** (the panel's
   System → Settings screen: hostname, WiFi, API key, Remote, Web Lock,
   Listen …) and **System** (DSP load and memory readouts). Firmware updates
-  go through `tools/ota.sh`, not the page.
+  go through a script, not the page (see Firmware images below).
 - **Files** — the pool: rename, move, delete, download, and **load the
   selected sample into the active machine** (with a slot picker on machines
   that have voices, decks, pads or zones). Upload converts anything in the
@@ -188,6 +188,27 @@ forgotten, turn Web Lock off on the panel.
 Each machine remembers its settings (autosave) across switches and reboots.
 Settings and the autosave are written with a backup copy; if power is cut
 in the middle of a write, the next boot restores the backup.
+
+## Firmware images
+
+A release carries two images of the same firmware, because the ESP32 chip
+on the module comes in several revisions:
+
+- **rev 3** — for chip revision 3 and later. All twelve machines.
+- **all chips** — runs on every revision. Everything except Groove, which
+  needs the fast memory that only the newer chips leave free.
+
+The version on the boot screen and on the web page's System card ends in
+`[rev 3 chips]` or `[all chips, no Groove]`, and the System card shows the
+chip's revision. The release's two scripts read the revision and pick the
+image themselves: `flash.sh <port>` for a first install over USB, and
+`update.sh <ip>` over WiFi. The module also refuses a rev 3 image sent to an
+older chip, and stays on what it has.
+
+An update over WiFi lands in the spare slot; the new image is confirmed
+after a few seconds of running with WiFi up, and a reset before that puts
+the previous one back. In the repo, `tools/ota.sh` sends a development build
+the same way.
 
 ## Boot and the SD card
 

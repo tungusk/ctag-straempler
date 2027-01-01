@@ -4,7 +4,7 @@ A fork of [ctag-fh-kiel/ctag-straempler](https://github.com/ctag-fh-kiel/ctag-st
 that turns the Strämpler eurorack module into a **multi-machine instrument**:
 one core owns the hardware (audio transport, 8 CV in, 2 gates, SD sample pool,
 display, WiFi/REST) and hosts swappable "machines" selected at runtime.
-Active development is on the [`v09-machines`](../../tree/v09-machines) branch.
+The default branch, [`v09-machines`](../../tree/v09-machines), is at the latest release.
 
 ## 📖 Machine documentation
 
@@ -17,20 +17,18 @@ the starter card).
 
 | Machine | One-liner |
 |---|---|
-| [Sampler](docs/machines/sampler.md) | Two-voice clock-synced loop recorder — CV matrix, quantized crop windows |
-| [Looper](docs/machines/looper.md) | 4-track clock-synced RAM looper |
-| [Slicer](docs/machines/slicer.md) | Any-length slicer (grid / transient / `.ot`), streamed tails |
-| [Drums](docs/machines/drums.md) | 4 pads × 2 choke layers, master DJ filter, per-pad reverb sends |
-| [Deck](docs/machines/deck.md) | Tempo-syncing track player — one deck of the DoubleDecker engine, clock-locked varispeed, BPM analysis on load |
-| [DoubleDecker](docs/machines/dualdeck.md) | Two synced decks + crossfader + per-deck DJ filters (the same engine as Deck) |
-| [Tracker](docs/machines/tracker.md) | MOD/XM/IT module player (libxmp) with performance loop + scrub |
-| [Freesound](docs/machines/freesound.md) | freesound.org search / preview / download, from the panel or the web page |
-| [Radio](docs/machines/radio.md) | Internet radio (icecast MP3, any rate, live-resampled) |
-| [Synth](docs/machines/synth.md) | Mono VA/FM/wavetable voice — 1V/oct, ADSR, filter, LFO, patches |
-| [Keys](docs/machines/keys.md) | Tonal instrument sampler — pitched playback with sustain loop |
-| [Tape](docs/machines/tape.md) | Single-track tape recorder/editor — big-waveform crop UI, FX printed to tape |
-| [Editor](docs/machines/editor.md) | Sample editor on the panel or the web page (normalize / reverse / fade / trim / crop / slice), audition with TR1 |
-| [Groove](docs/machines/groove.md) | Drum machine (808 / 909) plus two 303-style bass lines |
+| [Sampler](docs/machines/sampler.md) | Two-voice clock-synced loop recorder with CV matrix and crop windows |
+| [Slicer](docs/machines/slicer.md) | Any-length sample slicer: grid, transient or `.ot` slices, streamed tails, clocked break play |
+| [4Track](docs/machines/fourtrack.md) | Four-track recorder that records to the card |
+| [Drums](docs/machines/drums.md) | 4 pads × 2 choke layers, one-shot drum sampler with master filter and kits |
+| [Deck](docs/machines/deck.md) | Tempo-syncing track player that can grow a second deck, a track or the line input |
+| [Tracker](docs/machines/tracker.md) | MOD/XM/IT module player (libxmp) with live loop, scrub and recording into a MOD |
+| [Freesound](docs/machines/freesound.md) | Freesound.org search / preview / download, on the panel or the web |
+| [Radio](docs/machines/radio.md) | Internet radio: icecast MP3 streams, any rate, resampled |
+| [Synth](docs/machines/synth.md) | One voice, its source chosen per patch: oscillators (VA / FM / wavetable) or a pitched sample |
+| [Tape](docs/machines/tape.md) | Single-track tape recorder/editor: big-waveform crop UI, FX in the path |
+| [Editor](docs/machines/editor.md) | Sample editor: normalize / reverse / fade / trim, audition with TR1 |
+| [Groove](docs/machines/groove.md) | 808 / 909 drum machine plus two generated 303 / pad lines: patterns, arranger, mixer, master (rev 3 image only) |
 
 ## Web + network features
 
@@ -58,14 +56,27 @@ module-wide CLOCK, and the machine selector.*
 - **Icecast push**: the module can act as a source client, streaming its
   output to an icecast mountpoint.
 - **Bounce**: record any machine's output to a new pool take from the browser.
-- **OTA updates**: `tools/ota.sh` flashes over WiFi in ~14 s, with rollback.
+- **Updates over WiFi**, with rollback if the new image does not come up.
 - **Starter card**: [`card/`](card/README.md) is what goes on a blank SD card
   (`tools/make_card.sh` zips it); the firmware makes the folders itself. A
   `bootlogo.bmp` on the card is shown as the boot screen; without one the
   module shows a text boot screen.
 
-Build and hardware notes live in [CLAUDE.md](CLAUDE.md); flashable snapshots
-of every milestone are in [`bin/`](bin/).
+## Installing
+
+Each [release](../../releases) carries two images, because the ESP32 on the
+module comes in several chip revisions: **rev 3** (revision 3 and later, all
+twelve machines) and **all chips** (any revision, everything except Groove).
+The release's scripts read the chip and pick the image themselves:
+
+- `./flash.sh <serial port>` — first install, over USB (needs `esptool.py`)
+- `./update.sh <ip>` — update over WiFi
+
+`starter-card.zip` is what goes on a blank FAT32 SD card.
+
+How the firmware is built, with the exact toolchain, is in
+[docs/BUILD.md](docs/BUILD.md). Hardware notes live in [CLAUDE.md](CLAUDE.md);
+flashable snapshots of earlier milestones are in [`bin/`](bin/).
 
 ## Hardware
 
