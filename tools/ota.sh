@@ -24,8 +24,10 @@ echo "$RESP"
 # needs the radio stopped, and retrying would just fail twice.
 case "$RESP" in
   *'"ok":true'*) ;;
-  *ota_begin*)
-    echo "ota_begin failed (internal RAM fragmented) — soft-rebooting and retrying once"
+  *ota_begin*|*oom*)
+    # "oom" too since 12-31: Groove after a long session leaves under 9 KB of internal RAM and the update's
+    # buffer does not fit; a reboot gives it back. (While Radio plays the retry fails again: stop it first.)
+    echo "refused for lack of internal RAM ($RESP) — soft-rebooting and retrying once"
     "$(dirname "$0")/reboot.sh" "$IP" || { echo "ABORT: reboot failed — power-cycle needed"; exit 1; }
     sleep 2
     RESP=$(curl -s -m 120 "${KEY[@]}" --data-binary @"$BIN" -H "Content-Type: application/octet-stream" "http://$IP/ota" || true)
