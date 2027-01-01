@@ -77,6 +77,10 @@ static void hero_draw(const char *t, int x, int y, int k, int mark, int *ax)
 static int s_next_y = -1;      // where the next log line goes (bootscreen_more)
 void ui_wave_draw(int x0, int y0);
 
+// every line of text under the name is this blue (12-31; the tag was white and the log grey before). Pure
+// 0,255,0 reads as yellow on this panel, which is why it is not the UI's green.
+#define BOOT_TEXT ((color_t){35, 120, 255})
+
 void bootscreen_draw(const char *version, const char *const *lines, int n){
     TFT_fillScreen(TFT_BLACK);
     ui_wave_draw((_width - 88) / 2, (_height - 33) / 2);       // first, so it is back at once (see wy below)
@@ -111,15 +115,14 @@ void bootscreen_draw(const char *version, const char *const *lines, int n){
     snprintf(tag, sizeof tag, "%s", version ? version : "");
     char *sp = strchr(tag, ' ');
     if (sp) *sp = 0;
-    _fg = TFT_WHITE;
+    _fg = BOOT_TEXT;
     cj(tag, y, 0); y += ROW;
-    _fg = TFT_LIGHTGREY;
     for (int i = 0; i < n && y < _height - 3 * ROW; i++, y += ROW)
         cj(lines[i], y, 0);
     s_next_y = y;
 
     // the quip, with the cursor a verbose boot leaves blinking
-    _fg = (color_t){35, 120, 255};                  // blue (Arlo 12-23; the UI's green before, and pure 0,255,0 reads as yellow on this panel)
+    _fg = BOOT_TEXT;
     y = _height - 2 * ROW - MARGIN;
     cj("wrover, wanderer, nomad, vagabond,", y, 0); y += ROW;
     {   const int xe = cj("call me what you will", y, 10);
@@ -133,7 +136,7 @@ void bootscreen_more(const char *const *lines, int n)
     int y = s_next_y;
     _bg = TFT_BLACK; font_transparent = 0;
     TFT_setFont(SMALL_FONT, NULL);
-    _fg = TFT_LIGHTGREY;
+    _fg = BOOT_TEXT;
     for (int i = 0; i < n && y < _height - 3 * ROW; i++, y += ROW)
         cj(lines[i], y, 0);
     s_next_y = y;

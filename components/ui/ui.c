@@ -84,6 +84,8 @@ uint32_t ui_tft_stat(int which)
     }
 }
 
+static void otaValidateTick(void);
+
 void ui_tft_stats_clear(void)
 {
     s_tft_ev_us = s_tft_worst_us = s_tft_tick_us = s_tft_tick_worst_us = 0;
@@ -186,6 +188,7 @@ static void ui_ev_loop(void* pvParams)
             }
             tft_stat_note(ev.event, (uint32_t)(esp_timer_get_time() - t_draw0));
             disp_lock_give();
+            if (ev.event == EV_TIMER_REPEATING_SLOW) otaValidateTick();   // confirm a new image, on this task's stack
         }
     }
     vTaskDelete(NULL);
@@ -420,21 +423,33 @@ static void timerRepeatFast(){
 // bad image that crashes early or can't reach the network auto-reverts to the
 // last good slot on the next reset instead of stranding the device with no OTA
 // path. Requires CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE (bootloader-side).
-static void otaValidateTask(void *arg){
-    (void)arg;
-    const esp_partition_t *run = esp_ota_get_running_partition();
-    esp_ota_img_states_t st;
-    if (esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY){
-        for (int i = 0; i < 60 && !isWiFiConnected(); i++) vTaskDelay(pdMS_TO_TICKS(500));   // wait up to 30s
-        if (isWiFiConnected()){
-            vTaskDelay(pdMS_TO_TICKS(4000));                    // prove a few seconds of stable runtime
-            if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK)
-                ESP_LOGI("OTA", "image marked VALID (rollback cancelled)");
-        } else {
-            ESP_LOGW("OTA", "WiFi never came up -> image left unverified (rolls back on reset)");
-        }
+//
+// It has NO TASK OF ITS OWN (12-31). It used to wait in one, holding a 3 KB internal stack through the seconds in
+// which the machine starts. On Groove that was the last of the internal RAM: on every first boot after an update
+// the card could not read AUTOSAVE.JSN (sdmmc 0x101), WiFi and the web server failed allocations, and about one
+// boot in three lwip dereferenced a semaphore it had not got and the unit panicked. It is counted on the UI
+// task's one-second tick now, on that task's stack.
+static int8_t s_ota_pending = -1;      // -1 not looked yet, 1 waiting to be confirmed, 0 nothing to do
+static volatile bool s_ota_wifi_ready;  // initWifi has returned: isWiFiConnected asserts before that (no event group yet)
+static void otaValidateTick(void){
+    static uint8_t secs = 0, up = 0;
+    if (!s_ota_wifi_ready) return;
+    if (s_ota_pending < 0) {
+        esp_ota_img_states_t st;
+        s_ota_pending = (esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) == ESP_OK
+                         && st == ESP_OTA_IMG_PENDING_VERIFY);
     }
-    vTaskDelete(NULL);
+    if (!s_ota_pending) return;
+    secs++;
+    if (isWiFiConnected()) up++; else up = 0;
+    if (up >= 5) {                                              // a few seconds of stable runtime with WiFi up
+        if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK)
+            ESP_LOGI("OTA", "image marked VALID (rollback cancelled)");
+        s_ota_pending = 0;
+    } else if (secs >= 45) {
+        ESP_LOGW("OTA", "WiFi never came up -> image left unverified (rolls back on reset)");
+        s_ota_pending = 0;
+    }
 }
 
 // cJSON allocates EVERY node with malloc, and with CONFIG_SPIRAM_USE_CAPS_ALLOC
@@ -492,7 +507,7 @@ void initUI(){
     xTaskCreatePinnedToCore(timerRepeatFast, "timerRepeatFast", 2048, NULL, 10, NULL, 0);
     
     initWifi();
-    xTaskCreate(otaValidateTask, "ota_validate", 3072, NULL, 3, NULL);   // commit or roll back this OTA image
+    s_ota_wifi_ready = true;                 // otaValidateTick may look at WiFi from here on
     audio_broadcast_set_enabled(configGetIntSetting("broadcast", 0));   // OFF by default (frees 12 KB internal for the tracker); AFTER initWifi. Toggle in System→Settings / web.
     freesoundInit(ui_ev_queue);
     initMP3Engine(ui_ev_queue);
