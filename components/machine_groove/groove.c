@@ -143,7 +143,7 @@ static esp_err_t groove_start(void)
     gv_pat_start();
     esp_err_t e = machine_beats.start();
     if (e != ESP_OK) return e;
-    acid_pad_psram = 1;                          // line A is the 303: its pad waits in PSRAM (see acid_start)
+    acid_pad_psram = GV_REC_OFFERED ? 1 : 0;     // with Record offered, line A's idle pad waits in PSRAM to leave the writer task room
     e = machine_acid.start();
     if (e != ESP_OK) { machine_beats.stop(); return e; }
     gv.cv_beat = -1;
@@ -206,6 +206,7 @@ static void groove_stop(void)
 // line. With the transport stopped both happen at once.
 void gv_rec_toggle(void)
 {
+    if (!GV_REC_OFFERED) return;
     switch (gv.rec) {
         case GV_REC_OFF:    if (audio_bounce_arm()) { gv.rec_bars = 0; gv.rec = GV_REC_ARMED; } break;
         case GV_REC_ARMED:  audio_bounce_stop(); gv.rec = GV_REC_OFF; break;       // not started yet: the empty file goes

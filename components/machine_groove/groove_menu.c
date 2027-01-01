@@ -51,7 +51,7 @@ static const struct { const char *label; uint8_t kind; } k_row[H_N] = {
     [H_DSRC] = {"Drums From", ST_TOGGLE}, [H_LOOP1] = {"Loop 1", ST_ACTION}, [H_LOOP2] = {"Loop 2", ST_ACTION}, [H_LOOP3] = {"Loop 3", ST_ACTION},
     [H_LOOP4] = {"Loop 4", ST_ACTION}, [H_LPLAY] = {"Loop Play", ST_TOGGLE},
 };
-static const uint8_t k_hub[] = { H_CLK, H_BPM, H_RUN, H_PAT, H_CHAIN, H_ARRPG, H_KIT, H_SWING, H_DON, H_AON, H_SLTGT, H_SLREL, H_TOOLS, H_REC, H_INLVL, H_INGATE,
+static const uint8_t k_hub[] = { H_CLK, H_BPM, H_RUN, H_PAT, H_CHAIN, H_ARRPG, H_KIT, H_SWING, H_DON, H_AON, H_SLTGT, H_SLREL, H_TOOLS, /* H_REC: see GV_REC_OFFERED */ H_INLVL, H_INGATE,
 #if GV_LOOP_UI
     H_DSRC, H_LOOP1, H_LOOP2, H_LOOP3, H_LOOP4, H_LPLAY,
 #endif

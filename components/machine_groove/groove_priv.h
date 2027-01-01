@@ -15,6 +15,10 @@ enum { GVM_DRUMS = 0, GVM_ACID, GVM_MASTER, GVM_PUMP, GVM_ACIDB, GVM_IN, GVM_N }
 // steps of a hat row or a 303 line
 enum { GV_IG_OPEN = 0, GV_IG_PUMP, GV_IG_CH, GV_IG_OH, GV_IG_A, GV_IG_B, GV_IG_N };
 enum { GV_OP_PASTE = 1, GV_OP_CLEAR = 2 };
+// RECORD IS SWITCHED OFF (12-31): Groove keeps its resources for the generated music. The code stays, and
+// worked when it was parked (retry on the first card write, 12 of 12). To bring it back: set this to 1, put H_REC
+// back in k_hub (groove_menu.c), and set acid_pad_psram = 1 in groove_start so the writer task has its 4 KB block.
+#define GV_REC_OFFERED 0
 enum { GV_REC_OFF = 0, GV_REC_ARMED, GV_REC_ON, GV_REC_ENDING };
 #define GV_PATS 8
 #define GV_LOOPS 4
