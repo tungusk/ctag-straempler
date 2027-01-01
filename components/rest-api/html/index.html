@@ -2781,6 +2781,8 @@ function sysDraw(){
     if(d.iram){
       h+=sysRow('Internal', null, sysB(d.iram.free)+' free', 'largest '+sysB(d.iram.big));
     }
+    // which image this unit can run: the rev 3 build (fast Groove) refuses to boot on an older chip
+    if(d.chip) h+=sysRow('Chip', null, 'rev '+d.chip.rev, d.chip.min>0?('image needs rev '+d.chip.min+'+'):'image runs on any');
     if(d.total){
       var su=Math.round((d.total-d.free)/d.total*100);
       // free space is only meaningful as TIME: 16-bit stereo 44.1k = 10.09 MB/min

@@ -1882,13 +1882,14 @@ static esp_err_t sysinfo_get_handler(httpd_req_t *req)
         if (get_query_param(req, "tftclear", q, sizeof(q)) && atoi(q)) ui_tft_stats_clear();
     }
 
+    esp_chip_info_t chip; esp_chip_info(&chip);
     char buf[1024];
     snprintf(buf, sizeof(buf),
              "{\"ip\":\"%s\",\"free\":%llu,\"total\":%llu,\"remote\":%d,\"weblock\":%d,"
              "\"version\":\"%s\",\"blisten\":%d,\"blout\":%d,"
              "\"psram\":{\"free\":%u,\"big\":%u,\"total\":%u},"
              "\"iram\":{\"free\":%u,\"big\":%u},"
-             "\"uptime\":%u,\"astk\":%u,\"reset\":\"%s\","
+             "\"uptime\":%u,\"astk\":%u,\"reset\":\"%s\",\"chip\":{\"rev\":%d,\"min\":%d},"
              "\"tft\":{\"clk\":%u,\"shadow\":%d,\"gramrd\":%d,\"ev\":%u,\"worst\":%u,\"wev\":%d,"
              "\"tick\":%u,\"tickw\":%u,\"avg\":%u,\"n\":%u,\"vfy\":[%u,%u]},"
              "\"time\":%ld,\"tz\":%d,\"machines\":[%s]}",
@@ -1896,7 +1897,7 @@ static esp_err_t sysinfo_get_handler(httpd_req_t *req)
              s_remote_on ? 1 : 0, rest_weblock_active() ? 1 : 0,
              STRAMPLER_FW_VERSION, beatlisten_get_mode(), beatlisten_get_out(),
              pfree, pbig, ptot, ifree, ibig,
-             uptime_s, audio_task_stack_free(), rr,
+             uptime_s, audio_task_stack_free(), rr, (int)chip.revision, CONFIG_ESP32_REV_MIN,   // min = the oldest chip this IMAGE boots on
              (unsigned)(spi_lobo_get_speed(disp_spi) / 1000000u), tft_shadow ? 1 : 0, s_gram_rd,
              (unsigned)ui_tft_stat(0), (unsigned)ui_tft_stat(1), (int)ui_tft_stat(6),
              (unsigned)ui_tft_stat(2), (unsigned)ui_tft_stat(3), (unsigned)ui_tft_stat(5), (unsigned)ui_tft_stat(4),

@@ -7,7 +7,7 @@
 set -e
 IP="${1:-192.168.3.227}"
 KEY=(-H "X-Key: ${STRAMP_KEY:-}")
-BIN="$(cd "$(dirname "$0")/.." && pwd)/build/ctag-straempler.bin"
+BIN="${2:-$(cd "$(dirname "$0")/.." && pwd)/build/ctag-straempler.bin}"     # optional 2nd argument: another image (a release build folder)
 [ -f "$BIN" ] || { echo "no build at $BIN — run idf.py build first"; exit 1; }
 echo "OTA -> http://$IP/ota  ($(du -h "$BIN" | cut -f1))"
 BEFORE=$(curl -s -m 5 "${KEY[@]}" http://$IP/ota/state 2>/dev/null || true)

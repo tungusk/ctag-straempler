@@ -55,7 +55,12 @@ const machine_t *const machine_registry[] = {
     // their pages, with a per-part on/off. Their components stay (Groove links
     // them, and each is still a complete machine_t): to bring one back as its
     // own machine, add `&machine_beats,` / `&machine_acid,` here.
+    // GROOVE IS IN THE REV 3 IMAGE ONLY (12-31). It needs its per-block code in fast memory (hot_attr.h), and that
+    // room exists only when the old chips' PSRAM cache workaround is off. On the all-chips image it ran late in
+    // its fullest bars, so that image leaves it out of the roster (the code still compiles there).
+#ifndef CONFIG_SPIRAM_CACHE_WORKAROUND
     &machine_groove,       // "Groove" — drum kit (808/909) + two 303 lines (X0X engines)
+#endif
     &machine_stub,
     NULL,
 };
