@@ -822,7 +822,15 @@ static esp_err_t screenshot_get_handler(httpd_req_t *req)
     }
     // INTERNAL RAM on purpose: on the shadow path the only PSRAM traffic is the
     // shadow read itself; on the GRAM path there is none at all.
-    uint8_t *out = heap_caps_malloc(stride * SS_ROWS_PER_CHUNK, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    // The send buffer takes what internal RAM can give (12-31): eight rows is 5 KB, and after a few machine
+    // switches the largest free block is often 4 KB, so every screenshot (and the web page's screen mirror) was
+    // refused with OOM until a restart. Fewer rows a chunk is only a little slower.
+    uint32_t ss_rows = SS_ROWS_PER_CHUNK;
+    uint8_t *out = NULL;
+    for (; ss_rows >= 1; ss_rows /= 2) {
+        out = heap_caps_malloc(stride * ss_rows, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (out) break;
+    }
     uint8_t *rd  = s_gram_rd ? heap_caps_malloc((size_t)w * sizeof(color_t) + 1,
                                                 MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) : NULL;
     if (!out || (s_gram_rd && !rd)) {
@@ -867,8 +875,8 @@ static esp_err_t screenshot_get_handler(httpd_req_t *req)
         disp_lock_give();
         if (ok) {
             esp_err_t r2 = httpd_resp_send_chunk(req, (const char *)hdr, hdr_len);
-            for (uint32_t off = 0; off < img && r2 == ESP_OK; off += stride * SS_ROWS_PER_CHUNK) {
-                uint32_t n = img - off < stride * SS_ROWS_PER_CHUNK ? img - off : stride * SS_ROWS_PER_CHUNK;
+            for (uint32_t off = 0; off < img && r2 == ESP_OK; off += stride * ss_rows) {
+                uint32_t n = img - off < stride * ss_rows ? img - off : stride * ss_rows;
                 memcpy(out, snap + off, n);                  // send from internal RAM, not straight out of PSRAM
                 r2 = httpd_resp_send_chunk(req, (const char *)out, n);
             }
@@ -892,7 +900,7 @@ static esp_err_t screenshot_get_handler(httpd_req_t *req)
             clk0 = spi_lobo_get_speed(disp_spi);
             if (max_rdclock < clk0) spi_lobo_set_speed(disp_spi, max_rdclock);
         }
-        while (n < SS_ROWS_PER_CHUNK && y >= 0) {
+        while (n < ss_rows && y >= 0) {
             uint8_t *o = out + (size_t)n * stride;
             const color_t *row;
             if (s_gram_rd) {
