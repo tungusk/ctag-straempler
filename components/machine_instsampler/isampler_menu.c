@@ -236,11 +236,12 @@ static void draw_header(void)
     TFT_setFont(DEJAVU24_FONT, NULL);          // (18 px until 12-23: Arlo, a little bigger; Tape's title size)
     _fg = s_live_sel == kl_title() ? (color_t){160, 240, 255} : inst.patch[0] ? TFT_WHITE : (color_t){120, 124, 138};
     const char *ttl = inst.patch[0] ? inst.patch : "unsaved";
-    TFT_print(ttl, 6, HDR_TITLE_Y);
-    if (s_live_sel == kl_title()) {            // focused: a bar down the left edge and a rule under the name (12-31)
-        int tw = TFT_getStringWidth(ttl); if (tw > _width - NOTE_FIELD_W - 8) tw = _width - NOTE_FIELD_W - 8;
+    TFT_print((char *)ttl, 6, HDR_TITLE_Y);
+    if (s_live_sel == kl_title()) {            // focused: BOLD (the name printed again one and two pixels over) and a bar down the left edge (12-31)
+        uint8_t ft = font_transparent; font_transparent = 1;
+        TFT_print((char *)ttl, 7, HDR_TITLE_Y); TFT_print((char *)ttl, 8, HDR_TITLE_Y);
+        font_transparent = ft;
         TFT_fillRect(0, HDR_TITLE_Y, 3, 24, _fg);
-        TFT_fillRect(6, 38, tw, 2, _fg);
     }
     TFT_setFont(DEFAULT_FONT, NULL);
     s_patch_shown = patch_hash();
@@ -336,7 +337,18 @@ static bool kwave_blit(void)
 // (Not for a sample patch: its waveform carries the playhead and the loop, and its audio comes out of PSRAM.)
 static scope_view_t s_scope;
 static bool s_scope_up;
-static void draw_osc(void)
+// One column of the FOCUSED oscillator trace: 5 px tall, and 3 px wide where the wave jumps (12-31; it was 3 px
+// against 2, too little to see). Its own function, not inlined: written in place, GCC 8.4 died on draw_wave.
+static void __attribute__((noinline)) osc_fat_col(int x, int a, int b, int top, int bot, bool right, color_t wc)
+{
+    int y0 = a - 1 < top ? top : a - 1, y1 = b + 3 > bot ? bot : b + 3;
+    TFT_drawFastVLine(x, y0, y1 - y0 + 1, wc);
+    if (b - a > 4) { TFT_drawFastVLine(x - 1, y0, y1 - y0 + 1, wc); if (right) TFT_drawFastVLine(x + 1, y0, y1 - y0 + 1, wc); }
+}
+
+// noinline: inlined into draw_wave with the fat trace below, GCC 8.4 dies (internal error, a float constant load at
+// the saw/square line). Kept out of line it compiles.
+static void __attribute__((noinline)) draw_osc(void)
 {
     if (s_scope_up) { scope_reset(&s_scope); return; }     // the scope has the rectangle: it repaints itself
     const int wy = L_wy(), cy = wy + L_WH / 2, amp = L_WH / 2 - 3, cycles = 2;
@@ -359,7 +371,10 @@ static void draw_osc(void)
         }
         else { float saw = 1.0f - 2.0f * ph, sq = ph < 0.5f ? 1.0f : -1.0f; yv = (1.0f - inst.shape) * saw + inst.shape * sq; }
         int py = cy - (int)(yv * (float)amp);
-        if (i > 0) { int a = prevy < py ? prevy : py, b = prevy < py ? py : prevy; TFT_drawFastVLine(L_WX + i, a, b - a + 2 + (hf ? 1 : 0), wc); }
+        if (i > 0) { int a = prevy < py ? prevy : py, b = prevy < py ? py : prevy; 
+            if (!hf) TFT_drawFastVLine(L_WX + i, a, b - a + 2, wc);
+            else osc_fat_col(L_WX + i, a, b, wy, wy + L_WH - 1, i + 1 < L_WW, wc);
+        }
         prevy = py;
     }
 }
