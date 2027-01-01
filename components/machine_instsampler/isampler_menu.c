@@ -166,13 +166,15 @@ static void draw_note(void)
     s_last_note = (int)lroundf(inst.note_disp);
 }
 
+#define HDR_TOP_Y   2      // the small top row (was 5 until 12-31: the patch name sat right under it)
+#define HDR_TITLE_Y 16     // the patch name, 24 px
 // the sample / zone / loop tag between the title and the note field. Its
 // colour follows the gate (zone tag) and the focus, so it repaints per note
 // on a multisample — on its own, not with the whole header.
 static void draw_tag(bool clear)
 {
     _bg = TFT_BLACK;
-    if (clear) CLEAR_RECT(46, 0, _width - NOTE_FIELD_W - 46, 14);     // the small top row only: the patch name is under it
+    if (clear) CLEAR_RECT(43, 0, _width - NOTE_FIELD_W - 43, 14);     // the small top row only: the patch name is under it
     int hf = klive_focus(0);   // Sample element focus highlights the file name
     _fg = hf == 2 ? (color_t){130, 255, 150} : hf == 1 ? (color_t){210, 190, 120} : (color_t){130, 130, 140};
     TFT_setFont(DEF_SMALL_FONT, NULL);
@@ -210,7 +212,16 @@ static void draw_tag(bool clear)
         else snprintf(tag, sizeof(tag), "%s", inst.source == SRC_FM ? "FM" : "VA");
         _fg = hf == 2 ? (color_t){130, 255, 150} : hf == 1 ? (color_t){210, 190, 120} : (color_t){130, 130, 140};
     }
-    TFT_print(tag, 46, 5);
+    if (hf) {
+        // THE FOCUSED TAG IS A SOLID CHIP (12-31): a colour change alone on 10 px type was too hard to find
+        color_t chip = _fg;
+        int tw = TFT_getStringWidth(tag);
+        if (tw > _width - NOTE_FIELD_W - 52) tw = _width - NOTE_FIELD_W - 52;
+        TFT_fillRect(43, 0, tw + 6, 13, chip);
+        _bg = chip; _fg = TFT_BLACK;
+    }
+    TFT_print(tag, 46, HDR_TOP_Y);
+    _bg = TFT_BLACK;
     TFT_setFont(DEFAULT_FONT, NULL);
 }
 
@@ -221,10 +232,16 @@ static void draw_header(void)
     // Two rows since 12-23, as on Synth and Tape: machine and sample small on top, the PATCH big under it.
     _bg = TFT_BLACK; CLEAR_RECT(0, 0, _width - NOTE_FIELD_W, 40);
     TFT_setFont(DEF_SMALL_FONT, NULL);
-    _fg = (color_t){150, 155, 172}; TFT_print("Synth", 6, 5);
+    _fg = (color_t){150, 155, 172}; TFT_print("Synth", 6, HDR_TOP_Y);
     TFT_setFont(DEJAVU24_FONT, NULL);          // (18 px until 12-23: Arlo, a little bigger; Tape's title size)
     _fg = s_live_sel == kl_title() ? (color_t){160, 240, 255} : inst.patch[0] ? TFT_WHITE : (color_t){120, 124, 138};
-    TFT_print(inst.patch[0] ? inst.patch : "unsaved", 6, 15);
+    const char *ttl = inst.patch[0] ? inst.patch : "unsaved";
+    TFT_print(ttl, 6, HDR_TITLE_Y);
+    if (s_live_sel == kl_title()) {            // focused: a bar down the left edge and a rule under the name (12-31)
+        int tw = TFT_getStringWidth(ttl); if (tw > _width - NOTE_FIELD_W - 8) tw = _width - NOTE_FIELD_W - 8;
+        TFT_fillRect(0, HDR_TITLE_Y, 3, 24, _fg);
+        TFT_fillRect(6, 38, tw, 2, _fg);
+    }
     TFT_setFont(DEFAULT_FONT, NULL);
     s_patch_shown = patch_hash();
     draw_tag(false);
