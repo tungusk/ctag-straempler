@@ -237,11 +237,10 @@ static void draw_header(void)
     _fg = s_live_sel == kl_title() ? (color_t){160, 240, 255} : inst.patch[0] ? TFT_WHITE : (color_t){120, 124, 138};
     const char *ttl = inst.patch[0] ? inst.patch : "unsaved";
     TFT_print((char *)ttl, 6, HDR_TITLE_Y);
-    if (s_live_sel == kl_title()) {            // focused: BOLD (the name printed again one and two pixels over) and a bar down the left edge (12-31)
+    if (s_live_sel == kl_title()) {            // focused: BOLD (the name printed again one and two pixels over) (12-31)
         uint8_t ft = font_transparent; font_transparent = 1;
         TFT_print((char *)ttl, 7, HDR_TITLE_Y); TFT_print((char *)ttl, 8, HDR_TITLE_Y);
         font_transparent = ft;
-        TFT_fillRect(0, HDR_TITLE_Y, 3, 24, _fg);
     }
     TFT_setFont(DEFAULT_FONT, NULL);
     s_patch_shown = patch_hash();
